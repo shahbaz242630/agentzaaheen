@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from desk import lessons, rules, seed
+from desk import files, lessons, rules, seed
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
@@ -54,6 +54,18 @@ def email(row: Row, steps: list[dict[str, Any]], offer: Row | None) -> dict[str,
     }
 
 
+def file(row: Row) -> dict[str, Any]:
+    """One of the owner's files, without its text."""
+    hidden = files.withheld(row)
+    warning = f"{hidden} line(s) give orders to an AI. The agent is never shown them." if hidden else None
+    return {
+        **{key: row[key] for key in ("id", "name", "kind", "size", "added_at", "source")},
+        "lines": row["text"].rstrip("\n").count("\n") + 1,
+        "prices": len(files.offers(row)),
+        "warning": warning,
+    }
+
+
 def one_email(tx: Tx, desk_id: str, email_id: str) -> dict[str, Any]:
     """One email of a desk that was just added."""
     row = tx.one("SELECT * FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
@@ -84,6 +96,7 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
     emails = [email(row, steps[row["id"]], offers.get(row["id"])) for row in urgent_first]
     seconds = [e["seconds"] for e in emails if e["seconds"] is not None]
     used = usage_of(tx, desk_id)
+    kept = files.all_of(tx, desk_id)
     lines = tx.all("SELECT * FROM history WHERE desk_id = ? ORDER BY id DESC LIMIT ?", desk_id, MAX_HISTORY)
     return {
         "shop": seed.SHOP,
@@ -109,6 +122,9 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
             for r in tx.all("SELECT * FROM outbox WHERE desk_id = ? ORDER BY rowid DESC", desk_id)
         ],
         "history": [{k: r[k] for k in ("at", "by", "text")} for r in reversed(lines)],
+        "files": [file(row) for row in kept],
+        "files_max": files.MAX_FILES,
+        "sample_file": {"name": files.SAMPLE_NAME, "added": any(r["source"] == "sample" for r in kept)},
         "usage": {
             "calls": used.calls,
             "calls_max": settings.desk_calls,

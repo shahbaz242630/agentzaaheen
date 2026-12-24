@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS history (
     at TEXT NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS history_desk ON history (desk_id, id);
+CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, name TEXT NOT NULL,
+    kind TEXT NOT NULL, text TEXT NOT NULL, size INTEGER NOT NULL, added_at TEXT NOT NULL,
+    source TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS files_desk ON files (desk_id);
 CREATE TABLE IF NOT EXISTS spend (
     id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL, day TEXT NOT NULL,
     reserved_micro INTEGER NOT NULL CHECK (reserved_micro > 0 OR note = 'own server'),

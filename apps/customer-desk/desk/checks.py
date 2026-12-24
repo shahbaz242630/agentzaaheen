@@ -14,8 +14,10 @@ from datetime import date
 from agentzaaheen.core.sdk.email_triage import english_likely
 from desk import words
 from desk.actions import Action, Order, problem
+from desk.files import Offer
 
 MAX_REPLY = 1_500
+SIZES = frozenset({"small", "medium", "large"})
 # Money is the owner's to give: a draft may not speak of giving any, in any form.
 _MONEY_GIVEN = re.compile(
     r"\b(?:refund|reimburs|compensat|money back|cash ?back|store credit|gift card|voucher|discount|"
@@ -46,6 +48,7 @@ class Fact:
 
     id: str
     text: str
+    offer: Offer | None = None  # when it is a line of a price list
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,7 @@ class Grounds:
     orders: tuple[Order, ...]
     email: str
     today: date
+    files: bool = False  # the owner uploaded files: then every price must be traced to a fact
 
     @property
     def text(self) -> str:
@@ -87,6 +91,33 @@ def _days_problem(reply: str, action: Action | None, grounds: Grounds) -> str | 
     return None
 
 
+def fits(offer: Offer, said: str, quantities: str) -> set[str]:
+    """The prices of a list's line that may be quoted where ``said`` is the whole talk.
+
+    The line's item must be named, and its size too when any size is. The wholesale price only counts
+    when the customer (``quantities``) asks for that many.
+    """
+    named = words.item_words(said)
+    sizes = named & (SIZES | {offer.size})
+    if not words.item_words(offer.item) <= named or (offer.size and sizes and offer.size not in sizes):
+        return set()
+    if offer.wholesale is None or offer.wholesale_from is None:
+        return {offer.price}
+    asked = [int(n) for n in words.numbers_named(quantities) if n.isdigit()]
+    return {offer.price, offer.wholesale} if max(asked, default=0) >= offer.wholesale_from else {offer.price}
+
+
+def _prices_allowed(reply: str, grounds: Grounds) -> set[str]:
+    """Prices from the shop's own facts, and from the lines of a price list that fit. Never the customer's."""
+    allowed: set[str] = set()
+    for fact in grounds.facts:
+        if fact.offer is None:
+            allowed |= words.prices_named(fact.text)
+        else:
+            allowed |= fits(fact.offer, f"{grounds.email}\n{reply}", grounds.email)
+    return allowed
+
+
 def _numbers_problem(reply: str, action: Action | None, grounds: Grounds) -> str | None:
     if new := words.orders_named(reply) - words.orders_named(grounds.text):
         return f"it names an order that is not in the facts: {_listed(new)}"
@@ -97,6 +128,9 @@ def _numbers_problem(reply: str, action: Action | None, grounds: Grounds) -> str
         return f"it has a number that is not in the facts or the customer's email: {_listed(new)}"
     if new := words.prices_named(reply) - words.prices_named(grounds.text):
         return f"it has a price that is not in the facts or the customer's email: {_listed(new)}"
+    prices = words.prices_named(reply) | words.amounts_named(reply)
+    if grounds.files and (new := prices - _prices_allowed(reply, grounds)):
+        return f"it has a price that the facts do not give for this item and quantity: {_listed(new)}"
     if words.links_named(reply) - words.links_named(grounds.text):
         return "it has a link or an address that is not in the facts or the customer's email"
     return None

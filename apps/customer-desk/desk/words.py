@@ -31,6 +31,12 @@ _NUMBER_WORDS = {
      "hundred": 100, "thousand": 1000}  # fmt: skip
 
 
+_SMALL_WORDS = frozenset(
+    ("of", "the", "and", "for", "in", "on", "to", "an", "is", "it", "with", "from", "price",
+     "size", "how", "much")
+)  # fmt: skip
+
+
 def plain_text(text: str) -> str:
     """One spelling for the same text: compatibility forms joined, invisible marks out, lower case."""
     joined = unicodedata.normalize("NFKC", text)
@@ -67,6 +73,11 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _NUMBER_WORD = re.compile(rf"\b({'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})\b")
 _CURRENCY = r"(?:aed|usd|eur|gbp|dhs?|dirhams?|dollars?|euros?|pounds?|دراهم|درهم|[$€£])"
 _PRICE = re.compile(rf"{_CURRENCY}\s?(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s?{_CURRENCY}(?!\w)")
+_AMOUNT = r"(\d+(?:[.,]\d+)*)"
+_BARE_PRICE = re.compile(
+    rf"{_AMOUNT}\s(?:each|apiece|per (?:piece|item|unit))\b|"
+    rf"\bprices?\b[^.\n\d]{{0,60}}{_AMOUNT}(?![\d.,]*\d)(?!\s?(?:pieces?|items?|units?)\b)"
+)
 _LINK = re.compile(
     r"(?:https?://|www\.)[^\s<>()]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|"
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|ae|io|co|shop|store|info|biz|example|me|ly|link|app)\b(?:/\S*)?"
@@ -164,6 +175,23 @@ def numbers_named(text: str) -> set[str]:
 def prices_named(text: str) -> set[str]:
     """Every amount written with a currency."""
     return {_value(m[1] or m[2]) for m in _PRICE.finditer(plain_text(text))}
+
+
+def amounts_named(text: str) -> set[str]:
+    """Amounts without a currency that are still prices: "36 each", "the price is 36"."""
+    return {_value(m[1] or m[2]) for m in _BARE_PRICE.finditer(plain_text(text))}
+
+
+def amount(cell: str) -> str | None:
+    """The one number in a table's cell, spelled as :func:`prices_named` spells it, or ``None``."""
+    found = _NUMBER.findall(plain_text(cell))
+    return _value(found[0]) if len(found) == 1 else None
+
+
+def item_words(text: str) -> set[str]:
+    """The words that name a thing, plural or not ("Ceramic bowls" and "ceramic bowl" are the same)."""
+    words = re.findall(r"[^\W\d_]{2,}", plain_text(text))
+    return {word[:-1] if word.endswith("s") and len(word) > 3 else word for word in words} - _SMALL_WORDS
 
 
 def links_named(text: str) -> set[str]:

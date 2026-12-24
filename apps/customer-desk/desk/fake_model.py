@@ -24,6 +24,7 @@ _DAY = re.compile(r"on (\w+ \d{1,2} \w+ \d{4}) instead")
 _CALENDAR = re.compile(r"(\w+ \d{1,2} \w+ \d{4}) = (\d{4}-\d{2}-\d{2})")
 _NUMBER = re.compile(r"\bDR-\d+\b", re.IGNORECASE)
 _SIGNED = f"\n\nBest wishes,\n{SHOP}"
+_BOWL = re.compile(r"Ceramic bowl, size large: .*wholesale (\d+) dirhams")
 _CLOSES = re.compile(r"closes at (\d{1,2}:\d{2} on \w+ \d{1,2} \w+ \d{4})")
 _TOPICS = {
     "quotation": "wholesale",
@@ -81,6 +82,8 @@ def _next(messages: Sequence[Mapping[str, str]]) -> Mapping[str, object]:
         asked = [{"tool": "order", "value": n} for n in numbers] + [
             {"tool": "policy", "value": t} for t in topics
         ]
+        if "wholesale" in topics and "The owner uploaded these files:" in email:
+            asked.insert(0, {"tool": "files", "value": "ceramic bowl large"})
         if asked:
             return {"next": "look_up", "lookups": asked[:3]}
         return {"next": "owner", "reason": "The scripted model does not know this question."}
@@ -104,6 +107,11 @@ def _drafted(email: str, found: str) -> Mapping[str, object]:
         text = f"We are opening a return for order {order}. Please keep it unused and in its box."
     elif order:
         return {"next": "owner", "reason": "The scripted model does not know this question."}
+    elif bowl := _BOWL.search(found):
+        text = (
+            f"We have your request for 200 ceramic bowls in size large. The wholesale price is {bowl[1]} "
+            "dirhams each, from 50 pieces, and we can deliver to the new hotel."
+        )
     elif "policy:wholesale" in facts:
         text = (
             "We have your request for 200 ceramic bowls in size large. Wholesale starts at 50 pieces of one "

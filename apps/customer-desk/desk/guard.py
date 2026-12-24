@@ -15,10 +15,12 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from desk.config import Settings
+from desk.files import MAX_BYTES
 from desk.limits import Counter, visitor
 from desk.log import note
 
 MAX_BODY = 64 * 1024
+UPLOAD_PATH = "/api/files"  # the one place that takes more: a file's own bytes
 # The same header and values as the platform's own page (core.api.app; a test compares them).
 REQUEST_HEADER = "X-AgentZaaheen-Request"
 HEADERS = {
@@ -72,7 +74,7 @@ class Guard:
         refused = self._refusal(scope, headers, who)
         body = b"" if refused else await _body(scope, receive)
         if body is None:
-            refused = (413, "request.too_large")
+            refused = (413, "file.too_large" if scope["path"] == UPLOAD_PATH else "request.too_large")
         if refused:
             await JSONResponse({"detail": refused[1]}, status_code=refused[0])(scope, receive, dressed)
             return
@@ -106,6 +108,7 @@ async def _body(scope: Scope, receive: Receive) -> bytes | None:
     """The whole body, or ``None`` when it is too large (it is not read further)."""
     if scope["method"] in {"GET", "HEAD"}:
         return b""
+    most = MAX_BYTES if scope["path"] == UPLOAD_PATH else MAX_BODY
     parts, size = [], 0
     while True:
         message = await receive()
@@ -113,7 +116,7 @@ async def _body(scope: Scope, receive: Receive) -> bytes | None:
             return b""  # the visitor left
         parts.append(message.get("body", b""))
         size += len(parts[-1])
-        if size > MAX_BODY:
+        if size > most:
             return None
         if not message.get("more_body", False):
             return b"".join(parts)

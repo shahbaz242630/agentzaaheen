@@ -52,7 +52,7 @@ def mail_facts(email: Row) -> MailFacts:
 
 
 def verdict_of(email: Row) -> RuleVerdict:
-    """The platform's rules on a stored email, with the shop's lists."""
+    """The platform's rules on a stored email, with the business's own lists."""
     return rule_verdict(mail_facts(email), seed.TRIAGE)
 
 

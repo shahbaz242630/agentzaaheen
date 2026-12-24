@@ -68,7 +68,7 @@ class Desks:
 
     def _fill(self, tx: Tx, desk_id: str, now: datetime) -> None:
         seed.fill(tx, desk_id, now)
-        tx.history(desk_id, now, "code", "A fresh desk with a made-up shop was opened.")
+        tx.history(desk_id, now, "code", "A fresh desk with a made-up business was opened.")
 
     def find(self, token: str | None) -> str | None:
         """The desk this cookie opens, or ``None`` (no cookie, unknown, or past its time)."""
@@ -89,6 +89,7 @@ class Desks:
                 "lessons",
                 "orders",
                 "history",
+                "files",
                 "emails",
             ):  # steps, proposals, outbox go with emails
                 tx.run(f"DELETE FROM {table} WHERE desk_id = ?", desk_id)  # noqa: S608

@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.types import ASGIApp
 
-from desk import approvals, lessons, rules, seed, view
+from desk import approvals, files, lessons, rules, seed, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
 from desk.guard import VISITOR_KEY, Guard
@@ -293,6 +293,31 @@ def _work_routes(app: FastAPI) -> None:
             lessons.set_state(tx, mine, lesson_id, body.state, world.clock())
 
 
+def _file_routes(app: FastAPI) -> None:
+    @app.post("/api/files")
+    async def upload(name: str, request: Request, mine: Mine, world: W) -> dict[str, Any]:
+        raw = await request.body()
+        with world.store.tx() as tx:
+            file_id = files.add(tx, mine, name[:200], raw, source="you", now=world.clock())
+            return view.file(files.one(tx, mine, file_id))
+
+    @app.post("/api/files/sample")
+    async def sample(mine: Mine, world: W) -> dict[str, Any]:
+        with world.store.tx() as tx:
+            return view.file(files.one(tx, mine, files.add_sample(tx, mine, world.clock())))
+
+    @app.get("/api/files/{file_id}")
+    async def read(file_id: str, mine: Mine, world: W) -> dict[str, str]:
+        with world.store.tx() as tx:
+            row = files.one(tx, mine, file_id)
+            return {"id": row["id"], "name": row["name"], "text": row["text"]}
+
+    @app.post("/api/files/{file_id}/remove", status_code=204)
+    async def remove(file_id: str, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            files.remove(tx, mine, file_id, world.clock())
+
+
 def _model_of(world: World) -> dict[str, str]:
     """Which model answers and where the text is processed, for the page to say."""
     if world.fake_model:
@@ -370,6 +395,10 @@ def _refusals(app: FastAPI) -> None:
     async def not_taught(_: Request, exc: lessons.LessonError) -> JSONResponse:
         return answer(_LESSON_STATUS.get(exc.code, 404), exc.code)
 
+    @app.exception_handler(files.FileError)
+    async def not_taken(_: Request, exc: files.FileError) -> JSONResponse:
+        return answer(exc.status, exc.code)
+
     @app.exception_handler(SecretMissingError)
     async def no_secret(_: Request, exc: SecretMissingError) -> JSONResponse:
         note("secret_missing")
@@ -439,6 +468,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     _session_routes(app)
     _desk_routes(app)
     _work_routes(app)
+    _file_routes(app)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
     async def unknown(rest: str) -> None:
