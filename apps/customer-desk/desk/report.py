@@ -86,14 +86,17 @@ def _found(tx: Tx, desk_id: str) -> list[dict[str, Any]]:
     return lines
 
 
-def write(tx: Tx, desk_id: str, now: datetime) -> None:
-    """Write the report anew from what the desk holds now. The numbers count from the desk's start."""
+def write(tx: Tx, desk_id: str, now: datetime, seconds: float | None = None) -> None:
+    """Write the report anew from what the desk holds now. Money and calls count from the desk's start.
+
+    ``seconds``: how long this shift took so far, from its start. Without it, the last run's time.
+    """
     emails = list(tx.all("SELECT * FROM emails WHERE desk_id = ? ORDER BY received_at DESC", desk_id))
     used = usage_of(tx, desk_id)
     states = [email["state"] for email in emails]
-    spent = [email["seconds"] or 0.0 for email in emails] + [
-        row["seconds"] or 0.0 for row in tx.all("SELECT seconds FROM jobs WHERE desk_id = ?", desk_id)
-    ]
+    if seconds is None:
+        last = tx.one("SELECT seconds FROM last_run WHERE desk_id = ?", desk_id)
+        seconds = 0.0 if last is None else last["seconds"]
     waiting = _waiting(tx, desk_id, emails)
     data = {
         "at": stamp(now),
@@ -108,7 +111,7 @@ def write(tx: Tx, desk_id: str, now: datetime) -> None:
             "website_findings": tx.number(
                 "SELECT COUNT(*) FROM findings WHERE desk_id = ? AND state IN ('waiting', 'owner')", desk_id
             ),
-            "seconds": round(sum(spent), 1),
+            "seconds": round(seconds, 1),
             "cost_usd": used.micro / MICRO,
             "calls": used.calls,
         },

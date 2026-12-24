@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -21,7 +22,8 @@ from desk.limits import usage_of
 from desk.store import Row, Tx, strings
 from desk.words import SHOP_ZONE, day_text
 
-MAX_EMAILS, MAX_BODY, MAX_HISTORY = 25, 300, 15
+MAX_EMAILS, MAX_BODY, MAX_HISTORY = 25, 600, 15
+_NIGHT, _DAY = 22, 7  # the hours nobody is at work
 STATES = {
     "new": "not handled yet",
     "working": "being worked on",
@@ -99,18 +101,36 @@ def _email(tx: Tx, number: int, row: Row) -> Known:
     return Known(f"email:{number}", text, name, "email", row["id"], outside=True)
 
 
+def _counts(rows: Sequence[Row]) -> str:
+    """Every count somebody may ask for, so that the model never has to count."""
+    states = Counter(STATES[row["state"]] for row in rows)
+    levels = Counter(row["level"] for row in rows if row["level"])
+    hours = [datetime.fromisoformat(row["received_at"]).astimezone(SHOP_ZONE).hour for row in rows]
+    senders = Counter(row["from_name"] for row in rows if not injection_signs(row["from_name"]))
+    urgent = sum(row["level"] in {"L3", "L4"} for row in rows)
+    parts = [
+        f"Emails in all: {len(rows)}, from {len(senders)} senders",
+        "; ".join(f"{number} {state}" for state, number in states.items()) or "none",
+        "by level: " + (", ".join(f"{levels[name]} {name}" for name in sorted(levels)) or "none sorted yet"),
+        f"{urgent} high or severe",
+        f"{sum(hour >= _NIGHT or hour < _DAY for hour in hours)} came at night, between 22:00 and 7:00",
+        "more than one from the same sender: "
+        + (", ".join(f"{number} from {name}" for name, number in senders.items() if number > 1) or "none"),
+    ]
+    return ". ".join(parts) + "."
+
+
 def _emails(tx: Tx, desk_id: str) -> list[Known]:
     rows = tx.all("SELECT * FROM emails WHERE desk_id = ? ORDER BY received_at DESC", desk_id)
     order = {"needs_owner": 0, "needs_approval": 1, "failed": 2, "working": 3, "new": 4}
     rows = sorted(rows, key=lambda r: (order.get(r["state"], 5), -int((r["level"] or "L0")[1])))
-    counted = Counter(STATES[row["state"]] for row in rows)
-    parts = "; ".join(f"{number} {state}" for state, number in counted.items())
-    first = Known("inbox", f"Emails in all: {len(rows)}. {parts}.", "The inbox", "email")
+    first = Known("inbox", _counts(rows), "The inbox", "email")
     return [first, *(_email(tx, n, row) for n, row in enumerate(rows[:MAX_EMAILS], start=1))]
 
 
 def _orders(tx: Tx, desk_id: str) -> list[Known]:
-    found = []
+    number = tx.number("SELECT COUNT(*) FROM orders WHERE desk_id = ?", desk_id)
+    found = [Known("orders", f"Orders in all: {number}.", "The order book", "orders")]
     for row in tx.all("SELECT * FROM orders WHERE desk_id = ? ORDER BY number", desk_id):
         order = Order.of(row)
         text = (
@@ -149,19 +169,50 @@ def _website(tx: Tx, desk_id: str) -> list[Known]:
     return found
 
 
+def _waiting(tx: Tx, desk_id: str) -> str:
+    """What needs the owner, counted."""
+    count = "SELECT COUNT(*) FROM {} WHERE desk_id = ? AND state = '{}'"
+    replies = tx.number(count.format("emails", "needs_approval"), desk_id)
+    severe = tx.number(count.format("emails", "needs_owner"), desk_id)
+    fixes = tx.number(count.format("findings", "waiting"), desk_id)
+    posts = tx.number(count.format("proposals", "open") + " AND kind = 'post'", desk_id)
+    lessons = tx.number(count.format("lessons", "proposed"), desk_id)
+    return (
+        f"Waiting for the owner now: {replies + severe + fixes + posts + lessons} in all. {severe} "
+        f"emails left to "
+        f"you, {replies} replies, {fixes} website fixes, {posts} posts and {lessons} lessons that "
+        f"wait for your yes."
+    )
+
+
 def _work(tx: Tx, desk_id: str) -> list[Known]:
     used = usage_of(tx, desk_id)
-    seconds = tx.number("SELECT CAST(ROUND(SUM(seconds)) AS INTEGER) FROM emails WHERE desk_id = ?", desk_id)
     cost = (
         f"All work on this desk so far, this chat included, cost {_money(used.micro)} for "
-        f"{used.calls} AI calls. "
-        f"The emails took {seconds} seconds of work."
+        f"{used.calls} AI calls."
     )
+    last = tx.one("SELECT * FROM last_run WHERE desk_id = ?", desk_id)
+    night = (
+        "The night's work is 4 jobs in this order: read and sort the inbox and write replies; check the "
+        "website; write 1 post; write the report. Replies, website fixes and the post then wait for your yes."
+    )
+    if last is None:
+        night += " It has not run yet on this desk, so no email is sorted and nothing is written."
+    else:
+        night += (
+            f" The last run ({last['jobs']}) ended {_when(last['ended_at'])}. From start to end it took "
+            f"{last['seconds']:.0f} seconds, cost {_money(last['cost_micro'])} and made "
+            f"{last['calls']} AI calls."
+        )
     jobs = "; ".join(
         f"{row['job']}: {row['state'].replace('_', ' ')}, {_money(row['cost_micro'])}"
         for row in tx.all("SELECT * FROM jobs WHERE desk_id = ? AND last_run_at IS NOT NULL", desk_id)
     )
-    found = [Known("cost", cost, "What it cost", "usage")]
+    found = [
+        Known("cost", cost, "What it cost", "usage"),
+        Known("night", night, "The night's work", "report"),
+    ]
+    found.append(Known("waiting", _waiting(tx, desk_id), "What waits for you", "report"))
     if jobs:
         found.append(Known("jobs", f"Jobs done: {jobs}.", "The jobs", "report"))
     report = tx.one("SELECT data FROM reports WHERE desk_id = ?", desk_id)
@@ -183,7 +234,7 @@ def _work(tx: Tx, desk_id: str) -> list[Known]:
 
 def _files(tx: Tx, desk_id: str, question: str) -> list[Known]:
     names = [row["name"] for row in files.all_of(tx, desk_id)]
-    said = f"Files the owner gave: {', '.join(names)}." if names else "The owner gave no files."
+    said = f"Files the owner gave, {len(names)}: {', '.join(names)}." if names else "The owner gave no files."
     return [
         Known("files", said, "Your files", "files"),
         *(

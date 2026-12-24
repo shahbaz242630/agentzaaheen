@@ -80,7 +80,7 @@ def test_a_question_is_answered_from_the_desk_with_its_sources() -> None:
         assert "[email:1] Email from Desert Clay Supplies" in asked
         assert "left to you, no reply written" in asked
         assert "Rule: words about money." in asked
-        assert "Emails in all: 10. 1 left to you, no reply written; 9 not handled yet." in asked
+        assert "1 left to you, no reply written; 9 not handled yet." in asked
 
 
 def test_other_peoples_words_stay_fenced_and_orders_to_an_ai_are_left_out() -> None:
@@ -174,7 +174,10 @@ def test_it_knows_orders_the_website_files_the_post_and_the_report() -> None:
     [
         ("Run the night's work", True), ("Start again", True), ("Please check the website", True),
         ("Can you write a post about gifts?", True), ("اكتب رداً من فضلك", True),
-        ("What did you do tonight?", False), ("Did you check the website?", False),
+        ("What did you do tonight?", False),
+        ("What will you do tonight?", False),
+        ("Start the night's work", True), ("Hi, could you check the website?", True),
+        ("Did you check the website?", False),
         ("What needs me first?", False), ("Thank you", False), ("Why?", False),
     ],
 )  # fmt: skip
@@ -520,3 +523,96 @@ def test_an_email_without_a_class_or_steps_can_be_told_about() -> None:
         assert "not handled yet; why: not sorted yet; last step: none" in asked
         assert seed.SHOP not in chat.SYSTEM
         assert LAYLA in asked
+
+
+# ---- a fresh desk, the real time, and answers that were held back
+
+
+def facts_of(world: World, question: str = "What needs me first?") -> str:
+    with world.store.tx() as tx:
+        return chat_facts.gather(tx, str(tx.all("SELECT id FROM desks")[0]["id"]), question).shown()
+
+
+def test_the_starters_follow_the_desk() -> None:
+    with running(Claude(turns=[say()])) as world:
+        me = world.visitor()
+        assert me.desk()["chat"]["starters"] == list(chat.BEFORE)
+        me.run(BANK)
+        assert me.desk()["chat"]["starters"] == list(chat.AFTER)
+        with world.store.tx() as tx:
+            tx.run("UPDATE emails SET state = 'done' WHERE subject = ?", BANK)
+        assert "Why did you hold the bank email?" not in me.desk()["chat"]["starters"]
+        me.post("desk/reset")
+        assert me.desk()["chat"]["starters"] == list(chat.BEFORE)
+
+
+def test_the_counts_a_fresh_desk_is_asked_for_are_in_the_facts() -> None:
+    with running() as world:
+        me = world.visitor()
+        text = facts_of(world)
+        for words in (
+            "Emails in all: 10, from 8 senders", "10 not handled yet", "none sorted yet",
+            "0 high or severe",
+            "3 from Packing Offers", "came at night, between 22:00 and 7:00", "Orders in all: 8.",
+            "The night's work is 4 jobs",
+            "It has not run yet on this desk", "Waiting for the owner now: 0 in all.",
+            "our tender closes at",
+        ):  # fmt: skip
+            assert words in text, words
+        night = [
+            e for e in me.desk()["emails"] if not 3 <= int(e["received_at"][11:13]) < 18
+        ]  # Dubai is UTC+4
+        assert f"{len(night)} came at night" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nothing is sorted yet: 10 emails from 8 senders wait. One buyer has a tender that closes at 22:00.",
+        "Tonight I do 4 jobs, and 3 of the 10 emails are from Packing Offers.",
+    ],
+)
+def test_an_answer_with_those_counts_is_shown_on_a_fresh_desk(text: str) -> None:
+    with running(Claude(turns=[say(text, ("inbox",))])) as world:
+        found = talk(world.visitor(), "What needs me first?")
+        assert (found["text"], found["held_back"]) == (text, [])
+        assert len(world.claude.requests) == 1
+
+
+def test_the_time_told_is_the_one_a_person_saw() -> None:
+    with running(Claude(sort=sort_as("L0", "sales"), turns=[OWNER])) as world:
+        me = world.visitor()
+        real = world.claude.handle_async_request
+
+        async def slow(request: httpx.Request) -> httpx.Response:
+            world.clock.ticks += 2.0
+            return await real(request)
+
+        world.claude.handle_async_request = slow  # type: ignore[method-assign]  # each call takes two seconds
+        me.post("run")
+        desk = me.finish()
+        calls = desk["usage"]["calls"]
+        text = facts_of(world)
+        assert f"From start to end it took {2 * calls} seconds" in text
+        assert (
+            "The last run (inbox, website, content, report) ended 12:00 on Wednesday 23 December 2026" in text
+        )
+        assert "seconds of work" not in text
+        assert desk["report"]["numbers"]["seconds"] == 2.0 * calls
+        assert me.work("report")["report"]["numbers"]["seconds"] == 2.0 * calls
+
+
+def test_a_held_back_answer_leaves_no_trace_in_the_talk() -> None:
+    claude = Claude(turns=[say("77 emails."), say("78 emails."), say("Fine.")])
+    with running(claude) as world:
+        me = world.visitor()
+        found = talk(me, "A first question")
+        assert found["held_back"] == [
+            "it has a number that is not in the facts: 77", "it has a number that is not in the facts: 78"
+        ]  # fmt: skip
+        talk(me, "A second question")
+        talk(me, "A third question")
+        asked = claude.talks[-1][0]["content"]
+        assert "could not find all of it" not in asked
+        assert "A first question" not in asked
+        assert "Owner: A second question\nYou: Fine." in asked

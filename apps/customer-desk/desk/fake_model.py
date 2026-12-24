@@ -83,9 +83,15 @@ class FakeClaude(httpx.AsyncBaseTransport):
         return httpx.Response(200, json=reply)
 
 
-def _chatted(asked: str) -> Mapping[str, object]:
-    """Three questions the scripted chat knows, and one wish."""
+def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return per question
+    """The starter questions the scripted chat knows, and one wish."""
     wish = plain_text(asked.rpartition("The owner says now:")[2])
+    emails = re.search(r"Emails in all: (\d+)", asked)
+    if "waiting" in wish and emails:
+        return {"do": "answer", "text": f"There are {emails[1]} emails in the inbox.", "used": ["inbox"]}
+    if "will you do" in wish:
+        text = "I read the inbox, check the website, write a post and then the report. It waits for your yes."
+        return {"do": "answer", "text": text, "used": ["night"]}
     cost = re.search(r"cost (USD [\d.]+|less than USD [\d.]+)", asked)
     if "cost" in wish and cost:
         return {"do": "answer", "text": f"The work so far cost {cost[1]}.", "used": ["cost"]}
