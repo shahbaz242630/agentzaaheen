@@ -397,6 +397,16 @@ def test_live_events_follow_the_desk_and_end_with_the_session(monkeypatch: pytes
         assert inner.streams.open == {}
 
 
+def test_the_desk_says_when_it_ends_and_a_reset_does_not_change_it() -> None:
+    with running() as world:
+        me = world.visitor()
+        first = me.desk()["session"]
+        assert first["seconds_left"] == 24 * 3_600
+        world.clock.pass_(hours=1)
+        me.post("desk/reset")
+        assert me.desk()["session"] == {"ends_at": first["ends_at"], "seconds_left": 23 * 3_600}
+
+
 def test_the_event_stream_answers_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api, "EVENT_STREAM_SECONDS", 0.2)
     with running() as world:

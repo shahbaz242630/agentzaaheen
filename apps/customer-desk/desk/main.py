@@ -32,6 +32,11 @@ from desk.log import note
 from desk.sessions import Login
 from desk.store import Store
 
+STREAM_SECONDS = 2  # what an open page's live updates get when the app stops; then the calls settle
+# Connections taken in at one go. Each may bring 100 KB at once, so in a rush the others wait outside,
+# where they cost next to nothing, until these are looked at.
+BACKLOG = 128
+
 
 def _demo_login() -> list[tuple[SecretStr, SecretStr]]:
     return [(SecretStr("demo"), SecretStr("demo"))]
@@ -102,8 +107,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"SCRIPTED MODEL, not Claude. Open {settings.site}\n")
     # One worker: running agents and the counters live in this process.
     uvicorn.run(
-        app, host=ns.host, port=settings.port, access_log=False, server_header=False, proxy_headers=False
-    )
+        app, host=ns.host, port=settings.port, access_log=False, server_header=False, proxy_headers=False,
+        timeout_graceful_shutdown=STREAM_SECONDS, backlog=BACKLOG,
+    )  # fmt: skip
     return 0
 
 

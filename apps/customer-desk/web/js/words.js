@@ -49,6 +49,8 @@ export const PROBLEM = {
   "repository.unavailable": "GitHub did not answer. Try again in a moment, or use the sample business.",
   "request.invalid": "That was not accepted. Check what you typed, shorten it if it is long, and try again.",
   "request.too_large": "That is too long. Shorten it and try again.",
+  "request.busy": "The server is busy right now. Wait a moment and try again.",
+  "request.slow": "That took too long to arrive. Check your connection and try again.",
   "request.too_many": "That was asked too often. Wait a while and try again.",
   "chat.busy": "One question at a time. The answer is on its way.",
   "chat.too_long": "That is over 1,000 characters. Shorten it a little.",
@@ -328,3 +330,7 @@ export function tally(desk) {
     handled: desk.emails.filter(finished).length,
   };
 }
+
+// Whether a demo's time is up: `session` as it was read at `readAt`. A minute early counts, because the
+// browser and the server end it on their own clocks. Not known means no.
+export const isOver = (session, readAt, now) => typeof session?.seconds_left === "number" && now - readAt >= (session.seconds_left - 60) * 1000;

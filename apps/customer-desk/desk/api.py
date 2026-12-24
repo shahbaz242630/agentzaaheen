@@ -55,7 +55,7 @@ from desk.runner import BusyError, Runner
 from desk.scout import Scout
 from desk.sessions import COOKIE, Desks, DesksFullError, Login, ManyDesksError, role_of
 from desk.shift import ALL_JOBS, Job, Plan, RunJob, Shift
-from desk.store import Store
+from desk.store import Row, Store
 from desk.turns import Turns
 from desk.words import cleaned
 
@@ -285,6 +285,14 @@ def _session_routes(app: FastAPI) -> None:
         response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
 
 
+def _session(desk: Row | None, world: World) -> dict[str, Any] | None:
+    """When this demo ends, so the page can tell that from signing out in another tab."""
+    if desk is None:
+        return None
+    left = (datetime.fromisoformat(desk["ends_at"]) - world.clock()).total_seconds()
+    return {"ends_at": desk["ends_at"], "seconds_left": max(0, int(left))}
+
+
 def _desk_routes(app: FastAPI) -> None:
     @app.get("/api/desk")
     async def desk(mine: Mine, world: W) -> dict[str, Any]:
@@ -298,7 +306,8 @@ def _desk_routes(app: FastAPI) -> None:
                 job=world.runner.job(mine),
                 fake_model=world.fake_model,
             )
-            return {**whole, "chat": chat.shown(tx, mine, world.chat)}
+            ends = tx.one("SELECT ends_at FROM desks WHERE id = ?", mine)
+            return {**whole, "chat": chat.shown(tx, mine, world.chat), "session": _session(ends, world)}
 
     @app.post("/api/desk/reset", status_code=204)
     async def reset(mine: Mine, world: W) -> None:
@@ -883,4 +892,4 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
 
     if settings.web_folder.is_dir():
         app.mount("/", StaticFiles(directory=settings.web_folder, html=True))
-    return Guard(app, settings, monotonic)
+    return Guard(app, settings, monotonic, Desks(store, settings, clock).role)

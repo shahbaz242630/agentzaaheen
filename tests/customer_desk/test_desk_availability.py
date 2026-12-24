@@ -16,6 +16,7 @@ from starlette.requests import ClientDisconnect
 
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import api, files, repository
+from desk import turns as module_turns
 from desk.config import SecretMissingError, Settings, read_logins
 from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
@@ -535,6 +536,63 @@ def test_organisers_have_places_of_their_own_and_go_first() -> None:
         for desk in ("a4", "b1"):
             room.give_back(held[desk])
         assert (room._waiting, room._under_way) == ([], [])
+
+    asyncio.run(turns())
+
+
+def test_of_equally_busy_addresses_the_one_served_longest_ago_is_next() -> None:
+    async def turns() -> None:
+        room, got = Turns(1), list[str]()
+        first = await room.take(Who("a"), "a")
+
+        async def take(who: Who, desk: str) -> None:
+            async with room.turn(who, desk):
+                got.append(desk)
+
+        wishes = [take(Who(name), f"{name}{n}") for name in ("a", "b") for n in range(3)]
+        tasks = [asyncio.create_task(one) for one in [*wishes, take(Who("new"), "new")]]
+        await asyncio.sleep(0)
+        room.give_back(first)
+        await asyncio.gather(*tasks)
+        assert got == ["b0", "new", "a0", "b1", "a1", "b2", "a2"]  # never behind all of somebody's wishes
+
+    asyncio.run(turns())
+
+
+def test_among_organisers_the_desk_with_the_least_under_way_goes_first() -> None:
+    async def turns() -> None:
+        room, got, judge = Turns(2), list[str](), Who("office", "organiser")
+        held = [await room.take(judge, "busy") for _ in range(2)]
+
+        async def take(desk: str) -> None:
+            got.append(desk)
+            held.append(await room.take(judge, desk))
+            got.append(f"{desk}!")
+
+        tasks = [asyncio.create_task(take(desk)) for desk in ("busy", "busy", "calm", "new")]
+        await asyncio.sleep(0)
+        got.clear()
+        room.give_back(held[0])
+        await asyncio.sleep(0.01)
+        room.give_back(held[2])
+        await asyncio.sleep(0.01)
+        assert got == ["calm!", "new!"]
+        for one in (*held[1:2], held[3]):
+            room.give_back(one)
+        await asyncio.gather(*tasks)
+
+    asyncio.run(turns())
+
+
+def test_who_was_served_is_remembered_only_for_so_many(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module_turns, "MAX_REMEMBERED", 4)
+
+    async def turns() -> None:
+        room = Turns(1)
+        for n in range(9):
+            async with room.turn(Who(f"v{n}"), f"d{n}"):
+                pass
+        assert list(room._served) == ["d7", "v7", "d8", "v8"]
 
     asyncio.run(turns())
 

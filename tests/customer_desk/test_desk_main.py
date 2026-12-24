@@ -134,7 +134,8 @@ def test_the_command_line(
     assert started == []
     assert main(["--config", str(local), "--fake-model"]) == 0
     assert started[0] == {
-        "host": "127.0.0.1", "port": 9, "access_log": False, "server_header": False, "proxy_headers": False
+        "host": "127.0.0.1", "port": 9, "access_log": False, "server_header": False, "proxy_headers": False,
+        "timeout_graceful_shutdown": 2, "backlog": 128,
     }  # fmt: skip
     assert "SCRIPTED MODEL, not Claude" in capsys.readouterr().err
     assert main(["--config", str(local), "--health"]) == 1  # nothing listens there

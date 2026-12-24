@@ -10,7 +10,7 @@ async (shared) => {
   const errors = [];
   const check = (ok, words) => report.push(`${ok ? "ok    " : "FAILED"} ${words}`);
   const mock = (knobs) => page.request.post(`${SITE}/__mock`, { data: knobs });
-  const calm = { stepMs: 40, fake_model: false, where: "cloud", noEvents: false, down: false, limit: null, hostile: false, jobs: true, setup: false, chat: true, endAll: true };
+  const calm = { stepMs: 40, fake_model: false, where: "cloud", noEvents: false, down: false, limit: null, hostile: false, jobs: true, setup: false, chat: true, hours: 24, endAll: true };
   const shot = (name) => page.screenshot({ path: `${OUT}/${name}.png` });
   const text = (selector) => page.locator(selector).first().innerText();
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -261,6 +261,54 @@ async (shared) => {
     await title("Shall I look after");
     check(true, "start again gives a fresh business");
 
+    // Two tabs: signing out in one empties the other at once, also one that already asks for the sign-in.
+    const draft = async (tab) => {
+      await tab.click('#menu [data-id="business"]');
+      await tab.locator('main [data-act="page"][data-id="emails"]').first().click();
+      await tab.locator('[data-act="write"]').first().click();
+      await tab.fill("#text", "a private draft");
+    };
+    const typed = (tab) => tab.evaluate(() => [...document.querySelectorAll("textarea, input")].some((el) => el.value.includes("a private draft")));
+    const signIn = async (tab) => {
+      await tab.fill("#user", "judge");
+      await tab.fill("#pass", "desk");
+      await tab.keyboard.press("Enter");
+      await tab.waitForSelector("#menu");
+    };
+    const second = async () => {
+      const tab = await own.newPage();
+      await tab.goto(SITE);
+      await tab.waitForSelector("#menu");
+      await draft(tab);
+      return tab;
+    };
+    await enter();
+    let other = await second();
+    check(await typed(other), "two tabs: a draft in the second one");
+    await page.locator('[data-act="signout"]').first().click();
+    await other.waitForSelector("#user");
+    await signIn(other);
+    await other.click('#menu [data-id="business"]');
+    await other.locator('main [data-act="page"][data-id="emails"]').first().click();
+    await other.locator('[data-act="write"]').first().click();
+    check(!(await typed(other)), "two tabs: after signing out in one, nothing is left in the other");
+    await other.close();
+
+    // The session is gone though its time is not over: the draft goes. The time is over: it stays.
+    for (const [hours, stays] of [[24, false], [0, true]]) {
+      await enter({ hours });
+      other = await second();
+      await mock({ endAll: true });
+      await other.waitForSelector("#user", { timeout: 30000 });
+      await signIn(other);
+      await other.click('#menu [data-id="business"]');
+      await other.locator('main [data-act="page"][data-id="emails"]').first().click();
+      await other.locator('[data-act="write"]').first().click();
+      check((await typed(other)) === stays, `a demo that ended ${stays ? "by its time keeps" : "early does not keep"} the draft`);
+      await other.close();
+    }
+    await enter();
+
     // The demo ends; wrong names.
     await mock({ endAll: true });
     await page.click('[data-act="shift"]');
@@ -275,7 +323,7 @@ async (shared) => {
 
     // Signing out leaves nothing typed behind; a demo that ran out keeps it for the same visitor.
     for (const [how, kept] of [["signs out", ""], ["runs out", "My half-written email"]]) {
-      await enter();
+      await enter(kept ? { hours: 0 } : {});
       await open("emails");
       await page.click('[data-act="write"]');
       await page.fill("#text", "My half-written email");

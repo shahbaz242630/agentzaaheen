@@ -25,6 +25,7 @@ services:
       dockerfile: apps/customer-desk/deploy/Dockerfile
     image: customer-desk-app:current
     restart: unless-stopped
+    stop_grace_period: 20s # open pages get 2 s, calls on their way 8 s to settle
     logging: &logs
       driver: json-file
       options: {max-size: 10m, max-file: "3"}

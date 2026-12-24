@@ -4,13 +4,14 @@ import { morph } from "./dom.js";
 import { inJourney, screenOf } from "./journey.js";
 import { EXAMPLES, TYPED_MAX, askFor } from "./talk.js";
 import { bootView, deskView, signInView } from "./views.js";
-import { explain, isLimit, person, proposals, stateOf, waitingItems } from "./words.js";
+import { explain, isLimit, isOver, person, proposals, stateOf, waitingItems } from "./words.js";
 
 const app = document.getElementById("app");
 const say = document.getElementById("say");
 
 const fresh = () => ({
   desk: null,
+  readAt: 0, // when the desk was last read, by this device's clock
   page: "today",
   menu: false, // phones fold the pages into a menu
   opened: [], // what the owner opened in the conversation, in order: {key, type, id, words, title, after}
@@ -174,7 +175,7 @@ async function readDesk() {
     stopFollowing ??= follow(refresh, () => Boolean(s.desk?.running || s.desk?.chat?.busy));
   } catch (problem) {
     if (s.phase === "signin") return;
-    if (problem.status === 401) end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.", { keep: true });
+    if (problem.status === 401) closed();
     else if (s.phase === "boot") s.bootProblem = explain(problem);
     else {
       // A busy or broken server is a lost connection to the person looking at the page.
@@ -202,7 +203,13 @@ async function readPlatform() {
 
 // Moves from one reading of the desk to the next: what to select, and what to say aloud.
 function took(before, desk) {
+  if (before && before.session?.ends_at !== desk.session?.ends_at) {
+    // Somebody signed in again in another tab: this is another demo, and nothing of the old one stays.
+    Object.assign(s, fresh());
+    before = null;
+  }
   s.desk = desk;
+  s.readAt = Date.now();
   const last = desk.chat?.messages.at(-1);
   const old = before?.chat?.messages.at(-1);
   // A new question or answer is brought into view; anything else leaves the page where it is.
@@ -226,10 +233,25 @@ function end(words, { keep = false } = {}) {
   stopFollowing = null;
   clearTimeout(retry);
   const { compose } = s;
-  Object.assign(s, fresh(), { phase: "signin", ended: words, lost: false, ...(keep && { compose }) });
+  Object.assign(s, fresh(), { phase: "signin", ended: words, lost: false, ...(keep ? { compose } : { login: { username: "", password: "" } }) });
   announce(words);
   focusOn("#user");
 }
+
+// The server no longer knows this page's session. Only when the demo's time was really over does typed
+// text stay for its owner; otherwise somebody signed out elsewhere, or the server closed it.
+function closed() {
+  if (isOver(s.desk?.session, s.readAt, Date.now())) end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.", { keep: true });
+  else end("Your demo has closed, or you signed out in another tab. Sign in for a fresh one.");
+}
+
+// Signing out in one tab empties all of them at once. The message says only that; nothing is stored.
+const tabs = "BroadcastChannel" in window ? new BroadcastChannel("desk") : null;
+tabs?.addEventListener("message", (event) => {
+  if (event.data !== "signed-out" || s.phase === "boot") return;
+  end("You are signed out.");
+  render();
+});
 
 async function boot() {
   s.phase = "boot";
@@ -263,7 +285,7 @@ async function change(where, work, busyKey = where) {
     ok = true;
   } catch (problem) {
     if (!(problem instanceof Problem)) throw problem;
-    if (problem.status === 401 && s.phase === "desk") end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.", { keep: true });
+    if (problem.status === 401 && s.phase === "desk") closed();
     else {
       s.problems[where] = explain(problem);
       s.problemCodes[where] = problem.code;
@@ -335,11 +357,15 @@ async function ask(words) {
   return render();
 }
 
+const FILE_MAX = 100 * 1024;
 async function addFile(file) {
   if (!file) return;
-  const ok = await change("files", () => upload(`files?name=${part(file.name)}`, file));
+  const ok = await change("files", () => {
+    if (file.size > FILE_MAX) throw new Problem(413, "file.too_large"); // the server would not read it either
+    return upload(`files?name=${part(file.name)}`, file);
+  });
   if (s.phase !== "desk") return;
-  s.keptFile = !ok && s.problemCodes.files === "file.busy" ? file : null;
+  s.keptFile = !ok && ["file.busy", "request.busy"].includes(s.problemCodes.files) ? file : null;
   if (s.keptFile) focusOn('[data-act="file-again"]');
   render();
 }
@@ -578,6 +604,7 @@ const ACTIONS = {
       }
     }
     end("You are signed out.");
+    tabs?.postMessage("signed-out");
   },
 };
 

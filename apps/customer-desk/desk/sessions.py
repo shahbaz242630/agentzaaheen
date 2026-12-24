@@ -126,6 +126,17 @@ class Desks:
                 tx.run("UPDATE desks SET used_at = ? WHERE id = ?", stamp(now), row["id"])
         return None if row is None else str(row["id"])
 
+    def role(self, token: str | None) -> str | None:
+        """Which login this cookie's desk was opened with, ``None`` when it opens none. Not counted as use."""
+        if not token:
+            return None
+        with self._store.tx() as tx:
+            row = tx.one(
+                "SELECT role FROM desks WHERE token_hash = ? AND ends_at > ?",
+                _hash(token).hex(), stamp(self._clock()),
+            )  # fmt: skip
+        return None if row is None else str(row["role"])
+
     def version(self, desk_id: str, token: str | None) -> int | None:
         """The desk's version for its live events, ``None`` when the session is over. Not counted as use."""
         with self._store.tx() as tx:

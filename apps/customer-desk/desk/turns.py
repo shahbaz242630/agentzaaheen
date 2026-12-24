@@ -1,8 +1,9 @@
 """Whose turn it is, when more is wanted at once than there is room for.
 
 One :class:`Turns` stands in front of the model and one in front of the reading of files. The
-organisers go first and have places of their own; among the visitors the address with the least
-going on is next, so nobody's many desks can make one other desk wait behind all of them.
+organisers go first and have places of their own; they share one login, so among them the desk with
+the least going on is next. Among the visitors it is the address with the least going on, and of
+several the one served longest ago, so nobody's many desks make one other desk wait behind them all.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from desk.limits import GUEST, Who
+
+MAX_REMEMBERED = 5_000
 
 
 @dataclass(eq=False)
@@ -34,6 +37,8 @@ class Turns:
         self._each = each
         self._waiting: list[Turn] = []  # in the order they came
         self._under_way: list[Turn] = []
+        self._served: dict[str, int] = {}  # address or desk -> when it last got a place, by number
+        self._number = 0
 
     def waiting(self, role: str) -> int:
         """How many of this kind wait for a place."""
@@ -71,22 +76,41 @@ class Turns:
         while (one := self._next()) is not None:
             self._waiting.remove(one)
             self._under_way.append(one)
+            self._note_served(one)
             if not one.given.done():  # one dropped just now gives its place back itself
                 one.given.set_result(None)
 
     def _next(self) -> Turn | None:
         if len(self._under_way) >= self._places:
             return None
+        desks = Counter(one.desk_id for one in self._under_way)
+
+        def after(one: Turn) -> tuple[int, int]:
+            return desks[one.desk_id], self._served.get(one.desk_id, 0)
+
         organisers = [one for one in self._waiting if one.who.role != GUEST]
         if organisers:
-            return organisers[0]
+            return min(organisers, key=after)
         guests = [one for one in self._under_way if one.who.role == GUEST]
         if len(guests) >= self._for_guests:
             return None
-        busy, desks = Counter(one.who.visitor for one in guests), Counter(one.desk_id for one in guests)
+        busy = Counter(one.who.visitor for one in guests)
         free = [
             one
             for one in self._waiting
             if self._each is None or not one.who.visitor or busy[one.who.visitor] < self._each
         ]
-        return min(free, key=lambda one: (busy[one.who.visitor], desks[one.desk_id]), default=None)
+        return min(
+            free,
+            key=lambda one: (busy[one.who.visitor], self._served.get(one.who.visitor, 0), *after(one)),
+            default=None,
+        )
+
+    def _note_served(self, one: Turn) -> None:
+        """Remember who was served last. An old name may be forgotten: it then counts as never served."""
+        self._number += 1
+        for name in (one.desk_id, *([one.who.visitor] if one.who.role == GUEST else [])):
+            self._served.pop(name, None)
+            self._served[name] = self._number
+        while len(self._served) > MAX_REMEMBERED:
+            del self._served[next(iter(self._served))]

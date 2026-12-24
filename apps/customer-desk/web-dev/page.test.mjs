@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import { PREVIEWS } from "../web/js/previews.js";
-import { PROBLEM, canTeach, explain, fact, gist, greeting, howMany, isLong, jobs, modelWords, money, notYet, person, plain, reasonsOf, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
+import { PROBLEM, canTeach, explain, fact, gist, greeting, howMany, isLong, isOver, jobs, modelWords, money, notYet, person, plain, reasonsOf, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
 import { createMock } from "./mock_server.mjs";
 
 const WEB = new URL("../web/", import.meta.url);
@@ -24,7 +24,7 @@ test("the page never turns text into HTML, and asks for nothing from outside", a
 });
 
 test("every error code of the contract has its own words", () => {
-  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "login.many", "limit.visitor", "email.not_waiting", "file.too_many_lines", "file.too_often", "file.busy", "request.invalid", "repository.address", "repository.unknown", "repository.too_large", "repository.unavailable", "request.too_many", "server.error"])
+  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "login.many", "limit.visitor", "email.not_waiting", "file.too_many_lines", "file.too_often", "file.busy", "request.invalid", "request.busy", "request.slow", "repository.address", "repository.unknown", "repository.too_large", "repository.unavailable", "request.too_many", "server.error"])
     assert.equal(explain({ status: 400, code }), PROBLEM[code]);
   assert.match(explain({ status: 422, code: "something.new" }), /was not accepted/);
   assert.match(explain({ status: 400, code: "request.header" }), /Reload the page/);
@@ -93,6 +93,23 @@ test("senders, sums and open-ended fields read well", () => {
   assert.equal(howMany([{}]), "Nothing needs your yes, and one I left to you.");
   assert.equal(isLong("x".repeat(900)), true);
   assert.equal(when("not a date"), "");
+});
+
+test("a demo is over only when its time is, not when its session is simply gone", () => {
+  const hour = 3_600_000;
+  assert.equal(isOver({ seconds_left: 7200 }, 0, hour), false);
+  assert.equal(isOver({ seconds_left: 7200 }, 0, 2 * hour), true);
+  assert.equal(isOver({ seconds_left: 7200 }, 0, 2 * hour - 59_000), true);
+  for (const unknown of [undefined, null, {}]) assert.equal(isOver(unknown, 0, 99 * hour), false);
+});
+
+test("nothing a visitor types is ever kept in the browser's storage", async () => {
+  for (const name of await readdir(new URL("js/", WEB))) {
+    const text = await readFile(new URL(`js/${name}`, WEB), "utf8");
+    assert.doesNotMatch(text, /sessionStorage|indexedDB|document\.cookie/, name);
+    for (const [, key] of text.matchAll(/localStorage\.\w+\(("[^"]*"|[^,)]*)/g)) assert.equal(key, '"desk-theme"', name);
+    for (const [, sent] of text.matchAll(/\.postMessage\(([^)]*)\)/g)) assert.equal(sent, '"signed-out"', name);
+  }
 });
 
 const mail = (id, state, more = {}) => ({ id, state, level: "L0", from: "Offers <o@example.com>", source: "sample", not_important: false, ...more });

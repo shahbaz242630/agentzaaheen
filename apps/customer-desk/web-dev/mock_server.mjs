@@ -32,7 +32,7 @@ const HOSTILE = [
 ];
 
 export function createMock(settings = {}) {
-  const knobs = { stepMs: 450, fake_model: false, where: "cloud", jobs: true, setup: false, chat: true, noEvents: false, down: false, limit: null, hostile: false, ...settings };
+  const knobs = { stepMs: 450, fake_model: false, where: "cloud", jobs: true, setup: false, chat: true, noEvents: false, down: false, limit: null, hostile: false, hours: 24, ...settings };
   const desks = new Map();
   let wrong = 0;
 
@@ -114,6 +114,7 @@ export function createMock(settings = {}) {
       usage: { calls: d.calls, calls_max: 200, cost_usd: done.reduce((sum, e) => sum + e.cost_usd, d.content.cost_usd + d.setup.scout.cost_usd), avg_seconds: done.length ? done.reduce((sum, e) => sum + e.seconds, 0) / done.length : null },
       running: d.running,
       fake_model: knobs.fake_model,
+      session: { ends_at: iso(d.ends), seconds_left: Math.max(0, Math.round((d.ends - Date.now()) / 1000)) },
       files: d.files.map(({ text, ...file }) => file),
       files_max: 5,
       sample_file: { name: "prices.csv", added: d.files.some((file) => file.source === "sample") },
@@ -327,7 +328,7 @@ export function createMock(settings = {}) {
         return no(401, "login.wrong");
       }
       const token = randomUUID();
-      desks.set(token, newDesk());
+      desks.set(token, { ...newDesk(), ends: Date.now() + knobs.hours * 3_600_000 });
       res.setHeader("Set-Cookie", `desk=${token}; HttpOnly; SameSite=Strict; Path=/`);
       return send(204);
     }
