@@ -289,3 +289,25 @@ describe("the scout on the Agents tab", () => {
     expect(await screen.findByText("Could not load the scout.")).toBeInTheDocument();
   });
 });
+
+describe("how far a running scout is", () => {
+  it("says an honest time, and which try it is on once one was refused", async () => {
+    const still = { slug: "sage", name: "Sage", roles: ROLES, given: new Set<string>(), busy: false, onApproved: vi.fn(), pollMs: 60_000 };
+    serve({ [`GET ${SCOUT}`]: [[200, { ...RUNNING, attempt: 1 }]] });
+    render(<ScoutPanel {...still} />);
+    expect(await screen.findByText(/one try takes about 10 to 15 minutes/)).not.toHaveTextContent("This is try");
+    cleanup();
+    serve({ [`GET ${SCOUT}`]: [[200, { ...RUNNING, attempt: 2 }]] });
+    render(<ScoutPanel {...still} />);
+    expect(await screen.findByText(/This is try 2 of 3/)).toBeInTheDocument();
+  });
+
+  it("comes before the agents on the page: it is a project's first step", async () => {
+    serve({ [`GET ${AGENTS}`]: [[200, withAgents(agent("monitoring", "Monitoring"))]], [`GET ${SCOUT}`]: [[200, NONE]] });
+    render(<AgentsPanel slug="sage" name="Sage" />);
+    const scout = await screen.findByText("Set up Sage with the scout");
+    const agents = screen.getByRole("heading", { name: "Agents" });
+    expect(scout.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(scout.closest("details")).not.toHaveAttribute("open");
+  });
+});

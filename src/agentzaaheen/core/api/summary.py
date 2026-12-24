@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from agentzaaheen.core.api.running_totals import is_running_total
 from agentzaaheen.core.api.views import Card, Entry, Health, Metric, NotKnown, ProjectDetail, Tone, Value
 
 SUMMARY_VERSION: Literal[1] = 1
@@ -280,7 +281,7 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
         unread=tuple(unread[: MAX_SOURCES + 4]),
         sources=tuple(sources[:MAX_SOURCES]),
         sample_left_out=tuple(sample[:MAX_SOURCES]),
-        changes=_changes(earlier, sources),
+        changes=_changes(earlier, sources, day),
         compared_with=earlier.day if earlier is not None else None,
         alerts=alerts,
         agents=agents,
@@ -328,15 +329,19 @@ def _health(sources: Sequence[SourceFact], unread: Sequence[Unread], alerts: Ale
     return Health.OK
 
 
-def _changes(previous: DailySummary | None, sources: Sequence[SourceFact]) -> tuple[Change, ...]:
+def _changes(previous: DailySummary | None, sources: Sequence[SourceFact], day: date) -> tuple[Change, ...]:
+    """The numbers that moved; a running total only within its month (it starts again at 0 on the 1st)."""
     if previous is None:
         return ()
+    new_month = (previous.day.year, previous.day.month) != (day.year, day.month)
     before = {(s.card, m.label): m.value for s in previous.sources for m in s.metrics}
     found: list[Change] = []
     for source in sources:
         for metric in source.metrics:
             old = before.get((source.card, metric.label))
             if old is None or isinstance(old, NotKnown) or isinstance(metric.value, NotKnown):
+                continue
+            if new_month and is_running_total(metric):
                 continue
             if old != metric.value:
                 found.append(Change(title=source.title, label=metric.label, before=old, after=metric.value))

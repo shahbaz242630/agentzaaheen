@@ -112,7 +112,14 @@ def test_the_library_and_a_workspaces_agents_are_listed() -> None:
     fake = FakeAgents()
     c = client(fake)
     assert c.get("/api/roles").json() == [
-        {"id": "monitoring", "title": "Monitoring", "mission": "Watch.", "permission": "read", "tools": []}
+        {
+            "id": "monitoring",
+            "title": "Monitoring",
+            "mission": "Watch.",
+            "permission": "read",
+            "tools": [],
+            "starts": "daily",
+        }
     ]
     assert c.get("/api/workspaces/eva/agents").json()["switches"] is True
     assert fake.calls == [("view", "eva")]

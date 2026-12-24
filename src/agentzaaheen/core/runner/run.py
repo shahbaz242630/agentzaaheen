@@ -34,6 +34,10 @@ its cost is added up from the Claude calls made for it (rounded up to the
 cent), so its caps count it; the tokens a local model's server said it used
 are added to them, with that model's name (its cost stays 0); one
 plain-English line and one audit entry.
+A finding that only repeats one the agent saved lately is not saved again when
+nobody waits for the answer (``only_new``: its own schedule woke it). The run
+then ends as ``nothing_found`` with ``run.nothing_new`` if nothing else is left
+(:mod:`~agentzaaheen.core.runner.repeats`).
 The agent's bookmarks move in that same save, after its findings, and only
 when the run ended well with every finding kept (slice 4): a run that failed,
 or had a finding held back, leaves them where they were, so the next run
@@ -90,6 +94,7 @@ from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft,
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.recent_work import PAST_RUNS, PastFinding, past_findings
+from agentzaaheen.core.runner.repeats import only_new
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
 from agentzaaheen.core.runner.work_posts import WorkBoard
 from agentzaaheen.core.sdk import (
@@ -109,6 +114,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.store import (
     AgentRows,
+    AgentRun,
     Board,
     BoardChannel,
     BoardMessage,
@@ -157,6 +163,7 @@ class RunCode(StrEnum):
     LEAK_HELD_BACK = "run.leak_held_back"  # a finding held a secret: not saved (checkpoint 4)
     MESSAGE_HELD_BACK = "run.message_held_back"  # a board post held something private: not kept (F14)
     MESSAGE_REFUSED = "run.message_refused"  # a board post outside the role's seat or a closed thread (F14)
+    NOTHING_NEW = "run.nothing_new"  # all it found, it had saved lately: not saved again
     BOOKMARKS_UNREADABLE = "run.bookmarks_unreadable"  # where the agent got to could not be read
 
 
@@ -375,7 +382,8 @@ class Runner:
         )
         door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
         lessons = await self._lessons(scope, who, run_id, now) if advised else ()
-        past = await self._past(scope, who) if advised else ()
+        before = await self._before(scope, who) if advised else ()
+        past = self._past(scope, who, before)
         ticket = _mint(
             run_id=run_id,
             workspace_id=workspace_id,
@@ -402,7 +410,8 @@ class Runner:
         # A chain step handed words that may hold customer text (ADR-049 slice b): its posts are too.
         handed = getattr(work, "customer_side_input", False) is True
         seen = _Seen(seat, board, private=private, handed=handed)
-        return await self._end(scope, start, worked, steps, door, seen=seen, local=checked)
+        said = before if getattr(work, "only_new", False) is True else ()
+        return await self._end(scope, start, worked, steps, door, seen=seen, local=checked, before=said)
 
     async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
         self,
@@ -579,7 +588,9 @@ class Runner:
         *,
         seen: _Seen,
         local: CheckedModel | None = None,
+        before: Sequence[AgentRun] = (),
     ) -> RunReport:
+        """``before``: the agent's earlier runs whose findings are not saved again (none: all are saved)."""
         outcome, code, result = worked.outcome, worked.code, worked.result
         workspace = scope.require_workspace()
         names = await self._known_names()
@@ -592,9 +603,18 @@ class Runner:
             if not checked.kept and not (result is not None and result.delivered):
                 outcome = RunOutcome.COULD_NOT_RUN  # nothing it found could be kept: it did not deliver
         now = self._clock()
+        kept_drafts = list(checked.kept)
+        if before and result is not None and not result.declined:
+            kept_drafts = only_new(checked.kept, start.started_at, before)
+        repeated = len(checked.kept) - len(kept_drafts)
+        if repeated:
+            say(self._log, "agent_findings_repeated", role=start.role_id, run_id=str(start.run_id),
+                count=repeated)  # fmt: skip
+            if not kept_drafts and result is not None and not result.delivered:
+                outcome, code = RunOutcome.NOTHING_FOUND, code or RunCode.NOTHING_NEW
         findings = [
             Finding(tenant_id=self._tenant, project_id=workspace, run_id=start.run_id, **d.model_dump())
-            for d in checked.kept
+            for d in kept_drafts
         ]
         messages: list[BoardMessage] = []
         refused: list[str] = []
@@ -747,19 +767,24 @@ class Runner:
             )  # fmt: skip
         return lines_of(given)
 
-    async def _past(self, scope: Scoped, who: _Who) -> tuple[PastFinding, ...]:
-        """The agent's own newest findings in its project, for its prompt; none if they cannot be read.
+    async def _before(self, scope: Scoped, who: _Who) -> tuple[AgentRun, ...]:
+        """The agent's own newest runs in its project, with their findings; none if they cannot be read.
 
         Context, not a must (agent quality, 21 Dec): a read that fails leaves them out and says so.
         """
         workspace = str(scope.require_workspace())
         try:
-            past = past_findings(await Records(scope).agent_runs(str(who.agent_id), limit=PAST_RUNS))
+            return tuple(await Records(scope).agent_runs(str(who.agent_id), limit=PAST_RUNS))
         except StoreError as exc:
             say(self._log, "past_findings_unreadable", project_id=workspace, role=who.role_id,
                 code=exc.code.value)  # fmt: skip
             return ()
+
+    def _past(self, scope: Scoped, who: _Who, before: Sequence[AgentRun]) -> tuple[PastFinding, ...]:
+        """Its newest findings, as its prompt shows them."""
+        past = past_findings(before)
         if past:
+            workspace = str(scope.require_workspace())
             say(self._log, "past_findings_given", project_id=workspace, role=who.role_id, count=len(past))
         return past
 

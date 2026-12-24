@@ -1,7 +1,7 @@
 import { CircleCheck, Fingerprint, Plug, SquareX } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-import { ApiError, api, type ConnectionStatus, type ProjectSetupIn, type SetupOut, type Weekday } from "../api";
+import { ApiError, api, type ConnectionStatus, type ProjectSetupIn, type RoleChoice, type SetupOut, type Weekday } from "../api";
 import { centsFrom } from "../format";
 import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
@@ -42,6 +42,7 @@ export interface PickedAgent {
   id: string;
   title: string;
   mission: string;
+  starts?: RoleChoice["starts"];
 }
 
 interface Plan {
@@ -56,12 +57,26 @@ export function usualTask(mission: string): string {
   return `Do today's work for this project. Your job: ${mission.trim()} Give the finished result, ready to use.`;
 }
 
-const firstPlan = (agent: PickedAgent): Plan => ({
-  byItself: true,
-  time: "20:00",
-  days: [...DAYS],
-  task: usualTask(agent.mission).slice(0, MAX_TASK),
-});
+const FIRST_START = 20 * 60; // 20:00, in minutes
+const APART = 20;
+const LAST_START = 23 * 60 + 40;
+
+// What each agent does unless the person says otherwise. They share one model, so they start one after another; one
+// that reads the others' work starts last, and one that waits for a task to be handed to it does not start by itself.
+export function firstPlans(agents: readonly PickedAgent[]): Record<string, Plan> {
+  const daily = agents.filter((a) => a.starts !== "asked");
+  const order = [...daily.filter((a) => a.starts !== "last"), ...daily.filter((a) => a.starts === "last")];
+  return Object.fromEntries(
+    agents.map((agent) => {
+      const at = Math.min(FIRST_START + Math.max(0, order.indexOf(agent)) * APART, LAST_START);
+      const time = `${String(Math.floor(at / 60)).padStart(2, "0")}:${String(at % 60).padStart(2, "0")}`;
+      return [
+        agent.id,
+        { byItself: agent.starts !== "asked", time, days: [...DAYS], task: usualTask(agent.mission).slice(0, MAX_TASK) },
+      ];
+    }),
+  );
+}
 
 interface Props {
   slug: string;
@@ -120,7 +135,8 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  const planOf = (agent: PickedAgent) => plans[agent.id] ?? firstPlan(agent);
+  const first = firstPlans(agents);
+  const planOf = (agent: PickedAgent): Plan => plans[agent.id] ?? (first[agent.id] as Plan);
   const cap = centsFrom(capText);
   const badPlan = agents
     .map((agent) => ({ agent, plan: planOf(agent) }))

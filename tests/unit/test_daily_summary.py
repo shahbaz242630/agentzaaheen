@@ -357,3 +357,17 @@ def test_a_summary_saved_before_f11_still_reads_back() -> None:
     for name in ("missed", "missed_count", "skipped", "skipped_count"):
         del saved["agents"][name]
     assert read_summary(saved) == made
+
+
+def test_a_running_total_that_starts_again_on_the_first_did_not_move() -> None:
+    def made(day: date, minor: int, previous: DailySummary | None = None) -> DailySummary:
+        sales = Metric(label="Sales", value=Money(minor=minor, currency="AED"), detail="This month")
+        return summarise(
+            "bakery", "Bakery", detail(card("till", "Revenue", metrics=(mrr(minor + 1), sales))),
+            day=day, made_at=NOW, window_start=START, previous=previous,
+        )  # fmt: skip
+
+    last_of_may = made(date(2026, 5, 31), 900)
+    first = made(date(2026, 6, 1), 0, last_of_may)
+    assert [c.label for c in first.changes] == ["MRR"]
+    assert [c.label for c in made(date(2026, 6, 2), 100, first).changes] == ["MRR", "Sales"]

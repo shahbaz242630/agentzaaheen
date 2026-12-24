@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, Literal, Protocol
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
@@ -48,6 +49,7 @@ class ScoutView(_View):
     finished_at: AwareDatetime | None = None
     reason: str | None = None
     report: ScoutReport | None = None
+    attempt: int | None = None  # which try the model is on while it thinks (1 is the first)
 
 
 class WorkspaceScout(Protocol):
@@ -66,8 +68,12 @@ class WorkspaceScout(Protocol):
         """The workspace's newest run."""
         ...
 
+    def attempt(self, run_id: UUID) -> int | None:
+        """Which try the model is on in that run; ``None`` when it is not thinking."""
+        ...
 
-def scout_view(run: ScoutRun | None, *, connected: bool) -> ScoutView:
+
+def scout_view(run: ScoutRun | None, *, connected: bool, attempt: int | None = None) -> ScoutView:
     """The page's view of one run. Saved advice that no longer reads as a report shows as failed."""
     if run is None:
         return ScoutView(connected=connected, state="none")
@@ -80,6 +86,7 @@ def scout_view(run: ScoutRun | None, *, connected: bool) -> ScoutView:
         "started_at": run.started_at,
         "finished_at": run.finished_at,
         "reason": run.reason,
+        "attempt": attempt if run.state == "running" else None,
     }
     if run.result is not None:
         try:
@@ -96,9 +103,11 @@ def scout_routes(app: FastAPI, scout: WorkspaceScout | None, refuse_foreign: Cal
         if scout is None:
             return ScoutView(connected=False, state="none")
         try:
-            return scout_view(await scout.latest(workspace), connected=scout.connected)
+            run = await scout.latest(workspace)
         except StoreError:
             raise HTTPException(status_code=503, detail="scout.store_unavailable") from None
+        attempt = None if run is None else scout.attempt(run.run_id)
+        return scout_view(run, connected=scout.connected, attempt=attempt)
 
     @app.get("/api/workspaces/{slug}/scout")
     async def get_scout(workspace: InWorkspace) -> ScoutView:

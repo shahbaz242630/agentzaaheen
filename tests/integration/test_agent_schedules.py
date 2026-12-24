@@ -258,6 +258,28 @@ def test_a_due_agent_does_its_standing_task_once_that_day(test_db: ScratchDb, li
     rig(test_db, library, use)
 
 
+def test_a_scheduled_task_that_finds_the_same_again_says_so_and_keeps_one_finding(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> None:
+        agent = await research_agent(r)
+        await AgentSchedules(r.db.scoped(RIG_TENANT, EVA)).put(kept(agent, at=time(0, 0)))
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = asker(r, ScriptedModel([SEARCH, answer(), SEARCH, answer()]))
+        for _ in range(2):
+            assert await job(r, asking).tick() == 1
+            await asking.wait()
+            r.clock.now += timedelta(days=1)
+        newest, first = await asking.tasks(WORKSPACE, agent)
+        assert (first.task.outcome, first.task.code) == ("ok", None)
+        assert (newest.task.state, newest.task.outcome) == (TaskState.FINISHED, "nothing_found")
+        assert newest.task.code == "run.nothing_new"
+        assert [len(v.run.findings) for v in (newest, first) if v.run is not None] == [0, 1]
+        assert "Research finished: nothing new found." in await notes(r)
+
+    rig(test_db, library, use)
+
+
 def test_a_refused_agent_says_why_on_the_board_and_waits_for_its_next_day(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:

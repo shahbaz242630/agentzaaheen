@@ -63,13 +63,8 @@ GOOD = json.dumps(
     {
         "summary": "A shop.",
         "roles": [
-            {
-                "role": "monitoring",
-                "recommend": True,
-                "reason": "It has CI.",
-                "files": [".github/workflows/ci.yml"],
-            },
-            {"role": "marketing", "recommend": True, "reason": "README says so.", "files": ["README.md"]},
+            {"role": "monitoring", "sign": "code", "reason": "It has CI."},
+            {"role": "marketing", "sign": "used", "reason": "README says so."},
         ],
     }
 )
@@ -250,7 +245,7 @@ def test_a_run_reads_thinks_checks_and_saves_the_checked_advice() -> None:
     assert run["state"] == "done"
     roles = {r["role_id"]: r for r in run["result"]["roles"]}
     assert roles["monitoring"]["recommend"] is True
-    assert roles["marketing"]["recommend"] is False  # README alone: downgraded by code
+    assert roles["marketing"]["recommend"] is False  # no such sign in its files: downgraded by code
     assert "<untrusted>" in model.sent[0][1]["content"]
 
 
@@ -297,6 +292,28 @@ def test_a_refused_ask_starts_nothing(verdict: ScoutVerdict, said: Asked) -> Non
     control.verdict = verdict
     assert ask_and_wait(scout(control, Model())) == said
     assert control.runs == {}
+
+
+def test_the_page_can_say_which_try_the_model_is_on() -> None:
+    control = Control()
+    seen: list[int | None] = []
+
+    class Watched(Model):
+        """Notes which try the scout says it is on, each time it is asked."""
+
+        async def chat(
+            self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+        ) -> str:
+            (run_id,) = control.runs
+            seen.extend([lab.laptop.attempt(run_id), lab.laptop.attempt(uuid4())])
+            return await super().chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+    lab = scout(control, Watched(["not json", GOOD]))
+    ask_and_wait(lab)
+    assert only(control)["state"] == "done"
+    assert seen == [1, None, 2, None]
+    (run_id,) = control.runs
+    assert lab.laptop.attempt(run_id) is None  # finished: nothing to say
 
 
 def test_runs_in_two_workspaces_take_turns_on_the_model() -> None:

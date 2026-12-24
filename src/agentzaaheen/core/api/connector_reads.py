@@ -54,6 +54,7 @@ from uuid import UUID
 
 from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.facts import card_facts, metric_text
+from agentzaaheen.core.api.running_totals import is_running_total, running_lines, since_first
 from agentzaaheen.core.api.summary import DailySummary, read_summary
 from agentzaaheen.core.api.views import Count, Metric, Money, Percent
 from agentzaaheen.core.policy import RunTools, Target
@@ -78,6 +79,7 @@ from agentzaaheen.core.sdk.code_review import (
     CheckResult,
     PullRequestChecks,
 )
+from agentzaaheen.core.sdk.day_cover import cover_line, cover_of
 from agentzaaheen.core.store import SummaryRow, WorkspaceRow
 
 GITHUB_READ = "github.read"
@@ -316,11 +318,14 @@ def _change(before: Metric, after: Metric, changed_on: date | None) -> str | Non
 
 
 def changes_text(days: Sequence[tuple[date, Sequence[Metric]]]) -> list[str]:
-    """What changed over the days read, worked out here, not by a model; nothing for under two days."""
+    """What changed over the days read, worked out here, not by a model; nothing for under two days.
+
+    A running total ("this month") is left out: ``running_totals`` says those, never as a change.
+    """
     if len(days) < 2:
         return []
     said: list[str] = []
-    for last in days[-1][1]:
+    for last in (m for m in days[-1][1] if not is_running_total(m)):
         seen = [(day, m) for day, metrics in days for m in metrics if m.label == last.label]
         moved = [day for (_, a), (day, b) in pairwise(seen) if a.value != b.value]
         change = _change(seen[0][1], last, moved[-1] if moved else None)
@@ -377,7 +382,9 @@ def history_text(  # noqa: PLR0913  # whose card, the days kept, and the window 
         )
         if source is not None:
             read.append((row.day, source.metrics))
-            numbers = " | ".join(f"{m.label}: {metric_text(m)}" for m in source.metrics)
+            numbers = " | ".join(
+                f"{m.label}: {metric_text(m)}{since_first(m, row.day)}" for m in source.metrics
+            )
             lines.append(f"{row.day.isoformat()}: {numbers}")
         elif summary is None:
             lines.append(f"{row.day.isoformat()}: that day's summary can no longer be read")
@@ -389,8 +396,8 @@ def history_text(  # noqa: PLR0913  # whose card, the days kept, and the window 
     )
     if not lines:
         return f"{head}: no daily summary was kept in those {days} days, so there is no history to compare."
-    counted = f"Days with numbers: {len(read)} of the {days} days asked for."
-    return "\n".join((f"{head}:", *lines, counted, *changes_text(read)))
+    counted = cover_line(cover_of(shown.vendor, first, today, [day for day, _ in read]))
+    return "\n".join((f"{head}:", *lines, counted, *changes_text(read), *running_lines(read)))
 
 
 class ConnectorReads:

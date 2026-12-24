@@ -37,6 +37,12 @@ _RETRY = (
 )
 
 
+# The answer reached its length limit: said by code, whatever the shape's own check made of the half answer.
+CUT_OFF = "answer.cut_off"
+_CUT_OFF_TELL = "it was too long, so its end was cut off. Write a much shorter one, and finish it."
+_CUT_OFF_KEPT = 400  # characters of a cut-off answer sent back: all of it would fill the model's memory
+
+
 class ShapeRefusal(Exception):  # noqa: N818  # a refusal, not an error: the run goes on
     """An answer that does not have the role's shape: ``code`` for the logs, ``tell`` for the model."""
 
@@ -92,6 +98,7 @@ REFUSAL_WORDS: Mapping[str, str] = {
     "loop.no_calls_left": "it asked for another tool after its last call",
     "loop.bad_title": "its answer had no title line of at most 120 characters",
     "loop.bad_sources": "its sources line held neither links nor 'none'",
+    CUT_OFF: "it was too long and its end was cut off",
     "loop.unseen_source": "it cited a link it never read",
     "loop.empty": "its answer had a title but no text",
     "loop.many_sources": "it listed too many links",
@@ -169,6 +176,7 @@ class CheckedModel:
         talk = [dict(m) for m in messages]
         for attempt in range(1, MAX_RETRIES + 2):
             self.attempts += 1
+            written = self.tokens_out
             with usage_to(self):
                 if isinstance(shape, JsonShape) and isinstance(self._model, JsonModel):
                     text = await self._model.chat_json(
@@ -179,11 +187,15 @@ class CheckedModel:
             try:
                 return shape.check(text)
             except ShapeRefusal as refusal:
-                self.last_refusal = refusal.code
+                code, tell = refusal.code, refusal.tell
+                if self.tokens_out - written >= max_tokens:  # as its server counted
+                    code, tell = CUT_OFF, _CUT_OFF_TELL
+                    text = f"{text[:_CUT_OFF_KEPT]} (...)"
+                self.last_refusal = code
                 say(self._log, "agent_answer_refused", role=self._role, run_id=self._run_id,
-                    attempt=attempt, code=refusal.code)  # fmt: skip
+                    attempt=attempt, code=code)  # fmt: skip
                 talk = [*talk, {"role": "assistant", "content": text},
-                        {"role": "user", "content": _RETRY.format(tell=refusal.tell)}]  # fmt: skip
+                        {"role": "user", "content": _RETRY.format(tell=tell)}]  # fmt: skip
         say(self._log, "agent_needs_a_look", role=self._role, run_id=self._run_id, attempt=self.attempts,
             code=self.last_refusal or "shape.refused")  # fmt: skip
         raise NeedsALookError(self.last_refusal or "shape.refused")

@@ -13,6 +13,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.net import JsonClient, NetPolicy
 from agentzaaheen.core.sdk import MAX_FILE_CHARS, MAX_TOTAL_CHARS, RepoBundle, SourceError, SourceErrorCode
+from agentzaaheen.core.sdk.repo_files import MAX_DOC_CHARS
 from agentzaaheen.plugins.connectors.github import (
     ALLOWED_HOSTS,
     API_HEADERS,
@@ -117,20 +118,25 @@ def test_a_file_that_is_not_text_is_skipped() -> None:
 
 def test_big_files_are_not_read_and_long_ones_are_cut() -> None:
     world = World()
-    world.files = {"README.md": "r" * (MAX_FILE_CHARS + 50), "package.json": "{}"}
+    world.files = {"README.md": "r" * (MAX_DOC_CHARS + 50), "package.json": "{}"}
     world.sizes = {"package.json": 300_000}
     bundle = read(world)
-    assert [(f.path, len(f.text), f.cut) for f in bundle.files] == [("README.md", MAX_FILE_CHARS, True)]
+    assert [(f.path, len(f.text), f.cut) for f in bundle.files] == [("README.md", MAX_DOC_CHARS, True)]
     assert "package.json" in bundle.paths  # still listed, just not read
 
 
 def test_all_files_together_stay_within_the_scout_s_budget() -> None:
     world = World()
     world.files = {f"src/billing/b{i}.ts": "w" * MAX_FILE_CHARS for i in range(6)}
-    world.files |= {"README.md": "r" * MAX_FILE_CHARS, "package.json": "{}"}
+    world.files |= {
+        "README.md": "r" * MAX_DOC_CHARS,
+        "Shop_BRD.md": "b" * MAX_DOC_CHARS,
+        "package.json": "{}",
+    }
     bundle = read(world)
     assert sum(len(f.text) for f in bundle.files) == MAX_TOTAL_CHARS
     assert bundle.files[-1].cut
+    assert [f.path for f in bundle.files][:3] == ["README.md", "Shop_BRD.md", "package.json"]
 
 
 def test_a_tree_github_cut_short_is_refused_not_half_read() -> None:

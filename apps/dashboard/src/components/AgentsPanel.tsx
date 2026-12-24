@@ -337,6 +337,29 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
           {notice}
         </p>
       )}
+      {/* A project's first step, so it comes first: the scout reads its code and says which agents fit. */}
+      {/* Closed once there are agents. Its picks are marked on the + cards. */}
+      <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
+          <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
+          Set up {name} with the scout
+        </summary>
+        <div className="border-t border-line p-3">
+          <ScoutPanel
+            key={slug}
+            slug={slug}
+            name={name}
+            roles={roles}
+            given={given}
+            busy={busy}
+            capMinor={data.cap_minor}
+            onApproved={approved}
+            onConnect={onConnect}
+            askNow={askScout}
+            onReport={onReport}
+          />
+        </div>
+      </details>
       <WorkspaceLine name={name} data={data} busy={busy} onChange={(change) => void setWorkspace(change)} />
 
       <section aria-labelledby="agent-list">
@@ -345,7 +368,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
         </h2>
         {data.agents.length === 0 && (
           <p className="mb-3 text-[13px] text-muted">
-            No agents yet. Press + on a role to add it; nothing runs until you switch it on and give it a cap.
+            No agents yet. Ask the scout above, or press + on a role to add it; nothing runs until you switch it on and give it a cap.
           </p>
         )}
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15.5rem),1fr))] gap-3">
@@ -380,29 +403,6 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
       {/* Agent chains (ADR-049): agents that work one after another; hidden when the server has no chains. */}
       {/* Each chain poll (while a chain runs) reads the cards' small status again too: a chain's steps are tasks. */}
       <ChainsSection key={slug} slug={slug} agents={data.agents} pollMs={pollMs} onRefresh={refreshStatus} />
-
-      {/* The scout reads the project's code and says which agents fit; its picks are marked on the + cards. */}
-      <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
-        <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
-          <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
-          Set up {name} with the scout
-        </summary>
-        <div className="border-t border-line p-3">
-          <ScoutPanel
-            key={slug}
-            slug={slug}
-            name={name}
-            roles={roles}
-            given={given}
-            busy={busy}
-            capMinor={data.cap_minor}
-            onApproved={approved}
-            onConnect={onConnect}
-            askNow={askScout}
-            onReport={onReport}
-          />
-        </div>
-      </details>
     </div>
   );
 }

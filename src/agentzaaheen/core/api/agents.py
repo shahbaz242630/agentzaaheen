@@ -74,6 +74,7 @@ class RoleChoice(_View):
     mission: str = Field(max_length=200)
     permission: Literal["read", "draft", "act"]
     tools: tuple[str, ...] = ()  # what its job card names (F15): an agent can use only these
+    starts: Literal["daily", "last", "asked"] = "daily"  # what a setup suggests ("last": after the others)
 
 
 class GivenToolOut(_View):
@@ -291,6 +292,7 @@ class DashboardAgents:
                 mission=p.mission,
                 permission=p.permission,
                 tools=tuple(sorted(p.tools)),
+                starts=p.starts,
             )
             for p in library.offered
         )

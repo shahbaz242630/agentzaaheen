@@ -74,7 +74,7 @@ from agentzaaheen.core.runner import (
     started_text,
 )
 from agentzaaheen.core.runner.agent_results import AgentResultReviewer, AgentResults
-from agentzaaheen.core.runner.chain_review import agent_schedule_actor
+from agentzaaheen.core.runner.chain_review import agent_schedule_actor, nobody_waits
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
@@ -325,7 +325,9 @@ class LaptopAsk:
                 handed = await self.results.handed(workspace, task)
             product = await self._product_name(workspace)
             brief = await self._brief(workspace)
-            work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed, product=product)
+            work = ToolLoopWork(
+                role_id, task.task, brief=brief, handed=handed, product=product, only_new=nobody_waits(task)
+            )
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
             opened = await self._note(

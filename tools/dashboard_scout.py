@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import datetime
 from typing import Final
 from uuid import UUID
@@ -65,6 +65,7 @@ from agentzaaheen.core.runner import (
     MAX_RETRIES,
     AgentFailedError,
     AgentResult,
+    CheckedModel,
     RunCode,
     Runner,
     RunTicket,
@@ -82,8 +83,9 @@ CRASHED = "scout.crashed"
 NOT_CONNECTED: Final = "scout.github_not_connected"
 # The workspace's GitHub connection now reads another repository than the one the run was started for.
 REPO_CHANGED: Final = "scout.repo_changed"
-# Reading and up to three answers of about 5 minutes each on the server's CPU (F11: retries).
-SCOUT_BUDGET = Budget(steps=1 + MAX_RETRIES, tokens=(1 + MAX_RETRIES) * SCOUT_TOKENS, seconds=1500)
+# Reading and up to three answers on a server's CPU: the first takes 10 to 15 minutes, a retry less, as the
+# model still holds the prompt (F11: retries).
+SCOUT_BUDGET = Budget(steps=1 + MAX_RETRIES, tokens=(1 + MAX_RETRIES) * SCOUT_TOKENS, seconds=2700)
 
 
 class LaptopScout:
@@ -115,6 +117,8 @@ class LaptopScout:
         self._transport = transport
         self._turns = asyncio.Lock()  # one model answer at a time
         self._running: set[asyncio.Task[None]] = set()
+        # The run the model is thinking about and its door, which counts the tries (one at a time).
+        self._thinking: tuple[UUID, CheckedModel] | None = None
         self._log = get_logger("agentzaaheen.scout")
 
     @property
@@ -162,6 +166,21 @@ class LaptopScout:
     async def latest(self, workspace: WorkspaceRow) -> ScoutRun | None:
         """The workspace's newest run."""
         return await (await self._control()).latest(workspace)
+
+    def attempt(self, run_id: UUID) -> int | None:
+        """Which try the model is on in that run; ``None`` when it is not thinking about it."""
+        if self._thinking is None or self._thinking[0] != run_id:
+            return None
+        return max(1, self._thinking[1].attempts)
+
+    @contextlib.contextmanager
+    def thinking(self, run_id: UUID, model: CheckedModel) -> Iterator[None]:
+        """While the model thinks about one run, so the page can say which try it is on."""
+        self._thinking = (run_id, model)
+        try:
+            yield
+        finally:
+            self._thinking = None
 
     async def wait(self) -> None:
         """Wait for every run started so far (tests, and a calm shutdown)."""
@@ -267,7 +286,7 @@ class _ScoutShape:
     @property
     def schema(self) -> Mapping[str, object]:
         """The answer's JSON Schema, for a model server that can be held to it."""
-        return answer_schema(self._roles)
+        return answer_schema(self._roles, self._bundle.paths)
 
     def check(self, answer: str) -> ScoutReport:
         """The report, checked by code; a :class:`ShapeRefusal` with our own words if it is unusable."""
@@ -306,12 +325,13 @@ class _ScoutWork:
             self.stage = "thinking"
             await self._control.stage(self._workspace, self._run_id, "thinking", branch=bundle.branch)
             roles = self._scout.roles
-            report = await ticket.model.answer(
-                scout_messages(bundle, profile, roles),
-                _ScoutShape(bundle, profile, roles),
-                max_tokens=SCOUT_TOKENS,
-                temperature=SCOUT_TEMPERATURE,
-            )
+            with self._scout.thinking(self._run_id, ticket.model):
+                report = await ticket.model.answer(
+                    scout_messages(bundle, profile, roles),
+                    _ScoutShape(bundle, profile, roles),
+                    max_tokens=SCOUT_TOKENS,
+                    temperature=SCOUT_TEMPERATURE,
+                )
             self.stage = "checking"
             await self._control.stage(self._workspace, self._run_id, "checking")
             await self._control.finish(self._workspace, self._run_id, report.model_dump(mode="json"))
