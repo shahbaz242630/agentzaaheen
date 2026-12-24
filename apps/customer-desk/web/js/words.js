@@ -3,11 +3,14 @@
 export const PROBLEM = {
   "login.wrong": "That name or password is not right. Check both and try again.",
   "login.wait": "Too many wrong tries. Wait 10 minutes, then try again.",
+  "login.many": "This network opened as many demos today as it may. Use the one you have, or come back tomorrow.",
   "login.needed": "You are signed out. Sign in again to carry on.",
   "login.full": "Every demo place is in use. Try again a little later.",
   "run.busy": "The agent is already working. Watch its steps, then try again when it stops.",
   "limit.desk":
     "This demo has used up its share of AI work. Everything already done still works: you can read, edit, approve and turn down. Starting again does not reset this limit.",
+  "limit.visitor":
+    "This network has used its share of AI work for today. Everything already done still works: you can read, change, approve and turn down, and I can still check the website and write the report. Tomorrow I can think again.",
   "limit.day":
     "The demo has reached its spending limit for today. Everything already done still works. The agent can run again tomorrow.",
   "limit.total":
@@ -26,6 +29,7 @@ export const PROBLEM = {
   "file.not_csv": "That .csv file has no columns the program can read.",
   "file.empty": "That file is empty.",
   "file.name": "That file name cannot be used.",
+  "file.too_many_lines": "That file has more than 2,000 lines. Send a shorter one.",
   "file.too_many": "Five files is the most. Remove one first.",
   "file.unknown": "That file is not here any more.",
   "setup.no_files": "Upload a file first, or use the sample business.",
@@ -41,10 +45,13 @@ export const PROBLEM = {
   "repository.unknown": "There is no public repository with that name.",
   "repository.too_large": "That repository is too large for this demo. Try a smaller one, or use the sample business.",
   "repository.unavailable": "GitHub did not answer. Try again in a moment, or use the sample business.",
+  "request.invalid": "That was not accepted. Check what you typed, shorten it if it is long, and try again.",
+  "request.too_large": "That is too long. Shorten it and try again.",
   "request.too_many": "That was asked too often. Wait a while and try again.",
   "chat.busy": "One question at a time. The answer is on its way.",
   "chat.too_long": "That is over 1,000 characters. Shorten it a little.",
   "chat.model": "That AI is not connected in this demo.",
+  "email.not_waiting": "This one is not waiting for you.",
   "email.unknown": "This email is no longer here.",
   "email.busy": "The agent is working on this email. Wait until it stops, then try again.",
   "email.too_long": "That text is too long. Shorten it and try again.",
@@ -103,6 +110,7 @@ export const STATE = {
   done: "Sent",
   turned_down: "Turned down",
   failed: "Not finished",
+  handled: "Handled by you",
 };
 export const stateOf = (email) => STATE[email.state] ?? plain(email.state);
 
@@ -231,7 +239,7 @@ export function jobs(desk) {
       did: t.working
         ? `${person(t.working.from).name}: ${lastText(t.working)}`
         : t.handled
-          ? [`${count(t.handled, "email")} read`, t.none && `${t.none} needed no answer`, t.done && `${t.done} sent`, t.fresh && `${t.fresh} new`].filter(Boolean).join(", ")
+          ? [`${count(t.handled, "email")} read`, t.none && `${t.none} needed no answer`, t.done && `${t.done} sent`, t.own && `${t.own} handled by you`, t.fresh && `${t.fresh} new`].filter(Boolean).join(", ")
           : `${count(t.total, "email")} waiting`,
       waiting: t.approval ? count(t.approval, "reply", "replies") : "",
     },
@@ -304,6 +312,7 @@ export function tally(desk) {
     done: n("done"),
     failed: n("failed"),
     down: n("turned_down"),
+    own: n("handled"),
     handled: desk.emails.filter(finished).length,
   };
 }

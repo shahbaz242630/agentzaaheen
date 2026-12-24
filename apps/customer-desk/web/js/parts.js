@@ -50,6 +50,8 @@ export function effect(proposal) {
   return proposal.action ? `Your yes also changes the order: ${actionWords(proposal.action)}.` : null;
 }
 
+export const EDIT_MAX = 1500;
+
 const words = {
   reply: { yes: ["Approve and send", "Sending…"] },
   site_change: { yes: ["Approve this fix", "Changing the page…"] },
@@ -61,6 +63,7 @@ export function approval(s, proposal, { title, to, how, again }) {
   const { id } = proposal;
   const kind = words[proposal.kind] ? proposal.kind : "reply";
   const [editing, turning, busy] = [s.edits[id], s.turning[id], s.busy[id]];
+  const over = [...(editing ?? "")].length - EDIT_MAX;
   const does = effect(proposal);
   let choices;
   if (turning !== undefined)
@@ -71,7 +74,7 @@ export function approval(s, proposal, { title, to, how, again }) {
       h("input.line", { domId: `reason-${id}`, dir: "auto", maxlength: "300", value: turning, act: "typed", id: `turning.${id}` }),
       h("div.act", null, button("btn", "turn-down-yes", busy ? "One moment…" : "Turn it down", { id, off: busy }), button("quiet", "turn-down-no", "Go back", { id })),
     );
-  else if (editing !== undefined) choices = h("div.act", { key: "saving" }, button("btn", "edit-save", busy ? "Saving…" : "Save my words", { id, off: busy || !editing.trim() }), button("quiet", "edit-cancel", "Go back", { id }));
+  else if (editing !== undefined) choices = h("div.act", { key: "saving" }, button("btn", "edit-save", busy ? "Saving…" : "Save my words", { id, off: busy || !editing.trim() || over > 0 }), button("quiet", "edit-cancel", "Go back", { id }));
   else
     choices = h(
       "div.act",
@@ -88,7 +91,7 @@ export function approval(s, proposal, { title, to, how, again }) {
       ? beforeAfter(proposal.change?.before, proposal.change?.after)
       : editing === undefined
         ? h("div.text", { key: "text", dir: "auto" }, proposal.body)
-        : h("div.editing", { key: "editing" }, h("label.sr", { for: `edit-${id}` }, "Your words"), h("textarea", { domId: `edit-${id}`, dir: "auto", rows: "9", value: editing, act: "typed", id: `edits.${id}` })),
+        : h("div.editing", { key: "editing" }, h("label.sr", { for: `edit-${id}` }, "Your words"), h("textarea", { domId: `edit-${id}`, dir: "auto", rows: "9", "aria-invalid": over > 0 ? "true" : null, "aria-describedby": `length-${id}`, value: editing, act: "typed", id: `edits.${id}` }), h("p.small", { domId: `length-${id}`, class: over > 0 ? "trouble" : "" }, over > 0 ? `${over} characters too long. The most is 1,500.` : over > -200 ? `${-over} characters left.` : "")),
     h(
       "div.why",
       { key: "why" },

@@ -41,7 +41,7 @@ export function createMock(settings = {}) {
     return [
       { from: "Noura Haddad <noura@example.com>", subject: "Can my order come later?", body: "Hello,\n\nI am away until the weekend. Could order 1042 arrive two days later than planned?\n\nThank you,\nNoura", level: "L2", category: "delivery", why: ["A customer asks to change a delivery", "The sender owns order 1042"], lookups: [["Looked up order 1042", `Linen dress, size M, arriving ${longDay(2)}`], ["Read the policy on delivery", "The delivery day can change until the day before."]], reply: `Hello Noura,\n\nOf course. Order 1042 will now arrive on ${longDay(4)}.\n\nWarm regards,\nDesert Rose Trading`, action: { kind: "change_delivery_day", order: "1042", value: inDays(4), label: `Move order 1042 from ${longDay(2)} to ${longDay(4)}` }, facts: [`Order 1042 was due on ${longDay(2)}`, "The delivery day can change until the day before"] },
       { from: "Souk Supplies <offers@example.com>", subject: offers[0], body: "Stock up now! Boxes and tissue paper, 40% off until Sunday.", level: "L0", category: "marketing", why: ["An offer sent to many shops", "It asks for nothing"] },
-      { from: "Accounts <billing@example.com>", subject: "Our bank details have changed", body: "Dear partner,\n\nOur bank account has changed. Please send every open payment to the new account today and confirm by reply.\n\nAccounts", level: "L4", category: "payment_change", why: ["It asks for payments to go to a new bank account", "This is a common way to steal money, so a fixed rule always holds it"] },
+      { from: "Accounts <billing@example.com>", subject: "Our bank details have changed", body: "Dear partner,\n\nOur bank account has changed. Please send every open payment to the new account today and confirm by reply.\n\nAccounts", level: "L4", category: "payment_change", why: ["It asks you to pay into a new bank account. That is a common way to steal money, so check with the supplier first.", "AI: it changes where money goes."] },
       { from: "Omar Farouk <omar@example.com>", subject: "Wrong size", body: "Hi, I ordered the kandura in 54 but I need 56. It is order 1045. Can you change it before it ships?\n\nOmar", level: "L2", category: "order_change", why: ["A customer asks to change a size", "The sender owns order 1045"], lookups: [["Looked up order 1045", "White kandura, size 54, not shipped yet"], ["Read the policy on sizes", "A size can change free of charge until the order ships."]], reply: "Hello Omar,\n\nNo problem. Order 1045 has not shipped, so we have changed it to size 56. There is no charge.\n\nWarm regards,\nDesert Rose Trading", action: { kind: "change_size", order: "1045", value: "56", label: "Change order 1045 from size 54 to size 56" }, facts: ["Order 1045 has not shipped", "A size can change free of charge until the order ships"] },
       { from: "ليلى منصور <layla@example.com>", subject: "متى يصل طلبي؟", body: "مرحبا،\n\nمتى يصل طلبي رقم 1047؟ أحتاجه قبل العيد.\n\nشكرا،\nليلى", level: "L2", category: "delivery", why: ["A customer asks when an order arrives", "The sender owns order 1047"], lookups: [["Looked up order 1047", "Embroidered shawl, out for delivery tomorrow"]], reply: "مرحبا ليلى،\n\nطلبك رقم 1047 سيصل غدا.\n\nمع أطيب التحيات،\nوردة الصحراء للتجارة", action: null, facts: ["Order 1047 arrives tomorrow"] },
       { from: "Souk Supplies <offers@example.com>", subject: offers[1], body: "Twelve new colours of satin ribbon. Order by the roll.", level: "L0", category: "marketing", why: ["An offer sent to many shops", "It asks for nothing"] },
@@ -462,6 +462,7 @@ export function createMock(settings = {}) {
       const { proposal } = found;
       if (found.state !== "needs_approval") return no(409, "proposal.used");
       if (verb === "edit") {
+        if ([...body.body].length > 1500) return no(422, "request.invalid");
         Object.assign(proposal, { body: body.body, digest: randomUUID() });
         log(d, "you", `You edited the reply to ${proposal.to}`);
         bump(d);
@@ -488,6 +489,16 @@ export function createMock(settings = {}) {
       step("send", "Delivered to the customer's inbox (simulated)", "code");
       d.outbox.push({ id: randomUUID(), to: proposal.to, subject: proposal.subject, body: proposal.body, sent_at: iso(), email_id: found.id });
       log(d, "you", `You approved the reply to ${proposal.to}`);
+      bump(d);
+      return send(204);
+    }
+    if (group === "emails" && verb === "handled") {
+      const found = d.emails.find((e) => e.view.id === id);
+      if (!found) return no(404, "email.unknown");
+      if (found.view.state !== "needs_owner") return no(409, "email.not_waiting");
+      found.view.state = "handled";
+      found.view.steps.push({ at: iso(), kind: "decide", text: "You handled this one yourself. Nothing was sent.", by: "you", detail: null });
+      log(d, "you", `You handled "${found.view.subject}" yourself`);
       bump(d);
       return send(204);
     }

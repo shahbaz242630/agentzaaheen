@@ -142,7 +142,7 @@ label { display: block; color: var(--soft); font-size: 0.9375rem; }
 .turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; scroll-margin-top: 1.25rem; }
 .say { scroll-margin-top: 2rem; }
 .turn > :last-child { scroll-margin-bottom: 9rem; }
-.reason { font-weight: 600; }
+.reason { font-size: 1.25rem; line-height: 1.45; font-weight: 600; }
 .done { color: var(--main); font-weight: 600; }
 blockquote { padding-inline-start: 1.125rem; border-inline-start: 1px solid var(--edge); color: var(--soft); white-space: pre-wrap; unicode-bidi: plaintext; }
 .practice { color: var(--trouble); font-weight: 500; }

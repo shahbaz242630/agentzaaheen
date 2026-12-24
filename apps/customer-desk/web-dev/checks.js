@@ -110,6 +110,20 @@ async (shared) => {
     // What was left to the owner.
     await mail("bank details");
     check((await last().locator('[data-act="prepare"]').count()) === 0, "no prepared reply for the bank-details email here");
+    check((await last().locator(".reason").innerText()).includes("new bank account") && !(await last().innerText()).includes("Rule:"), "held back: one plain reason, large");
+    check((await last().locator(".btn").allInnerTexts()).join() === "I handled this", "held back: the one main button is I handled this");
+    check((await refuse("**/handled", "email.not_waiting", () => last().locator('[data-act="handled"]').click())).includes("not waiting"), "email.not_waiting in words");
+    await last().locator('[data-act="handled"]').click();
+    await page.waitForFunction(() => /You handled this one yourself/.test(document.querySelector(".turn.last .done")?.textContent ?? ""));
+    check((await last().locator('.btn[data-act="item"]').count()) === 1, "after I handled this, the next one is offered");
+    await open("emails");
+    check((await page.locator('.row:has-text("bank details")').innerText()).includes("Handled by you"), "the list says Handled by you");
+    // The edit box holds 1,500 characters.
+    await mail("Are you open");
+    await last().locator('[data-act="edit"]').click();
+    await last().locator("textarea").fill("x".repeat(1503));
+    check((await last().innerText()).includes("3 characters too long") && (await last().locator('[data-act="edit-save"]').getAttribute("aria-disabled")) === "true", "over 1,500 characters is said, and cannot be saved");
+    await last().locator('[data-act="edit-cancel"]').click();
     await mail("money back");
     check((await refuse("**/prepare", "email.not_preparable", () => last().locator('[data-act="prepare"]').click())).includes("may be a trap"), "email.not_preparable in words");
     await last().locator('[data-act="prepare"]').click();
@@ -126,7 +140,7 @@ async (shared) => {
     check((await text(".write [role=alert]")).includes("Shorten"), "over 2,000 characters is refused in words");
 
     // Limits, and busy.
-    for (const code of ["limit.desk", "limit.day", "limit.total", "run.busy"]) {
+    for (const code of ["limit.desk", "limit.visitor", "limit.day", "limit.total", "run.busy"]) {
       await enter();
       report.push(`ok     ${code}: ${await refuse("**/api/run", code, () => page.click('[data-act="shift"]'))}`);
       if (code === "limit.day") await shot("limit-day");
@@ -141,7 +155,7 @@ async (shared) => {
     await page.click(".by-whom");
     check((await page.locator('.dock [data-act="model"], .say [data-act="approve"]').count()) === 0, "chat: no approve button, and no way to pick an AI that is not connected");
     await page.keyboard.press("Escape");
-    for (const code of ["chat.busy", "chat.model", "limit.day"])
+    for (const code of ["chat.busy", "chat.model", "limit.visitor"])
       report.push(`ok     ${code}: ${await refuse("**/api/chat", code, async () => { await page.fill("#ask", "Again"); await page.keyboard.press("Enter"); })}`);
     check((await page.inputValue("#ask")) === "Again", "chat: a refused question is still in the box");
 

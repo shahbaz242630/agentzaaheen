@@ -189,7 +189,7 @@ function took(before, desk) {
   const last = desk.chat?.messages.at(-1);
   const old = before?.chat?.messages.at(-1);
   // A new question or answer is brought into view; anything else leaves the page where it is.
-  if (last && before && s.page === "today" && (last.id !== old?.id || last.state !== old?.state)) bring(`[data-key="chat-${last.id}"]`);
+  if (last && before && s.page === "today" && (last.id !== old?.id || last.state !== old?.state)) bring(`[data-key="${CSS.escape(`chat-${last.id}`)}"]`);
   if (before?.running && !desk.running) announce(`I have stopped. ${proposals(desk).length} waiting for your yes.`);
   else if (before)
     for (const email of desk.emails) {
@@ -483,6 +483,14 @@ const ACTIONS = {
     if (!(await change(id, () => post(`proposals/${part(id)}/turn-down`, reason ? { reason } : {})))) return;
     s.settled[id] = "no";
     announce("Turned down. Nothing was sent or changed.");
+    focusOn(`#turn-${s.opened.at(-1)?.key} .done`);
+    bring(NEXT);
+    render();
+  },
+  // The owner dealt with it outside; nothing is sent, and the next one is offered.
+  async handled(id) {
+    if (!(await change(id, () => post(`emails/${part(id)}/handled`)))) return;
+    announce("Handled by you. Nothing was sent.");
     focusOn(`#turn-${s.opened.at(-1)?.key} .done`);
     bring(NEXT);
     render();

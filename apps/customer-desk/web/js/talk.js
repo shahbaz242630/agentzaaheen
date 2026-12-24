@@ -123,10 +123,7 @@ function emailBody(s, email) {
   }
   if (email.state === "needs_owner") {
     const severe = email.level === "L4";
-    const waiting = waitingItems(s.desk);
-    const here = waiting.findIndex((one) => one.type === "email" && one.id === email.id);
-    const after = waiting.find((one) => one.yes) ?? waiting[(here + 1) % waiting.length];
-    const other = after?.id === email.id ? null : after;
+    const handled = (kind) => button(kind, "handled", s.busy[email.id] ? "One moment…" : "I handled this", { id: email.id, off: s.busy[email.id] });
     const asked = email.steps.some((step) => step.by === "you") && email.steps.at(-1);
     return [
       wrote(),
@@ -134,17 +131,18 @@ function emailBody(s, email) {
         "article.card.letter",
         { key: "left" },
         h("header", null, h("h2", { tabindex: "-1" }, severe ? "I held this one back for you" : "I left this one to you")),
-        h("div.text", null, reasonsOf(email).map((why) => h("p.reason", null, why)), h("p", null, severe ? `${reasonsOf(email).length ? "So I" : "I"} wrote no answer, changed nothing and sent nothing.` : "This is for you to decide. I sent nothing."), asked && h("p", null, [unCode(asked.text), plain(asked.detail)].filter(Boolean).join(" "))),
-        h("div.why", null, fold(s, `how-${email.id}`, "How I decided this", steps(email))),
+        h("div.text", null, reasonsOf(email)[0] && h("p.reason", null, reasonsOf(email)[0]), h("p", null, severe ? "I wrote no answer, changed nothing and sent nothing." : "This is for you to decide. I sent nothing."), asked && h("p", null, [unCode(asked.text), plain(asked.detail)].filter(Boolean).join(" "))),
+        h("div.why", null, fold(s, `how-${email.id}`, "How I decided this", reasonsOf(email).length > 1 && h("ul", null, reasonsOf(email).slice(1).map((why) => h("li", null, why))), steps(email))),
         trouble,
-        // It may be a trap: answering it is never the big button. The way on is.
+        // A severe one may be a trap: answering it is never the big button.
         severe
-          ? h("div.act", null, other && button("btn", "item", "Next", { id: `${other.type}:${other.id}` }), email.can_prepare && prepare(s, email, "Prepare a reply for me", "more"))
-          : email.can_prepare && h("div.act", null, prepare(s, email, "Prepare a reply for me", "btn")),
+          ? h("div.act", null, handled("btn"), email.can_prepare && prepare(s, email, "Prepare a reply for me", "more"))
+          : h("div.act", null, email.can_prepare && prepare(s, email, "Prepare a reply for me", "btn"), handled(email.can_prepare ? "quiet" : "btn")),
         !severe && email.can_prepare && h("p.passkey", null, "It will wait for your yes, like every other reply."),
       ),
     ];
   }
+  if (email.state === "handled") return [wrote(), say("handled", h("p.done", { tabindex: "-1" }, "You handled this one yourself. I sent nothing."), how(s, email))];
   if (email.state === "working") return [wrote(), h("div.card.letter", { key: "work" }, h("header", null, h("h2", null, h("span.pip", { "aria-hidden": "true" }), "I am working on it")), h("div.text", null, steps(email)))];
   if (email.state === "new")
     return [wrote(h("p", null, s.desk.running ? "I will get to it in this run." : "I have not read this one yet.")), trouble, !s.desk.running && h("div.act", { key: "act" }, button("btn", "run-one", s.busy.run ? "One moment…" : "Read it now", { id: email.id, off: s.busy.run }))];
