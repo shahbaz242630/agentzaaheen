@@ -469,6 +469,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The database did not take the run's result.",
         "Check the database is running, then give the task again.",
     ),
+    "run.nothing_new": (
+        "It found the same as in its last finding, so nothing was saved again.",
+        "On its own schedule, an agent saves only what is new.",
+        "Nothing to do: read its earlier finding.",
+    ),
     "run.leak_held_back": (
         "Something it found was not kept: it held a key, a password or private details.",
         "The leak check never keeps a secret.",

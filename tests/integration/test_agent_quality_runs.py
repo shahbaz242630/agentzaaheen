@@ -4,6 +4,7 @@
   with a note that it opened none. It never loops: asked once, then kept.
 - A second run is shown today's date and its own first finding, fenced as untrusted.
 - A run on a local model keeps the tokens and the model name its server said; its cost stays 0.
+- A run its own schedule started does not save again what it said lately; a run a person asked always does.
 - An earlier-findings read that fails leaves them out; the run still works.
 """
 
@@ -21,7 +22,7 @@ from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.net.web_read import Page
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary
-from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.runner import Runner, RunReport
 from agentzaaheen.core.runner.recent_work import HEADING
 from agentzaaheen.core.runner.tool_loop import NO_PAGE_OPENED, NOT_ALL_OPENED, ToolLoopWork
 from agentzaaheen.core.sdk import ModelUsage, used
@@ -264,3 +265,48 @@ def test_earlier_findings_that_cannot_be_read_never_stop_the_run(
     assert "Today is" in model.seen[0][0]["content"]
     (said,) = lines(capsys, "past_findings_unreadable")
     assert said["code"] == "store.unavailable"
+
+
+def _twice(
+    test_db: ScratchDb, library: RoleLibrary, second: str, *, only_new: bool
+) -> tuple[RunReport, list[str], list[str]]:
+    """The same task on two days; the second run's report, the findings kept and each run's outcome."""
+    model = ScriptedModel([SEARCH, READ, answer(PAGE, "Cachet has 40 stars [1]."), SEARCH, READ, second])
+
+    async def use(r: Rig) -> tuple[RunReport, list[str], list[str]]:
+        agent = await r.agent("research", switched_on=True)
+        runner = _runner(r, model)
+        work = ToolLoopWork("research", "Find status pages.", only_new=only_new)
+        assert (await runner.run(EVA, agent, work)).findings == 1  # the first time it is always new
+        r.clock.now += timedelta(days=1)
+        report = await runner.run(EVA, agent, work)
+        async with r.db.scoped(TENANT, EVA).connection() as conn:
+            rows = await conn.fetch("SELECT outcome FROM agentzaaheen.runs ORDER BY started_at")
+        return report, await _bodies(r), [row["outcome"] for row in rows]
+
+    return rig(test_db, library, use)
+
+
+def test_a_scheduled_run_does_not_save_the_same_finding_again(
+    test_db: ScratchDb, library: RoleLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    same = answer(PAGE, "The stars Cachet has: 40 [1].")
+    report, bodies, outcomes = _twice(test_db, library, same, only_new=True)
+    assert (report.outcome, report.code, report.findings) == ("nothing_found", "run.nothing_new", 0)
+    assert len(bodies) == 1
+    assert outcomes == ["ok", "nothing_found"]
+    (said,) = lines(capsys, "agent_findings_repeated")
+    assert said["count"] == 1
+
+
+def test_a_scheduled_run_saves_a_number_that_moved(test_db: ScratchDb, library: RoleLibrary) -> None:
+    moved = answer(PAGE, "Cachet has 41 stars [1].")
+    report, bodies, _ = _twice(test_db, library, moved, only_new=True)
+    assert (report.outcome, report.code, report.findings) == ("ok", None, 1)
+    assert len(bodies) == 2
+
+
+def test_a_person_who_asks_twice_is_answered_twice(test_db: ScratchDb, library: RoleLibrary) -> None:
+    same = answer(PAGE, "Cachet has 40 stars [1].")
+    report, bodies, _ = _twice(test_db, library, same, only_new=False)
+    assert (report.outcome, report.findings, len(bodies)) == ("ok", 1, 2)

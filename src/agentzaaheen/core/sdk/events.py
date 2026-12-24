@@ -2095,6 +2095,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its lessons could not be read or recorded; lessons are advice, so the run still works.",
         next="Nothing to do unless it keeps happening; then check the database is up.",
     ),
+    "agent_findings_repeated": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} found {count} thing(s) it had saved in the last 7 days, "
+        "so they were not saved again.",
+        why="Its own schedule woke it and nothing had changed: the same finding every day would bury the new "
+        "ones. Anything with a new number, date, link or name is always saved.",
+    ),
     "past_findings_given": LogEvent(
         "info",
         what="The {role} agent's run in project {project_id} was shown today's date and its own {count} "

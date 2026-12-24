@@ -93,6 +93,8 @@ Rules held in code, not by asking nicely:
 - **Say where a number came from.** With several places read, a line with figures names its place, and a
   change gives the number it started from (:mod:`~agentzaaheen.core.runner.number_sources`). An answer
   that leaves either out is asked once to add it; if it still does, the finding says so.
+- **Say which days the numbers cover.** A tool asked for 7 or 30 days that has fewer says so in a fixed
+  line, and code notes it on the finding (:mod:`~agentzaaheen.core.sdk.day_cover`): never left to the model.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -164,6 +166,7 @@ from agentzaaheen.core.sdk import (
     Trust,
     max_data_class,
 )
+from agentzaaheen.core.sdk.day_cover import DayCover, covers_in, notes_for
 from agentzaaheen.core.store import (
     MAX_MESSAGE_CHARS,
     SECRETARY,
@@ -246,6 +249,7 @@ NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on sear
 NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite were not opened."
 MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
+CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
 TEAM_LEFT_OUT = (
@@ -1148,6 +1152,8 @@ class ToolLoopWork:
     brief: str = field(default="", repr=False)  # its own project's brief, read by the ask: words only
     handed: Handed | None = None  # a chain step: the previous step's result (ADR-049 slice b)
     product: str = ""  # the tenant's own product name (white label); "" says "this team"
+    # Its own schedule woke it, so nobody waits for its answer: a finding it said lately is not saved again.
+    only_new: bool = False
 
     @property
     def customer_side_input(self) -> bool:
@@ -1186,6 +1192,7 @@ class ToolLoopWork:
         seen, calls = "", 0
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
+        covers: list[DayCover] = []  # which days each day-by-day answer had numbers for
         prices = SourcePrices()  # the amounts each page showed: a price's source number is checked
         price_asked = False  # its answer was sent back once for a price's source number: never again
         research = researches(specs)
@@ -1225,8 +1232,9 @@ class ToolLoopWork:
                     ]
                     continue
                 return self._result(
-                    ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about
-                )
+                    ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
+                    covers=covers,
+                )  # fmt: skip
             calls += 1
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1234,18 +1242,25 @@ class ToolLoopWork:
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
+                if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
+                    covers += covers_in(said.text)
                 if step.tool == FINDINGS_READ:
                     about += [a for a in team_about(self.task, said.text) if a not in about]
-                if step.tool == WEB_READ and isinstance(url := step.args.get("url"), str):
-                    opened.add(url)
-                    prices.opened(url, said.text)
-                else:
-                    prices.answered(said.text)
+                self._priced(step, said.text, opened, prices)
             reply = (
                 said.text if said.allowed else f"The call was refused ({said.reason}). Do not try it again."
             )
             wrote = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": wrote}, {"role": "user", "content": reply}]
+
+    @staticmethod
+    def _priced(step: Call, text: str, opened: set[str], prices: SourcePrices) -> None:
+        """Keep the amounts an answer showed: for a page, under its address."""
+        if step.tool == WEB_READ and isinstance(url := step.args.get("url"), str):
+            opened.add(url)
+            prices.opened(url, text)
+        else:
+            prices.answered(text)
 
     def _ask_more(  # noqa: PLR0913  # the answer, and what the run has seen
         self,
@@ -1305,6 +1320,7 @@ class ToolLoopWork:
         opened: set[str],
         prices: SourcePrices,
         about: Sequence[str] = (),
+        covers: Sequence[DayCover] = (),
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1334,6 +1350,10 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, *number_sources.notes(number_sources.faults([a.body], read))))
                 for a in answers
+            )
+            missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
+            answers = tuple(
+                replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
         found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)

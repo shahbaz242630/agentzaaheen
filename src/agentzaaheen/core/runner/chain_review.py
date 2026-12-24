@@ -73,6 +73,7 @@ from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_d
 from agentzaaheen.core.store import (
     AgentChain,
     AgentRun,
+    AgentTask,
     AgentTasks,
     BoardFix,
     ChainReview,
@@ -187,6 +188,14 @@ def rules_text(pack: Mapping[str, str]) -> str:
     """The reviewer's system words: its starter pack (card, authority, how to work), then the answer shape."""
     parts = [pack[name].strip() for name in ("ROLE.md", "authority.md", "instructions.md") if name in pack]
     return "\n\n".join([*parts, ANSWER_SHAPE])
+
+
+def nobody_waits(task: AgentTask) -> bool:
+    """Whether only the agent's own schedule gave this task, so an answer with nothing new may be left out.
+
+    A person's question, a chain's step and a result sent back always get their answer, also an old one.
+    """
+    return task.again is None and task.chain is None and task.asked_by == agent_schedule_actor(task.agent_id)
 
 
 def agent_schedule_actor(agent_id: UUID) -> str:

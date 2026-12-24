@@ -12,7 +12,7 @@ place of a run we already have for every workspace.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import asyncpg
@@ -20,18 +20,22 @@ import pytest
 
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
+from agentzaaheen.core.api.summary import SourceFact
+from agentzaaheen.core.api.views import Metric, Money
 from agentzaaheen.core.llm_gateway import FixedNames
 from agentzaaheen.core.net.web_read import Page
 from agentzaaheen.core.policy import AgentControl, RunTools, Target
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.sdk.revenue import PaymentService
 from agentzaaheen.core.store import Connections, Database, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
 from tests.integration.test_tool_loop import ScriptedModel, answer
 from tests.unit.test_connector_reads import Cards, github_card, paddle_card
+from tests.unit.test_connector_reads_more import Kept, _row, _summary
 from tools.dashboard_connections import connection_statuses
 from tools.dashboard_web import web_runs, web_tools
 
@@ -212,6 +216,38 @@ def test_an_agent_reads_its_own_projects_revenue_from_the_service_it_connected(
     assert "MRR: USD 4242.00" in shown
     assert finding["data_class"] == "internal"
     assert "tool:revenue.read" in str(finding["evidence"])
+
+
+def test_a_finding_says_which_days_its_numbers_cover_when_the_model_does_not(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    """A made-up payment service in a made-up project, connected for five of the thirty days asked for."""
+    asked = REVENUE.replace("{}", '{"since": "30d"}')
+    model = ScriptedModel([asked, answer("none", "Sales came to USD 8.00 (Till).")])
+    now = datetime(2026, 6, 5, 6, 0, tzinfo=UTC)
+    sales = Metric(label="Sales", value=Money(minor=8_00, currency="USD"), detail="This month")
+    fact = SourceFact(card="till", title="Revenue", metrics=(sales,), flagged=())
+    days = [date(2026, 6, n) for n in range(1, 6)]
+    payments = PaymentReads(
+        lambda: Cards("nobody"),  # type: ignore[arg-type,return-value]
+        {EVA: WorkspaceRow(EVA, SLUG, "Bakery")}.get,
+        history=Kept([_row(day, _summary(day, sources=[fact])) for day in days]),
+        clock=lambda: now,
+        services=(PaymentService(connector="till", card="till", name="Till"),),
+    )
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("revenue", switched_on=True)
+        work = ToolLoopWork("revenue", "How were sales over 30 days?")
+        assert (await _runner(r, model, payments.tools_for).run(EVA, agent, work)).code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    assert "never call 2026-06-01 the start of the period" in model.seen[1][-1]["content"]
+    assert (
+        "(Till had numbers for only 5 of the 30 days asked for, from 2026-05-07 to 2026-06-05. The first is "
+        "from 2026-06-01 and the last from 2026-06-05.)" in finding["body"]
+    )
 
 
 def test_an_agent_whose_frozen_card_names_paddle_read_keeps_working(

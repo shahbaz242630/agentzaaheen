@@ -43,6 +43,7 @@ const ENDED: Record<string, string> = {
   "loop.model_timeout":
     "The model took too long to answer. Give the task again when less is running, or give this agent a faster model.",
   "loop.model_failed": "The model did not give a usable reply. Check the model server is running, then give the task again.",
+  "run.nothing_new": "It found the same as in its last finding, so nothing was saved again.",
   "run.time_budget": "It ran out of time. Give the task again, smaller if you can.",
   "run.crashed": "It stopped on an error in its own code. If this repeats, tell the person who runs this app.",
   "task.interrupted": "The dashboard stopped while it worked. Give it the task again if you still need it.",
@@ -266,7 +267,7 @@ function TaskRow({ task }: { task: AgentTask }) {
 function Result({ task }: { task: AgentTask }) {
   if (task.answers.length === 0) {
     const why = endedWhy(task.code);
-    return <p className="mt-2 text-[13px] text-muted">{`No answer. ${why}`.trim()}</p>;
+    return <p className="mt-2 text-[13px] text-muted">{task.code === "run.nothing_new" ? why : `No answer. ${why}`.trim()}</p>;
   }
   return (
     <div className="mt-3 rounded-md border border-line bg-well px-3.5 py-3">
