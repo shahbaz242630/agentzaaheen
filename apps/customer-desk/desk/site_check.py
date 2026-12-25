@@ -98,6 +98,7 @@ class Compared:
 def compare_prices(seen: dict[str, Page], lists: Sequence[tuple[str, Sequence[files.Offer]]]) -> Compared:
     """Every price on the website against the owner's price lists."""
     names = [name for name, priced in lists if any(offer.price for offer in priced)]
+    cut = any(len(offers) >= files.MAX_OFFERS for _, offers in lists)
     known = _Known([offer for _, priced in lists for offer in priced])
     products = [(page, product) for page in seen.values() for product in page.products if names]
     alone = Counter(thing(product.get("item", "")) for _, product in products)
@@ -114,7 +115,8 @@ def compare_prices(seen: dict[str, Page], lists: Sequence[tuple[str, Sequence[fi
         fits, sure = known.find(item, size, only_one=alone[thing(item)] == 1)
         if not fits:
             unknown += 1
-            text = f"{name}: it is on your website for {tag or 'no price'}, but in no price list you gave me."
+            nowhere = "in none of the prices I read" if cut else "in no price list you gave me"
+            text = f"{name}: it is on your website for {tag or 'no price'}, but {nowhere}."
             problems.append(Problem("not_in_list", page.path, product["block"], text, tag, None))
             continue
         shown = prices.read(tag)
@@ -131,6 +133,10 @@ def compare_prices(seen: dict[str, Page], lists: Sequence[tuple[str, Sequence[fi
                 f"{fits[0].price} before VAT, so {wanted} with 5% VAT" if wanted != fits[0].price else wanted
             )
             text = f"{name}: the website says {tag or 'nothing'}, {where} says {listed}."
+            if any(offer.only_ai for offer in fits):
+                text += (
+                    " Only the AI read which column holds the price, so look at the list before you say yes."
+                )
         else:
             unclear += 1
             why = verdict.why or "I cannot write the new price there with certainty"

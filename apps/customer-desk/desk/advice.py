@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
-from difflib import SequenceMatcher
 from typing import Literal
 
 from agentzaaheen.core.sdk.injection import injection_signs
@@ -31,6 +31,8 @@ from desk.words import cleaned, plain_text
 CORRECTIONS_NEEDED = 2
 MAX_GIVEN, MAX_QUOTE, MAX_SENTENCES = 5, 200, 3
 STYLE = "style:"  # how a lesson about writing begins where one about a sender holds the address
+MAX_COMPARED = 30  # sentences of a text
+ALIKE = 0.6  # of the words in common: then it is the old sentence, changed
 SHORTER = 0.8  # of the words left: then the edit made it shorter
 
 type About = Literal["reply", "post"]
@@ -107,13 +109,23 @@ def from_edit(tx: Tx, row: Row, now: datetime) -> None:
 
 
 def _added(before: str, after: str) -> list[str]:
-    """The sentences that are new, and not only an old one with a word changed."""
-    old = [_flat(one) for one in _sentences(before)]
-    return [
-        one
-        for one in _sentences(after)
-        if all(SequenceMatcher(None, _flat(one), other).ratio() < 0.6 for other in old)
-    ]
+    """The sentences that are new, and not only an old one with a word changed.
+
+    This runs while the store is held, so its work is bounded: sentences are compared by the words they
+    share, never letter by letter, and a text of very many sentences teaches none of them.
+    """
+    old = {_flat(one): None for one in _sentences(before)}
+    new = {_flat(one): one for one in _sentences(after) if len(one) <= MAX_QUOTE}
+    fresh = [(flat, one) for flat, one in new.items() if flat not in old]
+    if len(old) > MAX_COMPARED or len(fresh) > MAX_COMPARED:
+        return []
+    known = [Counter(flat.split()) for flat in old]
+    return [one for flat, one in fresh if not any(_alike(Counter(flat.split()), other) for other in known)]
+
+
+def _alike(one: Counter[str], other: Counter[str]) -> bool:
+    """Whether two sentences share most of their words."""
+    return 2 * (one & other).total() >= ALIKE * (one.total() + other.total())
 
 
 def from_refusal(tx: Tx, row: Row, reason: str | None, now: datetime) -> None:

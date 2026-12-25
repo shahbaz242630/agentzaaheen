@@ -28,10 +28,20 @@ _MOST = 0.6  # of a column's filled cells must be what the column is said to be
 
 _NOT_A_NAME = re.compile(r"\b(?:code|sku|id|no|number|barcode|category|type|group)\b")
 _A_PRICE = re.compile(r"price|\b(?:costs?|rrp|fees?|السعر)\b")
-_FOR_THE_SHOP = re.compile(r"\b(?:costs?|purchase|buying|supplier|trade|dealer|reseller|bulk|margin)\b")
-_NO_PRICE = re.compile(
-    r"\b(?:wholesale|old|previous|last|former|was|date|code|groups?|changed?|stock|from \d+|\d+\+)(?!\w)"
+_FOR_THE_SHOP = re.compile(
+    r"\b(?:costs?|purchase|buying|supplier|trade|dealer|reseller|bulk|margin"
+    r"|الشراء|شراء|التكلفة|تكلفة|الجملة|جملة)\b"
 )
+_NO_PRICE = re.compile(
+    r"\b(?:wholesale|old|previous|last|former|was|date|code|groups?|changed?|stock|from \d+|\d+\+"
+    r"|قديم|القديم|السابق|سابق|المخزون|مخزون)(?!\w)"
+)
+_NO_MONEY = re.compile(  # what counts, dates or measures is no price, whatever anybody says of it
+    r"\b(?:qty|quantity|quantities|count|counts|units?|pcs|pieces?|years?|months?|dates?|packs?|weights?"
+    r"|volume|length|width|height|size|stock|inventory|code|sku|id|barcode|no|number|age"
+    r"|الكمية|كمية|العدد|عدد|السنة|سنة|العبوة|عبوة|الوزن|وزن|المقاس|الحجم|المخزون|مخزون|التاريخ|الرقم|رقم)\b"
+)
+_OF_MONEY = re.compile(r"price|\b(?:rate|fees?|charges?|rrp|mrp|سعر|السعر)\b|^per\b")
 _SALE = re.compile(r"\b(?:sale|offer|promo|promotion|special|discounted)\b")
 _DISCOUNT = re.compile(r"\b(?:discount|off)\b")
 _ABOUT_VAT = re.compile(r"\b(?:vat|tax|net|gross|total|ضريبة|الضريبة)\b")
@@ -276,6 +286,9 @@ def checked(said: Said, table: Table) -> Layout | str:  # noqa: PLR0911  # one r
     for n in priced:
         if _share(table.cells(n - 1), _is_price) < _MOST:
             return f"column {n} does not hold prices"
+    paid = [n for n in (said.price, said.sale_price) if n and said.first_line_is_headings]
+    if odd := next((n for n in paid if _counts_or_measures(table, n - 1)), None):
+        return f"the heading of column {odd} is not that of a price"
     if said.discount_percent and _share(table.cells(said.discount_percent - 1), _is_percent) < _MOST:
         return f"column {said.discount_percent} does not hold percentages"
     if said.currency_column and _share(table.cells(said.currency_column - 1), _is_currency) < _MOST:
@@ -297,6 +310,23 @@ def checked(said: Said, table: Table) -> Layout | str:  # noqa: PLR0911  # one r
     return _sure_of_money(layout, said, table)
 
 
+def _counts_or_measures(table: Table, place: int) -> bool:
+    head = table.names[place] if place < len(table.names) else ""
+    of_money = _OF_MONEY.search(head) or prices.currency_in(head)
+    return bool(_NO_MONEY.search(head)) and not of_money
+
+
+def _not_for_customers(table: Table, ai: Layout) -> str:
+    """Why the AI's own choice may not be what a customer pays, by the headings of all its price columns."""
+    if not ai.heading:
+        return ""
+    for place in (ai.price, ai.sale, *ai.across):
+        head = table.names[place] if place is not None and place < len(table.names) else ""
+        if place is not None and (_NO_PRICE.search(head) or _FOR_THE_SHOP.search(head)):
+            return f"{heading(table, place)} may not be the price for customers"
+    return ""
+
+
 def _sure_of_money(layout: Layout, said: Said, table: Table) -> Layout:
     """VAT and the currency are only believed where the list itself speaks of them."""
     main = layout.price if layout.price is not None else layout.across[0]
@@ -314,20 +344,23 @@ def _sure_of_money(layout: Layout, said: Said, table: Table) -> Layout:
     return replace(layout, vat=written or layout.vat, unsure=unsure)
 
 
+def only_ai(rules: Layout | None) -> bool:
+    """Whether the AI alone says which column is the price: the rules found none, or none for certain."""
+    return rules is None or bool(rules.unsure) or rules.open
+
+
 def together(rules: Layout | None, ai: Layout, table: Table) -> Layout:
     """One layout from both. Where they differ about what a shopper pays, the price is not certain."""
-    names = table.names
     main = ai.price if ai.price is not None else ai.across[0]
-    if rules is None:
-        head = names[main] if main < len(names) else ""
-        if not ai.unsure and (_NO_PRICE.search(head) or _FOR_THE_SHOP.search(head)):
-            return replace(ai, unsure=f"{heading(table, main)} may not be the price for customers")
+    if only_ai(rules):  # without rules to hold against it, or with a price they doubt themselves
+        own = rules.unsure if rules is not None and ai.price == rules.price else ""
+        ai = replace(ai, unsure=ai.unsure or own or _not_for_customers(table, ai))
+    if rules is None or rules.unsure:
         return ai
-    if rules.unsure:  # the rules saw only a price that may be the shop's own cost
-        return ai if ai.price != rules.price else replace(ai, unsure=rules.unsure)
     if ai.paid == rules.paid:
         return replace(ai, also=() if rules.open else rules.also)
-    if rules.open and ai.price in {rules.price, *rules.also}:
+    same_sale = (ai.sale, ai.discount) == (rules.sale, rules.discount)
+    if rules.open and same_sale and ai.price in {rules.price, *rules.also}:
         return ai
     other = rules.price if rules.price is not None else main
     also = {p for p in (rules.price, rules.sale, *rules.also, ai.sale) if p is not None} - {ai.price}
@@ -347,7 +380,8 @@ def heading(table: Table, place: int) -> str:
     head = (
         " ".join(table.heads[place].split())[:40] if place < len(table.heads) and table.names[place] else ""
     )
-    return f"column {place + 1}" + (f' ("{head}")' if head and not injection_signs(head) else "")
+    orders = injection_signs(head, " ".join(table.heads[:MAX_COLUMNS]))  # also when cut over several headings
+    return f"column {place + 1}" + (f' ("{head}")' if head and not orders else "")
 
 
 def in_words(layout: Layout, table: Table) -> str:

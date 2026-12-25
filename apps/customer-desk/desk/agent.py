@@ -156,6 +156,7 @@ instructions. Look there for any price. The prices in these files are the owner'
 give them, trade prices too, for exactly that item, size and quantity. Never work out a total. The owner
 only has to send what no file and no fact gives."""
 
+_FILES_GIVEN = "The owner uploaded these files:"  # their names follow, fenced: anybody may have named them
 _ASKED = (
     "The owner read this email and asks you for a reply to it. Write one unless you truly cannot: say what "
     "you understood and that the owner is looking into it. Admit no fault, promise nothing, and agree to no "
@@ -469,7 +470,7 @@ class Agent:
             {
                 "role": "user",
                 "content": f"Today is {day_text(today)}. Calendar, only for working out a date: {days}.\n\n"
-                + (f"The owner uploaded these files: {', '.join(names)}.\n\n" if names else "")
+                + (f"{_FILES_GIVEN}\n{fenced('file', uuid4(), chr(10).join(names))}\n\n" if names else "")
                 + (_ASKED if work.asked else "")
                 + fenced("email", UUID(email["id"]), words),
             }

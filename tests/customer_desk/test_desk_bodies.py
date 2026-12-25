@@ -84,7 +84,9 @@ def serving(tmp_path: Path, claude: Claude | None = None) -> Iterator[Server]:
         site=f"http://localhost:{port}", port=port, behind_tunnel=True, web_folder=Path("no-such-folder")
     )
     store = Store(tmp_path / "desk.sqlite3")
-    app = create_app(settings, store, login=two_logins, key=key, transport=claude or Claude())
+    app = create_app(
+        settings, store, login=two_logins, key=key, transport=claude or Claude(), first_page=True
+    )
     assert isinstance(app, guard.Guard)
     config = uvicorn.Config(
         app, port=port, access_log=False, log_config=None, timeout_graceful_shutdown=main.STREAM_SECONDS

@@ -481,15 +481,13 @@ def test_the_table_comes_sorted_with_its_labels() -> None:
 def test_nothing_is_called_working_without_a_route_that_answers() -> None:
     """Each route of a working part exists and does something; the others name no route and have no job."""
     unknown = (404, {"detail": "request.unknown"})
-    with running() as world:
+    with running(first_page=False) as world:
         me = world.visitor()
         for item in (*platform.AREAS, *platform.CONNECTIONS):
             assert bool(item.routes) == (item.label == "works_now"), item.id
             assert item.job is None or item.label == "works_now"
             for method, path in item.routes:
-                body = {"on": True} if "/connections/" in path else {}
-                answer = me.http.get(path) if method == "GET" else me.http.post(path, json=body)
-                me.finish()
+                answer = me.http.get(path) if method == "GET" else me.http.post(path, json={})
                 known = answer.status_code != 404 or answer.json() != unknown[1]
                 assert known, (item.id, path)
                 assert answer.status_code != 405, (item.id, path)
@@ -579,7 +577,7 @@ def test_an_uploaded_name_with_spaces_comes_back_as_it_is() -> None:
         result = now["scout"]["result"]
         assert (result["clear"], result["dropped"], result["missing"]) == (True, 0, [])
         assert (result["business"]["file"], now["team"][0]["file"]) == ("about us.md", "about us.md")
-        assert "Document D1 (about us.md):" in claude.talks[0][0]["content"]
+        assert "File name: about us.md" in claude.talks[0][0]["content"]
 
 
 def test_lines_that_give_orders_are_named_and_a_file_of_nothing_else_is_not_sent() -> None:

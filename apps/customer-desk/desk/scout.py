@@ -347,7 +347,8 @@ class Scout:
             self._keep(desk_id, checked(empty, documents), advise)
             return "done", 0
         shown = "\n\n".join(
-            f"Document {doc.id} ({doc.name}):\n{fenced('document', uuid4(), doc.text)}" for doc in filled
+            f"Document {doc.id}:\n{fenced('document', uuid4(), f'File name: {doc.name}{chr(10)}{doc.text}')}"
+            for doc in filled
         )
         talk: list[Mapping[str, str]] = [{"role": "user", "content": shown}]
         micro = 0

@@ -108,7 +108,7 @@ def _counts(rows: Sequence[Row]) -> str:
     states = Counter(STATES[row["state"]] for row in rows)
     levels = Counter(row["level"] for row in rows if row["level"])
     hours = [datetime.fromisoformat(row["received_at"]).astimezone(SHOP_ZONE).hour for row in rows]
-    senders = Counter(row["from_name"] for row in rows if not injection_signs(row["from_name"]))
+    senders = _senders(rows)
     urgent = sum(row["level"] in {"L3", "L4"} for row in rows)
     parts = [
         f"Emails in all: {len(rows)}, from {len(senders)} senders",
@@ -117,18 +117,26 @@ def _counts(rows: Sequence[Row]) -> str:
         f"{urgent} high or severe",
         f"{sum(hour >= _LATE or hour < _EARLY for hour in hours)} came between 22:00 and 7:00, "
         "when nobody was at work",
-        "more than one from the same sender: "
-        + (", ".join(f"{number} from {name}" for name, number in senders.items() if number > 1) or "none"),
+        f"{sum(number > 1 for number in senders.values())} senders wrote more than once",
     ]
     return ". ".join(parts) + "."
+
+
+def _senders(rows: Sequence[Row]) -> Counter[str]:
+    """How many emails came under each name. A name that gives orders to an AI is left out."""
+    return Counter(row["from_name"] for row in rows if not injection_signs(row["from_name"]))
 
 
 def _emails(tx: Tx, desk_id: str) -> list[Known]:
     rows = tx.all("SELECT * FROM emails WHERE desk_id = ? ORDER BY received_at DESC", desk_id)
     order = {"needs_owner": 0, "needs_approval": 1, "failed": 2, "working": 3, "new": 4}
     rows = sorted(rows, key=lambda r: (order.get(r["state"], 5), -int((r["level"] or "L0")[1])))
-    first = Known("inbox", _counts(rows), "The inbox", "email")
-    return [first, *(_email(tx, n, row) for n, row in enumerate(rows[:MAX_EMAILS], start=1))]
+    first = [Known("inbox", _counts(rows), "The inbox", "email")]
+    often = ", ".join(f"{number} from {name}" for name, number in _senders(rows).items() if number > 1)
+    if often:  # a name is somebody else's words, so it never stands among our own counts
+        text = f"More than one from the same sender: {often}."
+        first = [*first, Known("inbox:senders", text, "The inbox", "email", outside=True)]
+    return [*first, *(_email(tx, n, row) for n, row in enumerate(rows[:MAX_EMAILS], start=1))]
 
 
 def _orders(tx: Tx, desk_id: str) -> list[Known]:
@@ -151,7 +159,7 @@ def _website(tx: Tx, desk_id: str) -> list[Known]:
     found = [
         Known(
             f"website:{number}", f"{row['text']} Now: {states[row['state']]}.",
-            f"Website: {row['page_title']}", "website", row["id"],
+            f"Website: {row['page_title']}", "website", row["id"], outside=True,  # it may name a file
         )
         for number, row in enumerate(rows, start=1)
     ]  # fmt: skip
@@ -161,7 +169,8 @@ def _website(tx: Tx, desk_id: str) -> list[Known]:
             "SELECT * FROM site_blocks WHERE desk_id = ? AND kind = 'product' ORDER BY path", desk_id
         )
     )
-    found.append(Known("website:prices", f"Prices shown on the website: {prices}.", "The website", "website"))
+    shown = f"Prices shown on the website: {prices}."
+    found.append(Known("website:prices", shown, "The website", "website", outside=True))
     offer = tx.one("SELECT * FROM proposals WHERE desk_id = ? AND kind = 'post' AND state = 'open'", desk_id)
     if offer is not None:
         text = f'A post waits for your yes: "{offer["subject"]}". {offer["body"]}'
@@ -250,9 +259,11 @@ def _work(tx: Tx, desk_id: str) -> list[Known]:
 
 def _files(tx: Tx, desk_id: str, question: str) -> list[Known]:
     names = [row["name"] for row in files.all_of(tx, desk_id)]
-    said = f"Files the owner gave, {len(names)}: {', '.join(names)}." if names else "The owner gave no files."
+    said = f"Files the owner gave: {len(names)}." if names else "The owner gave no files."
+    named = f"The files' names: {', '.join(name for name in names if not injection_signs(name))}."
     return [
         Known("files", said, "Your files", "files"),
+        *([Known("files:names", named, "Your files", "files", outside=True)] if names else []),
         *(
             Known(one.id, one.text, one.text.partition(": ")[0], "files", outside=True)
             for one in files.search(tx, desk_id, question)

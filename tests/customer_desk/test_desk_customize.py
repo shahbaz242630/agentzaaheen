@@ -13,6 +13,7 @@ from desk import platform
 from desk.guard import HEADERS as DOOR_HEADERS
 from desk.portal import customize
 from desk.portal.samples import LIVE, SAMPLES
+from tests.customer_desk.live_page import idle
 from tests.customer_desk.test_desk_apart import APP, ROOT, imports
 from tests.customer_desk.world import SITE, Visitor, running
 
@@ -193,7 +194,7 @@ def test_the_board_may_do_less_at_once_and_more_after_a_yes() -> None:
 
 def test_what_works_is_said_with_the_exact_words_and_can_be_pressed() -> None:
     unknown = {"detail": "request.unknown"}
-    with running() as world:
+    with running(first_page=False) as world:
         me = world.visitor()
         shown = me.get("platform")
         assert [label["name"] for label in shown["labels"]] == [
@@ -214,7 +215,7 @@ def test_what_works_is_said_with_the_exact_words_and_can_be_pressed() -> None:
             assert bool(one.routes) == (one.label == "works_now"), one.id
             for method, path in one.routes:
                 answer = me.http.get(path) if method == "GET" else me.http.post(path, json={})
-                me.finish()
+                idle(me)
                 assert answer.json() != unknown if answer.status_code == 404 else answer.status_code != 405, (
                     path
                 )
