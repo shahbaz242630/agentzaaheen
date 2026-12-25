@@ -28,7 +28,7 @@ from desk.portal.live import mail, pages, team
 from desk.portal.live.common import Body, Credential, Empty, Id, Json
 from desk.portal.live.crew import ChatDoors, NoDoors, tasks
 from desk.portal.live.roles import WORKERS, mission_of
-from desk.portal.samples import LIVE, SAMPLES
+from desk.portal.samples import LIVE, SAMPLES, daily, story_of, views
 from desk.store import Row, Tx, stamp
 from desk.words import cleaned
 from desk.world import Mine, W, World
@@ -92,23 +92,40 @@ def _figure(value: Json) -> str:
     return str(value.get("value", "not known"))
 
 
-def sample_facts(slug: str, now: datetime) -> list[Known]:
-    """One sample business as facts: its line and its Overview cards."""
-    sample = SAMPLES[slug]
-    line = sample.project(now)
+def sample_facts(tx: Tx, desk_id: str, slug: str, now: datetime) -> list[Known]:
+    """One sample business as facts: its line, its Overview, its agents, what waits and what they learned."""
+    told = story_of(tx, desk_id, slug, now)
+    line, team_page = views.summary(told), views.agents(told)
+    name = line["name"]
     health = {"ok": "all good", "warn": "needs a look", "alert": "urgent"}.get(line["health"], "unknown")
+
+    def known(part: str, text: str, where: str) -> Known:
+        return Known(f"{slug}{part}", text, where, SAMPLE_KIND)
+
     found = [
-        Known(f"{slug}", f"{line['name']} (a sample business, no agent works in it here): {line['summary']}; "
-              f"{health}.", line["name"], SAMPLE_KIND)
-    ]  # fmt: skip
-    for one in sample.cards(now):
+        known(
+            "", f"{name} (a sample business: no agent works in it here): {line['summary']}; {health}.", name
+        )
+    ]
+    for one in views.cards(told):
         figures = "; ".join(
             f"{m['label']}: {_figure(m['value'])}{' (' + m['detail'] + ')' if m['detail'] else ''}"
             for m in one["metrics"]
         )
-        said = " ".join(one_["text"] for one_ in one["entries"])
-        found.append(Known(f"{slug}:{one['id']}", f"{line['name']}, {one['title']}: {figures}. {said}",
-                           f"{line['name']}: {one['title']}", SAMPLE_KIND))  # fmt: skip
+        said = " ".join(entry["text"] for entry in one["entries"])
+        text = f"{name}, {one['title']}: {figures}. {said}"
+        found.append(known(f":{one['id']}", text, f"{name}: {one['title']}"))
+    on = [agent["title"] for agent in team_page["agents"] if agent["enabled"]]
+    spent = f"USD {team_page['spent_minor'] / 100:,.2f}"
+    text = f"{name}, agents on ({len(on)}): {', '.join(on)}. Spent this month: {spent}."
+    found.append(known(":agents", text, f"{name}: agents"))
+    open_ = [one for one in views.proposals(told)["proposals"] if one["status"] == "proposed"]
+    left = views.results(told)["undecided"]
+    waits = "; ".join(str(one["server_tool"] or one["tool"]) for one in open_) or "none"
+    text = f"{name}, waiting for the owner: {len(open_)} proposals ({waits}) and {left} results."
+    found.append(known(":waiting", text, f"{name}: what waits"))
+    lines = " | ".join(one["line"] for one in daily.activity(told, told.clock.day(now))[:8]) or "nothing yet"
+    found.append(known(":today", f"{name}, changes today: {lines}", f"{name}: today"))
     return found
 
 
@@ -133,7 +150,7 @@ def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str
     def facts(tx: Tx, desk_id: str, question: str) -> Facts:
         now = clock()
         if scope in SAMPLES:
-            return Facts(tuple(sample_facts(scope, now)))
+            return Facts(tuple(sample_facts(tx, desk_id, scope, now)))
         here = [*gather(tx, desk_id, question).known, *_team_facts(tx, desk_id)]
         if scope != BOARD:
             return Facts(tuple(here))
@@ -154,7 +171,9 @@ def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str
             "The others are samples to tell about.",
             "All businesses", "report",
         )  # fmt: skip
-        return Facts((about, *here, *(one for slug in SAMPLES for one in sample_facts(slug, now))))
+        return Facts(
+            (about, *here, *(one for slug in SAMPLES for one in sample_facts(tx, desk_id, slug, now)))
+        )
 
     return facts
 

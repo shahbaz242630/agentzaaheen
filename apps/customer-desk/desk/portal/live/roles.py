@@ -1,18 +1,15 @@
 """The role library as the page lists it, and the four roles that really work in this demo.
 
-The library is the platform's own starter role packs (``plugins/roles``), with one more: the demo's website
-check is a job of its own, so it has a role of its own.
+The library is the one every business here shares (``samples.roles``, from ``plugins/roles``), with one
+more: the demo's website check is a job of its own, so it has a role of its own.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cache
-from pathlib import Path
 from typing import Any
 
-from agentzaaheen import plugins
-from agentzaaheen.core.registry.roles import load_roles
+from desk.portal.samples.roles import ROLES as SAMPLE_ROLES
 from desk.shift import RunJob
 
 
@@ -62,22 +59,9 @@ _WEBSITE = {
 }  # fmt: skip
 
 
-@cache
-def roles() -> list[dict[str, Any]]:
-    """The library (``RoleChoice``): the platform's own starter roles, then the demo's website check."""
-    folder = Path(plugins.__file__).parent / "roles"
-    return [
-        *(
-            {
-                "id": pack.id, "title": pack.title, "mission": pack.mission[:200],
-                "permission": pack.permission, "tools": sorted(pack.tools), "starts": pack.starts,
-            }
-            for pack in load_roles(folder).offered
-        ),
-        _WEBSITE,
-    ]  # fmt: skip
+ROLES: tuple[dict[str, Any], ...] = (*SAMPLE_ROLES, _WEBSITE)
 
 
 def mission_of(worker: Worker) -> str:
     """What this agent is for, from its role."""
-    return next((str(role["mission"]) for role in roles() if role["id"] == worker.role), worker.task)
+    return next((str(role["mission"]) for role in ROLES if role["id"] == worker.role), worker.task)

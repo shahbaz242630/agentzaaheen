@@ -8,7 +8,7 @@ import pytest
 
 from desk.portal import live
 from desk.portal.live.crew import crew_of
-from desk.portal.live.roles import WORKERS, roles
+from desk.portal.live.roles import ROLES, WORKERS
 from desk.world import of_app
 from tests.customer_desk.live_page import (
     L,
@@ -38,7 +38,7 @@ def test_the_agents_are_the_engines_four_areas_with_roles_of_the_library() -> No
         assert {agent["role_id"] for agent in page["agents"]} <= set(known)
         assert all(agent["enabled"] and agent["spent_minor"] == 0 for agent in page["agents"])
         assert "board-reviewer" not in known  # the system's own, never offered
-        assert all(len(role["mission"]) <= 200 for role in roles())
+        assert all(len(role["mission"]) <= 200 for role in ROLES)
         times = me.get(L + "agent-schedules")
         assert [one["time"] for one in times["schedules"]] == ["07:00", "07:10", "07:20", "07:30"]
         assert me.get(L + "agent-status") == {"agents": []}
@@ -285,3 +285,17 @@ def test_a_time_that_passed_before_the_desk_opened_is_not_made_up_for() -> None:
             return int(crew(world).start_due())
 
         assert me.http.portal.call(due) == 0  # type: ignore[union-attr]
+
+
+def test_the_headline_is_the_agents_before_and_after_their_first_job() -> None:
+    with desk() as (_, me):
+
+        def first() -> tuple[str, str, int]:
+            card = me.get("workspaces/desert-rose")["cards"][0]
+            return card["id"], card["metrics"][0]["label"], card["metrics"][0]["value"]["value"]
+
+        assert first() == ("agents", "Agents ready", 4)
+        full_round(me)
+        assert first() == ("agents", "Jobs done", 4)
+        ids = [card["id"] for card in me.get("workspaces/desert-rose")["cards"]]
+        assert ids == ["agents", "website", "content", "inbox"]

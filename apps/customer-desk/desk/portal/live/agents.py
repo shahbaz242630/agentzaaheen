@@ -13,7 +13,7 @@ from desk import api
 from desk.portal.live import chains, team
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options, signed
 from desk.portal.live.crew import MAX_TASK, Task, crew_of, seen, settle, tasks
-from desk.portal.live.roles import BY_ROLE, WORKERS, Worker, roles
+from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
 from desk.store import Tx
 from desk.world import Mine, W, World
 
@@ -167,11 +167,6 @@ def notifications(tx: Tx, desk_id: str, slug: str, name: str) -> list[Json]:
 
 
 def _agent_routes(app: FastAPI) -> None:
-    @app.get("/api/roles")
-    async def library(mine: Mine) -> list[Json]:
-        del mine
-        return roles()
-
     @app.get(f"{HERE}/agents")
     async def agents(mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:

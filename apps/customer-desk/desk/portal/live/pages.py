@@ -99,11 +99,19 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     news = [entry("A post waits for your yes.", "info")] if n["posts"] else []
     used = usage_of(tx, desk_id)
     on = sum(team.is_on(tx, desk_id, worker) for worker in WORKERS)
-    return [
-        card(now, "inbox", "Customers", "Mailbox", [
-            metric("Emails", count(n["emails"])), metric("Need you", count(waits["waiting"])),
-            metric("Replies sent", count(n["sent"])),
-        ], *inbox, minutes=2),
+    done = sum(task["state"] == "finished" and task["role"] in BY_ROLE for task in tasks(tx, desk_id))
+    back = tx.number(
+        "SELECT COUNT(*) FROM board_reviews WHERE desk_id = ? AND verdict = 'needs_changes'", desk_id
+    )
+    ready = metric("Agents ready", count(on), f"of {len(WORKERS)}")
+    team_card = card(now, "agents", "Agents", "Agent Zaaheen", [
+        *([metric("Jobs done", count(done)), ready] if done else [ready, metric("Jobs done", count(0))]),
+        metric("Waiting for your yes", count(n["drafts"] + n["fixes"] + n["posts"])),
+        metric("Sent back by the Board", count(back)),
+        metric("Spent", money(team.cents(used.micro), "USD"), f"{used.calls} AI calls"),
+    ], minutes=1)  # fmt: skip
+    return [  # the first number of the first card is the business's headline on Home
+        team_card,
         card(now, "website", "Website", "Website check", [
             metric("Pages read", count(n["pages"])), metric("To put right", count(n["found"])),
             metric("Put right", count(n["fixed"])),
@@ -112,11 +120,10 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
             metric("Posts published", count(n["published"])),
             metric("Waiting for your yes", count(n["posts"])),
         ], *news, minutes=minutes("content")),
-        card(now, "agents", "Agents", "Agent Zaaheen", [
-            metric("Agents on", count(on), f"of {len(WORKERS)}"),
-            metric("AI calls", count(used.calls)),
-            metric("Spent", money(team.cents(used.micro), "USD")),
-        ], minutes=1),
+        card(now, "inbox", "Customers", "Mailbox", [
+            metric("Emails", count(n["emails"])), metric("Need you", count(waits["waiting"])),
+            metric("Replies sent", count(n["sent"])),
+        ], *inbox, minutes=2),
     ]  # fmt: skip
 
 

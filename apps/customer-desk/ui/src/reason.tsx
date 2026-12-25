@@ -21,7 +21,8 @@ function why(): Promise<string> {
   });
 }
 
-async function turnDown<T>(path: string, read: () => Promise<T>, plain: () => Promise<T>): Promise<T> {
+async function turnDown<T>(slug: string, path: string, read: () => Promise<T>, plain: () => Promise<T>): Promise<T> {
+  if (slug !== "desert-rose") return plain(); // no agent works in the samples, so none would learn
   const reason = (await why()).trim();
   if (reason === "") return plain();
   const answer = await fetch(path, {
@@ -35,6 +36,7 @@ async function turnDown<T>(path: string, read: () => Promise<T>, plain: () => Pr
 
 export function rejectDraft(slug: string, id: string): Promise<DraftStepped> {
   return turnDown(
+    slug,
     `/api/workspaces/${slug}/email-drafts/${id}/reject`,
     async () => ({ verdict: "email_draft.rejected", detail: null, page: await api.emailDrafts(slug) }),
     () => api.rejectEmailDraft(slug, id),
@@ -43,6 +45,7 @@ export function rejectDraft(slug: string, id: string): Promise<DraftStepped> {
 
 export function rejectProposal(slug: string, id: string): Promise<Decided> {
   return turnDown(
+    slug,
     `/api/workspaces/${slug}/proposals/${id}/reject`,
     async () => ({ verdict: "proposal.rejected", outcome: null, proposals: await api.proposals(slug) }),
     () => api.rejectProposal(slug, id),

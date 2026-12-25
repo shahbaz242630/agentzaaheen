@@ -12,7 +12,6 @@ from html.parser import HTMLParser
 
 from desk import site
 from desk.store import Row, Tx
-from desk.words import amount
 
 JOB = "website"
 _FIELDS = frozenset({"item", "size", "price"})
@@ -27,6 +26,7 @@ class Page:
     title: str = ""
     links: list[tuple[str, str, str]] = field(default_factory=list)  # address, words, block id
     products: list[dict[str, str]] = field(default_factory=list)
+    texts: list[str] = field(default_factory=list)
 
 
 class _Reader(HTMLParser):
@@ -47,6 +47,9 @@ class _Reader(HTMLParser):
             self._page.products.append({"block": found.get("data-block", "")})
         elif found.get("class") in _FIELDS:
             self._into = found["class"]
+        elif found.get("class") == "lead":
+            self._page.texts.append("")
+            self._into = "lead"
         elif tag == "h1":
             self._into = "h1"
 
@@ -58,11 +61,18 @@ class _Reader(HTMLParser):
         """The words inside it."""
         if self._into == "h1":
             self._page.title += data
+        elif self._into == "lead":
+            self._page.texts[-1] += data
         elif self._into == "a":
             to, words, block = self._page.links[-1]
             self._page.links[-1] = (to, words + data, block)
         elif self._into:
             self._page.products[-1][self._into] = self._page.products[-1].get(self._into, "") + data
+
+
+def price_tag(shown: str) -> str:
+    """A price exactly as it is kept: what the page shows, without the word the page itself adds."""
+    return shown.removesuffix(site.AFTER_PRICE)
 
 
 def read_page(tx: Tx, desk_id: str, path: str) -> Page:
@@ -126,7 +136,7 @@ def _looks_right(tx: Tx, desk_id: str, change: dict[str, str]) -> bool:
     page = read_page(tx, desk_id, change["page"])
     if change["kind"] == "price":
         return any(
-            p["block"] == change["block"] and amount(p.get("price", "")) == change["after"]
+            p["block"] == change["block"] and price_tag(p.get("price", "")) == change["after"]
             for p in page.products
         )
     linked = any(block == change["block"] and to == change["after"] for to, _, block in page.links)

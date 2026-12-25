@@ -9,10 +9,11 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
-from desk import chat, checks, files, repository, rules, words
+from desk import chat, checks, files, prices, repository, rules, site_match, words
 
 SECONDS = 1.5
 LENGTH = 40_000
@@ -47,6 +48,21 @@ READERS: dict[str, Callable[[str], object]] = {
     "claims": chat._CLAIMS.search,
     "chat_markup": chat._MARKUP.search,
     "markers": chat.without_markers,
+    "one_price": prices.read,
+    "new_price": lambda text: prices.restyled(text[: prices.MAX_CELL], Decimal(5)),
+    "price_number": prices._NUMBER.findall,
+    "price_spaced": prices._SPACED.search,
+    "price_rate": prices._PERCENT.findall,
+    "price_former": prices._FORMER.search,
+    "vat": prices.vat_of,
+    "vat_in_text": prices.vat_said_of_prices,
+    "decimal_commas": lambda text: prices.decimal_commas([text] * 2_000),
+    "thing": lambda text: site_match.thing(text, text),
+    "thing_token": site_match._TOKEN.findall,
+    "thing_larger": site_match._LARGER.findall,
+    "address_meant": lambda text: site_match.meant(text, text, {"/shop/a": text}, "/shop/"),
+    "address_read": lambda text: site_match.resolved("/shop/", text),
+    "price_columns": lambda text: files._price_columns([f"{text[:300]} price"] * 50, []),
     "file_name": files._NAME.fullmatch,
     "address": repository._ADDRESS.fullmatch,
     "path": repository._PATH.fullmatch,

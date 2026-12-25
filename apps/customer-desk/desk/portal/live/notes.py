@@ -14,7 +14,7 @@ from desk import board
 from desk.portal.live.answers import plain
 from desk.portal.live.roles import BY_AREA, Worker
 from desk.portal.live.team import agent_id, made_id
-from desk.store import Tx, stamp
+from desk.store import Tx
 from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
@@ -185,16 +185,18 @@ def _minutes(tx: Tx, desk_id: str) -> Json | None:
 
 def week(tx: Tx, desk_id: str, now: datetime) -> Json:
     """The real counts for the Board's page: it closes nothing here, so what is closed the owner closed."""
-    since = now.astimezone(SHOP_ZONE).date()
-    opened = stamp(now - timedelta(days=1))
+    today = now.astimezone(SHOP_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     count = "SELECT COUNT(*) FROM proposals WHERE desk_id = ? AND "
+    people = tx.number(f"{count}state != 'open' AND kind != 'reply'", desk_id)
     return {
-        "since": (since - timedelta(days=since.weekday())).isoformat(),
-        "accepted_today": sum(
-            one["verdict"] == "needs_changes" and one["at"] >= opened for one in board.reviews(tx, desk_id)
+        "today": sum(
+            one["verdict"] == "needs_changes" and datetime.fromisoformat(one["at"]) >= today
+            for one in board.reviews(tx, desk_id)
         ),
-        "by_board": 0,
-        "by_people": tx.number(f"{count}state != 'open' AND kind != 'reply'", desk_id),
-        "waiting": tx.number(f"{count}state = 'open'", desk_id),
-        "email_replies_by_people": tx.number(f"{count}state = 'approved' AND kind = 'reply'", desk_id),
-    }
+        "week": {
+            "since": (today.date() - timedelta(days=7)).isoformat(), "by_board": 0, "by_people": people,
+            "waiting": tx.number(f"{count}state = 'open'", desk_id),
+            "share_without_person": 0.0 if people else None,
+            "email_replies_by_people": tx.number(f"{count}state = 'approved' AND kind = 'reply'", desk_id),
+        },
+    }  # fmt: skip
