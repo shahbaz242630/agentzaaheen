@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import runpy
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from desk import main as module
+from desk.api import create_app
 from desk.config import SecretMissingError, Settings, load_settings, read_key, read_logins
 from desk.fake_model import FakeClaude
 from desk.main import build, main
@@ -60,6 +62,7 @@ def test_the_scripted_model_shows_the_whole_story_and_says_it_is_scripted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(module, "FakeClaude", lambda: FakeClaude(0.0))
+    monkeypatch.setattr(module, "create_app", partial(create_app, first_page=True))
     settings = Settings(database=tmp_path / "d.sqlite3", login_file=tmp_path / "none")
     with TestClient(
         build(settings, fake_model=True), base_url=LOCAL, headers={**HEADERS, "Origin": LOCAL}

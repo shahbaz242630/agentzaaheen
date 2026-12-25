@@ -204,13 +204,6 @@ def _session_routes(app: FastAPI) -> None:
             COOKIE, token, max_age=seconds, path="/", secure=True, httponly=True, samesite="strict"
         )
 
-    @app.post("/api/session/end", status_code=204)
-    async def sign_out(request: Request, response: Response, world: W) -> None:
-        desk_id = world.desks.find(request.cookies.get(COOKIE))
-        if desk_id is not None:
-            await end_desk(world, desk_id)
-        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
-
 
 def _session(desk: Row | None, world: World) -> dict[str, Any] | None:
     """When this demo ends, so the page can tell that from signing out in another tab."""
@@ -221,6 +214,28 @@ def _session(desk: Row | None, world: World) -> dict[str, Any] | None:
 
 
 def _desk_routes(app: FastAPI) -> None:
+    @app.post("/api/desk/reset", status_code=204)
+    async def reset(mine: Mine, world: W) -> None:
+        await quiet(world, mine)
+        world.desks.reset(mine)
+
+    @app.get("/api/events")
+    async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
+        leave = world.streams.enter(who_is(world, mine), mine)  # counted here, before anything can wait
+        if leave is None:
+            raise HTTPException(429, "request.too_many")
+        pieces = versions(world, mine, request.cookies.get(COOKIE))
+        return _Events(pieces, leave)
+
+
+def _first_desk_routes(app: FastAPI) -> None:
+    @app.post("/api/session/end", status_code=204)
+    async def sign_out(request: Request, response: Response, world: W) -> None:
+        desk_id = world.desks.find(request.cookies.get(COOKIE))
+        if desk_id is not None:
+            await end_desk(world, desk_id)
+        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+
     @app.get("/api/desk")
     async def desk(mine: Mine, world: W) -> dict[str, Any]:
         with world.store.tx() as tx:
@@ -235,19 +250,6 @@ def _desk_routes(app: FastAPI) -> None:
             )
             ends = tx.one("SELECT ends_at FROM desks WHERE id = ?", mine)
             return {**whole, "chat": chat.shown(tx, mine, world.chat), "session": _session(ends, world)}
-
-    @app.post("/api/desk/reset", status_code=204)
-    async def reset(mine: Mine, world: W) -> None:
-        await quiet(world, mine)
-        world.desks.reset(mine)
-
-    @app.get("/api/events")
-    async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
-        leave = world.streams.enter(who_is(world, mine), mine)  # counted here, before anything can wait
-        if leave is None:
-            raise HTTPException(429, "request.too_many")
-        pieces = versions(world, mine, request.cookies.get(COOKIE))
-        return _Events(pieces, leave)
 
     @app.post("/api/run", status_code=202)
     async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, Any]:
@@ -334,15 +336,17 @@ async def _repository(world: World, who: Who, address: str | None) -> repository
     return await world.repositories.read(name, organiser=False)
 
 
-def _setup_routes(app: FastAPI) -> None:
-    def scout(world: World, desk_id: str) -> None:
-        world.runner.start(desk_id, Plan(("scout",)))
-        _touch(world, desk_id)
-
+def _platform_routes(app: FastAPI) -> None:
     @app.get("/api/platform")
     async def whole(mine: Mine, world: W) -> dict[str, object]:
         del mine
         return {**platform.shown(), "repository": world.repositories is not None}
+
+
+def _setup_routes(app: FastAPI) -> None:
+    def scout(world: World, desk_id: str) -> None:
+        world.runner.start(desk_id, Plan(("scout",)))
+        _touch(world, desk_id)
 
     @app.post("/api/setup/start", status_code=202)
     async def start(body: StartBody, mine: Mine, world: W) -> None:
@@ -509,6 +513,8 @@ def _file_routes(app: FastAPI) -> None:
             file_id = files.keep(tx, mine, file, source="you", now=world.clock())
             return view.file(files.one(tx, mine, file_id))
 
+
+def _first_file_routes(app: FastAPI) -> None:
     @app.post("/api/files/sample")
     async def sample(mine: Mine, world: W) -> dict[str, Any]:
         with world.store.tx() as tx:
@@ -722,6 +728,19 @@ def _has_organisers(login: Login) -> bool:
         return False
 
 
+def first_page_routes(app: FastAPI) -> None:
+    """The routes of the demo's first page, which nobody is served any more.
+
+    They drive the engine directly, with no step through ``portal.yes``, so the real app must not have them:
+    ``main`` never asks for them. The engine's tests do, to reach the engine without the dashboard.
+    """
+    _first_desk_routes(app)
+    _first_file_routes(app)
+    _work_routes(app)
+    _setup_routes(app)
+    _chat_routes(app)
+
+
 def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     settings: Settings,
     store: Store,
@@ -732,10 +751,14 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     host: ModelHost | None = None,
     github: httpx.AsyncBaseTransport | None = None,
     fake_model: bool = False,
+    first_page: bool = False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
 ) -> ASGIApp:
-    """The whole app over an open store. The clock, the login, the key and the network can be stand-ins."""
+    """The whole app over an open store. The clock, the login, the key and the network can be stand-ins.
+
+    ``first_page`` is only for the engine's own tests: see :func:`first_page_routes`.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -808,11 +831,11 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     _refusals(app)
     _session_routes(app)
     _desk_routes(app)
-    _work_routes(app)
     _file_routes(app)
     _shop_routes(app)
-    _setup_routes(app)
-    _chat_routes(app)
+    _platform_routes(app)
+    if first_page:
+        first_page_routes(app)
 
     portal.register(app)
 

@@ -137,13 +137,16 @@ def _team_facts(tx: Tx, desk_id: str) -> list[Known]:
         starts = f"starts by itself at {times['time']}" if times["on"] else "starts when asked, or in a chain"
         on = "on" if team.is_on(tx, desk_id, worker) else "off"
         lines.append(f"{worker.title} ({on}, {starts}): {mission_of(worker)}")
+    orders = []
     for chain in chains.all_of(tx, desk_id):
         times = chain["schedule"]
         starts = (
             f"by itself at {times['time']} on {len(times['days'])} days a week" if times else "when asked"
         )
-        lines.append(f"The chain {chain['name']} runs {len(chain['roles'])} of them in order, {starts}.")
+        orders.append(f"The chain {chain['name']} runs {len(chain['roles'])} of them in order, {starts}.")
     found = [Known("agents", f"The {len(WORKERS)} agents: {' '.join(lines)}", "The agents", "team")]
+    if orders:  # the names were typed
+        found.append(Known("chains", " ".join(orders), "The chains", "team", outside=True))
     recent = [task for task in tasks(tx, desk_id) if task["role"] != "scout"][:5]
     if recent:
         titles = {worker.role: worker.title for worker in WORKERS}

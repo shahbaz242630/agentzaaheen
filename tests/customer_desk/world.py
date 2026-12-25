@@ -257,9 +257,13 @@ def running(
     keys: Callable[[], SecretStr] = key,
     github: httpx.AsyncBaseTransport | None = None,
     logins: Callable[[], list[tuple[SecretStr, SecretStr]]] = login,
+    first_page: bool = True,
     **changes: Any,
 ) -> Iterator[World]:
-    """The app, started; every browser shares its one event loop."""
+    """The app, started; every browser shares its one event loop.
+
+    The first page's routes, which the real app does not have, are there to reach the engine by.
+    """
     claude, clock = claude or Claude(), clock or Clock()
     settings = Settings(site=SITE, web_folder=web or Path("no-such-folder"), **changes)
     kept = store or Store(":memory:")
@@ -272,6 +276,7 @@ def running(
         clock=clock,
         monotonic=clock.monotonic,
         github=github,
+        first_page=first_page,
     )
     with TestClient(app, base_url=SITE, headers=HEADERS) as first:
         world = World(claude, settings, kept, clock, app)
