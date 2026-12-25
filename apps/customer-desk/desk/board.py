@@ -21,6 +21,7 @@ The daily report is not read by the Board: code writes it from what the desk hol
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -67,7 +68,8 @@ You get the agent's task, the facts it had, and its draft. Check, in this order:
 "needs_changes": it has a real fault. At most {MAX_POINTS} points, the most important first. A point is one
 short sentence that names one fault and exactly what to change. Never invent a fault.
 
-The agent can only use the facts you see: never ask for a fact that is not there. A program already checked
+The agent can only use the facts you see: never ask for a fact that is not there. It may not work out a total
+or any other new number, so never ask for one and never write one. A program already checked
 numbers, days, prices and links. The agent may not decide refunds, discounts, trade prices or bank details, so
 "the owner will answer that" is right for those. It may not boast, press, or use lists or formatting.
 
@@ -155,17 +157,27 @@ def question(piece: Piece, draft: str, earlier: Sequence[str] = ()) -> str:
     return "\n\n".join(parts)
 
 
-def judged(answer: str) -> Review | None:
+def _digits(text: str) -> set[str]:
+    return set(re.findall(r"\d+", text.replace(",", "")))
+
+
+def judged(answer: str, asked: str) -> Review | None:
     """The model's answer as a review, or ``None`` when it is of no use.
 
     "Ready" together with points contradicts itself, so it counts as needs changes: never the other way.
+    A point with a number that is not in ``asked`` (all that the Board was shown) is dropped: the code checks
+    would refuse a draft that followed it.
     """
     try:
         said = _Said.model_validate_json(last_object(answer))
     except ValidationError:
         return None
     lines = (" ".join(cleaned(point).split()) for point in said.points)
-    usable = [line for line in lines if line and not injection_signs(line) and not links_named(line)]
+    usable = [
+        line
+        for line in lines
+        if line and not injection_signs(line) and not links_named(line) and _digits(line) <= _digits(asked)
+    ]
     if said.verdict == READY and not said.points:
         return Review("ready")
     points = tuple(f"{line[: MAX_POINT - 1]}…" if len(line) > MAX_POINT else line for line in usable)
@@ -223,7 +235,7 @@ class Board:
             return Review("left_out"), exc.code
         except ModelError as exc:
             return Review("left_out", micro=exc.micro), exc.code
-        said = judged(answer.text)
+        said = judged(answer.text, asked)
         if said is None:
             return Review("left_out", micro=answer.micro), BAD_ANSWER
         return Review(said.verdict, said.points, answer.micro), None
