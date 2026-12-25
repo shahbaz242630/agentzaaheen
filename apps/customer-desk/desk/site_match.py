@@ -6,6 +6,7 @@ written ("500ml" and "500 ml", "L" and "large"). Names that are only alike are n
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from decimal import Decimal
@@ -20,6 +21,7 @@ _HOST = "shop.invalid"  # stands for the website itself while an address is work
 _ALIKE = 0.75  # how alike two addresses must be before one is offered for the other
 _TYPO = 0.85  # ... when the link's words do not name the page
 MAX_NAME = 300
+_LONG = 40
 _UNITS = {
     **dict.fromkeys(("ml", "millilitre", "millilitres", "milliliter", "milliliters"), ("ml", 1)),
     **dict.fromkeys(("cl",), ("ml", 10)),
@@ -63,6 +65,12 @@ _FILE_ENDINGS = frozenset((".html", ".htm", ".php", ".asp", ".aspx", ".jsp"))
 
 
 def thing(item: str, size: str = "") -> str:
+    """:func:`spelling`, or a short fingerprint of it when it is long, so that lists stay small."""
+    text = spelling(item, size)
+    return text if len(text) <= _LONG else hashlib.sha256(text.encode()).hexdigest()[:_LONG]
+
+
+def spelling(item: str, size: str = "") -> str:
     """What a product is, in one spelling: its words, numbers and sizes in a fixed order."""
     size = "" if plain_text(size).strip() in _NO_SIZE else size
     text = plain_text(f"{item[:MAX_NAME]} {size[:MAX_NAME]}").replace("'", "").replace("\u2019", "")
@@ -149,4 +157,6 @@ def meant(to: str, words: str, pages: Mapping[str, str], root: str) -> str | Non
 
 
 def _words(text: str) -> set[str]:
-    return {word for word in thing(text.replace("-", " ").replace("/", " ")).split() if not word[0].isdigit()}
+    return {
+        word for word in spelling(text.replace("-", " ").replace("/", " ")).split() if not word[0].isdigit()
+    }

@@ -19,11 +19,14 @@ import json
 import re
 import time
 import unicodedata
+import zlib
+from base64 import b64decode, b64encode
 from collections.abc import Iterator, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from functools import cache
+from typing import Any
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.injection import MAX_SCANNED, injection_signs
@@ -35,7 +38,7 @@ from desk.words import amount, item_words, plain_text
 MAX_BYTES = 100 * 1024
 MAX_LINES = 2_000
 MAX_FILES = 5
-MAX_OFFERS = 5_000  # price lines of one list, also when it has a column for each size
+MAX_OFFERS = 2_000  # prices read of one list, also when it has a column for each size
 MAX_FOUND = 5  # lines one lookup gives
 _MAX_LINE = 300
 _TOGETHER, _PAUSE = 40, 0.001  # lines worked on in one go, and the seconds the app gets after them
@@ -89,6 +92,7 @@ class Offer:
     unsure: str = ""  # why the price may not be the one for shoppers
     named: str = ""  # the item in one spelling, and with its size: worked out once, when the file comes
     named_with_size: str = ""
+    only_ai: bool = False  # nobody but the AI says that this is the price
 
     @property
     def text(self) -> str:
@@ -173,8 +177,11 @@ def parsed(name: str, raw: bytes) -> Parsed:
     reading = reading_by_rules(name, list_table(kind, text))
     usable = _usable(name, text, signed, [offer for offer in reading.offers if offer.price])
     words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in _gently(usable))
-    rows = [(place, line, None if offer is None else asdict(offer)) for place, line, offer in _gently(usable)]
-    return Parsed(name, kind, text, len(raw), usable, len(signed), json.dumps(rows), words, reading)
+    rows = [
+        (place, line, None) if offer is None else (place, "", _small(offer))
+        for place, line, offer in _gently(usable)
+    ]
+    return Parsed(name, kind, text, len(raw), usable, len(signed), _packed(rows), words, reading)
 
 
 def _gently[T](items: Sequence[T]) -> Iterator[T]:
@@ -258,9 +265,14 @@ def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
 
 def usable_lines(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
     """The lines of one file the model may be shown, as worked out when it came."""
-    row = tx.one("SELECT usable FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id)
-    found = [] if row is None else json.loads(row["usable"])
-    return [(place, text, None if offer is None else Offer(**offer)) for place, text, offer in found]
+    row = tx.one("SELECT name, usable FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id)
+    if row is None:
+        return []
+    found: list[tuple[int, str, Offer | None]] = []
+    for place, text, kept in _unpacked(row["usable"]):
+        offer = None if kept is None else _whole(row["name"], kept)
+        found.append((place, text if offer is None else offer.text, offer))
+    return found
 
 
 def price_lists(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
@@ -276,7 +288,7 @@ def listed(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
         "WHERE f.desk_id = ? ORDER BY f.rowid",
         desk_id,
     )
-    return [(row["name"], [Offer(**offer) for offer in json.loads(row["offers"])]) for row in rows]
+    return [(row["name"], [_whole(row["name"], offer) for offer in _unpacked(row["offers"])]) for row in rows]
 
 
 def doubts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
@@ -348,7 +360,9 @@ def _offers(name: str, table: columns.Table, layout: columns.Layout | None) -> l
                 named=thing(item), named_with_size=thing(item, size),
             )  # fmt: skip
             found.append(offer if place in table.hidden else _priced(offer, layout, price, cells, commas))
-    return found[:MAX_OFFERS]
+            if len(found) == MAX_OFFERS:
+                return found
+    return found
 
 
 def _currency(table: columns.Table, layout: columns.Layout, price: int, cells: Sequence[str]) -> str:
@@ -399,6 +413,35 @@ def _priced(
     )
 
 
+def _packed(rows: Sequence[object]) -> str:
+    """What was worked out about a file, as it is stored: a full desk stays small."""
+    return b64encode(zlib.compress(json.dumps(rows, ensure_ascii=False).encode())).decode()
+
+
+def _unpacked(kept: str) -> list[Any]:
+    rows: list[Any] = json.loads(kept if kept.startswith("[") else zlib.decompress(b64decode(kept)))
+    return rows
+
+
+def _small(offer: Offer) -> dict[str, Any]:
+    """A line as it is stored: only what is not empty, and without the file's name, which the file has."""
+    kept = {name: value for name, value in vars(offer).items() if value and name != "file"}
+    if kept.get("named_with_size") == kept.get("named"):
+        kept.pop("named_with_size", None)
+    return kept
+
+
+def _whole(file: str, kept: dict[str, Any]) -> Offer:
+    """The line again."""
+    empty = {"item": "", "size": "", "price": "", "named_with_size": kept.get("named", "")}
+    return Offer(**{**empty, **kept, "file": file})
+
+
+def too_long(name: str) -> str:
+    """What the owner is told about a list with more prices than are read."""
+    return f"Your list {name} is long: I read its first {MAX_OFFERS} prices and compared none of the others."
+
+
 @dataclass(frozen=True)
 class Reading:
     """What the website is compared with: a list's lines, and what is wrong with the list as a whole."""
@@ -411,7 +454,7 @@ class Reading:
     @property
     def kept(self) -> str:
         """The lines as they are stored."""
-        return json.dumps([asdict(offer) for offer in _gently(self.offers)])
+        return _packed([_small(offer) for offer in _gently(self.offers)])
 
 
 def list_table(kind: str, text: str) -> columns.Table | None:
@@ -428,7 +471,7 @@ def reading_by_rules(name: str, table: columns.Table | None, *, final: bool = Fa
         return Reading([], final=True)
     offers = _offers(name, table, columns.by_rules(table))
     if any(offer.price for offer in offers) or not columns.looks_like_prices(table):
-        return Reading(offers, final=final)
+        return Reading(offers, final=final, doubt=too_long(name) if len(offers) == MAX_OFFERS else "")
     return Reading([], final=final, doubt=unread(name, columns.missing(table)))
 
 
@@ -447,9 +490,13 @@ def reading_of(name: str, table: columns.Table, layout: columns.Layout, by: str)
     offers = _offers(name, table, layout)
     if not any(offer.price for offer in offers):
         return Reading([], by, final=True, doubt=unread(name, "the prices in it"))
-    doubt = ""
+    doubt = too_long(name) if len(offers) == MAX_OFFERS else ""
     if layout.unsure:
-        doubt = f"Your list {name} is not clear: {layout.unsure}. So I propose no price from it."
+        doubt = (
+            f"Your list {name} is not clear: {layout.unsure}. So I propose no price from it. {doubt}".strip()
+        )
+    if by == "ai":
+        offers = [replace(offer, only_ai=True) for offer in offers]
     return Reading(offers, by, final=True, doubt=doubt)
 
 

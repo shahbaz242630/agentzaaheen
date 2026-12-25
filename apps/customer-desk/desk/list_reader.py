@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -78,25 +78,40 @@ No column has two meanings. Leave out columns that mean none of this. Column num
 {columns.MAX_COLUMNS}."""
 
 
+def _orders(cells: Iterable[str]) -> bool:
+    """Whether some cells give orders to an AI when they are read one after the other."""
+    filled = [cell for cell in cells if cell]
+    return bool(injection_signs(" ".join(filled), " ".join(cell[:SHOWN_CELL] for cell in filled)))
+
+
 def question(table: Table) -> str:
     """The columns of a list as the model gets them."""
     lines = [cells for place, (_, cells) in enumerate(table.lines) if place not in table.hidden][:SHOWN_LINES]
+    width = table.width
+    # An order may be cut over the lines of a column, or run on from line to line: read them together too.
+    run_on = _orders(cell for cells in lines for cell in cells[:width])
 
     def shown(cell: str) -> str:
         return LEFT_OUT if injection_signs(cell) else cell[:SHOWN_CELL]
 
+    def column(place: int) -> list[str]:
+        cells = [cells[place] if place < len(cells) else "" for cells in lines]
+        if run_on or _orders((heads[place] if place < len(heads) else "", *cells)):
+            return [LEFT_OUT if any(c.isalpha() for c in cell) else cell[:SHOWN_CELL] for cell in cells]
+        return [shown(cell) for cell in cells]
+
     # Orders that are cut over several headings are only seen when these are read together.
-    heads = table.heads if not injection_signs(" ".join(table.heads)) else [LEFT_OUT] * len(table.heads)
+    heads = [LEFT_OUT] * len(table.heads) if _orders(table.heads[:width]) else table.heads
     parts = [
         json.dumps(
             {
                 "column": place + 1,
                 "heading": shown(heads[place]) if place < len(heads) else "",
-                "cells": [shown(cells[place]) if place < len(cells) else "" for cells in lines],
+                "cells": column(place),
             },
             ensure_ascii=False,
         )
-        for place in range(table.width)
+        for place in range(width)
     ]
     return f"The table:\n{fenced('file', uuid4(), chr(10).join(parts))}"
 
@@ -129,12 +144,12 @@ def joined(name: str, table: Table, ai: _Told) -> tuple[files.Reading, str]:
     start = f"Read your price list {name}"
     if ai.layout is not None:
         layout = columns.together(rules, ai.layout, table)
-        by = "ai" if rules is None or rules.open else "both"
+        by = "ai" if columns.only_ai(rules) else "both"
         reading = files.reading_of(name, table, layout, by)
         if layout.unsure:
             return reading, f"{start}: {layout.unsure}. I ask you, and propose no price from it."
         shown = table if ai.layout.heading else table.without_headings(1)
-        agreed = "the program's own rules could not" if by == "ai" else "the program's own rules agree"
+        agreed = "the program's own rules could not say" if by == "ai" else "the program's own rules agree"
         return reading, f"{start}: {columns.in_words(ai.layout, shown)}. The AI read this; {agreed}."
     if rules is None and not ai.unsure:
         return files.Reading([], "ai", final=True), f"Looked at {name}: it is no price list."
