@@ -17,6 +17,7 @@ from desk import report, setup, site, site_check
 from desk.agent import Agent, Result
 from desk.content import Writer
 from desk.limits import usage_of
+from desk.list_reader import ListReader
 from desk.log import note
 from desk.scout import Scout
 from desk.store import Store, stamp
@@ -44,6 +45,7 @@ class Shift:
         agent: Agent,
         writer: Writer,
         scout: Scout,
+        lists: ListReader,
         store: Store,
         *,
         emails_at_once: int,
@@ -51,6 +53,7 @@ class Shift:
         monotonic: Callable[[], float],
     ) -> None:
         self._agent, self._writer, self._scout, self._store = agent, writer, scout, store
+        self._lists = lists
         self._at_once, self._clock, self._monotonic = emails_at_once, clock, monotonic
         self.now: dict[str, Job] = {}  # desk -> the job it is at
         self._started: dict[str, float] = {}
@@ -105,6 +108,8 @@ class Shift:
             elif job == "scout":
                 state, micro = await self._scout.look(desk_id)
             else:
+                if job == "website":  # without money or a model the rules read the lists
+                    micro = await self._read_lists(desk_id)
                 with self._store.tx() as tx:
                     if job == "website":
                         site_check.run(tx, desk_id, self._clock())
@@ -123,6 +128,19 @@ class Shift:
                 state, stamp(self._clock()), round(self._monotonic() - started, 3), micro, desk_id, job,
             )  # fmt: skip
             tx.touch(desk_id)
+
+    async def _read_lists(self, desk_id: str) -> int:
+        """Have the AI read the columns of new price lists. A fault there must not stop the check."""
+        try:
+            return await self._lists.read(desk_id)
+        except Exception as exc:  # noqa: BLE001 - the check goes on with what the rules read; it is logged and shown
+            note("job_crashed", job="website", error=type(exc).__name__)
+            text = (
+                "The columns of your price lists were read by the program's rules only: the desk had a fault."
+            )
+            with self._store.tx() as tx:
+                tx.job_step(desk_id, "website", self._clock(), "stop", text, by="code")
+            return 0
 
     def _so_far(self, desk_id: str, plan: Plan) -> float | None:
         """Seconds since this shift began; ``None`` for the report alone, which tells of the last one."""

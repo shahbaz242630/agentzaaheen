@@ -29,6 +29,14 @@ _UNITS = {
     **dict.fromkeys(("mm", "millimetre", "millimetres"), ("mm", 1)),
     **dict.fromkeys(("cm", "cms", "centimetre", "centimetres", "centimeter", "centimeters"), ("mm", 10)),
     **dict.fromkeys(("m", "metre", "metres", "meter", "meters"), ("mm", 1000)),
+    **dict.fromkeys(("min", "mins", "minute", "minutes", "دقيقة"), ("min", 1)),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours", "ساعة"), ("min", 60)),
+    **dict.fromkeys(("dozen", "dozens"), (" piece", 12)),
+    **dict.fromkeys(("مل",), ("ml", 1)),
+    **dict.fromkeys(("لتر",), ("ml", 1000)),
+    **dict.fromkeys(("جم", "غرام", "جرام"), ("g", 1)),
+    **dict.fromkeys(("كجم", "كيلو"), ("g", 1000)),
+    **dict.fromkeys(("سم",), ("mm", 10)),
 }
 _UNIT = "|".join(sorted(_UNITS, key=len, reverse=True))
 _TOKEN = re.compile(
@@ -41,6 +49,15 @@ _SAME = {
     **dict.fromkeys(("l", "lg", "كبير", "كبيرة"), "large"),
     **dict.fromkeys(("pc", "pcs"), "piece"),
 }
+_NUMBER_WORD = {
+    word: str(number)
+    for number, word in enumerate(
+        ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"),
+        start=1,
+    )
+}
+_NUMBER_WORDS = re.compile(rf"\b(?:{'|'.join(_NUMBER_WORD)})\b")
+_SPELLING = {"gray": "grey", "color": "colour", "jewelry": "jewellery", "aluminum": "aluminium"}
 _NO_SIZE = frozenset(("one size", "free size", "n/a", "-"))
 _FILE_ENDINGS = frozenset((".html", ".htm", ".php", ".asp", ".aspx", ".jsp"))
 
@@ -50,16 +67,18 @@ def thing(item: str, size: str = "") -> str:
     size = "" if plain_text(size).strip() in _NO_SIZE else size
     text = plain_text(f"{item[:MAX_NAME]} {size[:MAX_NAME]}").replace("'", "").replace("\u2019", "")
     text = _LARGER.sub(lambda m: f" {'x' * int(m['n'] or 1)}{'s' if m['s'] == 'small' else 'l'} ", text)
-    found = []
+    text = _NUMBER_WORDS.sub(lambda m: _NUMBER_WORD[m[0]], text)
+    found = list[str]()
     for m in _TOKEN.finditer(text):
         if m["w"]:
             word = _SAME.get(m["w"], _singular(m["w"]))
+            word = _SPELLING.get(word, word)
             if len(m["w"]) == 1 or item_words(m["w"]):
                 found.append(word)
             continue
         means = readings(m["n"])
         unit, factor = _UNITS[m["u"]] if m["u"] else ("", 1)
-        found.append(spelled(means[0] * Decimal(factor)) + unit if means else m["n"])
+        found += (spelled(means[0] * Decimal(factor)) + unit).split() if means else [m["n"]]
     return " ".join(sorted(found))
 
 
@@ -92,7 +111,8 @@ def _plain_path(path: str, root: str) -> str:
     name = path.lower().replace("_", "-").replace(" ", "-").strip("/")
     if (cut := splitext(name))[1] in _FILE_ENDINGS:
         name = cut[0]
-    name = name.removeprefix(root.strip("/")).strip("/")
+    while name == (folder := root.strip("/")) or name.startswith(f"{folder}/"):  # also when it is there twice
+        name = name.removeprefix(folder).strip("/")
     return "" if name == "index" else name.removesuffix("/index")
 
 
@@ -104,6 +124,15 @@ def meant(to: str, words: str, pages: Mapping[str, str], root: str) -> str | Non
         return same[0] if len(same) == 1 else None
     said, asked = _words(words), _words(name)
     numbers = sorted(re.findall(r"\d{1,20}", name))
+    inside = [  # the page moved out of a folder; the words must not speak of what is lost with it
+        path
+        for path, title in pages.items()
+        if (own := _plain_path(path, root))
+        and name.endswith(f"/{own}")
+        and not (asked & said) - _words(own) - _words(title)
+    ]
+    if inside:
+        return max(inside, key=len)
     likely: list[tuple[int, float, str]] = []
     for path, title in pages.items():
         own = _plain_path(path, root)

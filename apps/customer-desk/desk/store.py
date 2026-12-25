@@ -185,6 +185,12 @@ CREATE TABLE IF NOT EXISTS files (
     usable TEXT NOT NULL, words TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS files_desk ON files (desk_id);
+CREATE TABLE IF NOT EXISTS list_readings (
+    file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    by TEXT NOT NULL CHECK (by IN ('rules', 'both', 'ai')), final INTEGER NOT NULL,
+    offers TEXT NOT NULL, doubt TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS spend (
     id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL, day TEXT NOT NULL,
     reserved_micro INTEGER NOT NULL CHECK (reserved_micro > 0 OR note = 'own server'),

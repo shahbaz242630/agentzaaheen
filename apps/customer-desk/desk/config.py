@@ -78,7 +78,9 @@ class Settings(BaseModel):
     organiser_desks: int = Field(default=50, ge=1)  # apart from desks_open
     desk_hours: float = Field(default=24.0, gt=0)
     idle_minutes: float = Field(default=30.0, gt=0)  # a desk used since then is never ended for another
-    free_runs: int = Field(default=100, ge=1)  # website checks and reports, which cost no money
+    free_runs: int = Field(
+        default=100, ge=1
+    )  # website checks and reports, which go on when the money is gone
     typed_emails: int = Field(default=30, ge=0)
     typed_chars: int = Field(default=2_000, ge=1)
 

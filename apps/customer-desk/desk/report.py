@@ -89,7 +89,13 @@ def _found(tx: Tx, desk_id: str) -> list[dict[str, Any]]:
     ]
     checked = tx.one("SELECT last_run_at FROM jobs WHERE desk_id = ? AND job = 'website'", desk_id)
     desk = tx.one("SELECT price_list FROM desks WHERE id = ?", desk_id)
-    if checked is not None and checked["last_run_at"] and desk is not None and desk["price_list"] is None:
+    if (
+        checked is not None
+        and checked["last_run_at"]
+        and desk is not None
+        and desk["price_list"] is None
+        and not (tx.number("SELECT COUNT(*) FROM findings WHERE desk_id = ? AND kind = 'list'", desk_id))
+    ):
         lines.append(_line("You gave me no price list, so I did not check any price.", "files"))
     return lines
 

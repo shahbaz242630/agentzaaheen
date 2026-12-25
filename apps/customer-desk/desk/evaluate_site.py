@@ -5,8 +5,11 @@ Run from the repository root (never part of the demo's image)::
     uv run python apps/customer-desk/desk/evaluate_site.py --out out/sites
 
 Another set of websites is named with ``--set package.module`` (it holds ``SITES``, in the same shape).
-It prints a small table and writes ``<out>.json``. **No AI model takes part in this job**: it is code
-only, so a run costs nothing and gives the same answer every time.
+It prints a small table and writes ``<out>.json``. As it stands above, the program's rules alone read the
+price lists: that costs nothing and gives the same answer every time. With ``--model claude --max-usd 1``
+the real model says what the columns of each list mean, as in the demo; every call reserves its worst
+case under that limit first, and a run that meets it goes on with the rules and is marked PARTIAL. The
+key comes from ``--key-file``, or with ``--key-stdin`` as one line on the standard input.
 
 What counts as found, as a false alarm and as the right fix was written down with the websites, before
 the first run (``tests/fixtures/customer_desk_sites``). Beside it stands how many prices the job really
@@ -16,6 +19,7 @@ compared: a sound website that was never judged is no proof of anything.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
 import json
 import math
@@ -24,7 +28,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -35,11 +39,21 @@ if __name__ == "__main__":  # run as a file from the repository root: make "desk
     # ... and take this folder itself out: its "platform.py" would stand in for Python's own.
     sys.path[:1] = [str(Path(__file__).resolve().parent.parent), str(Path.cwd())]
 
+from pydantic import SecretStr
+
 from desk import files, site, site_check
+from desk.config import MICRO, SecretMissingError, Settings, read_key
+from desk.evaluate import limits_for
+from desk.fake_model import FakeClaude, fake_key
+from desk.host import ClaudeHost, ModelHost
+from desk.limits import Budget, usage_of
+from desk.list_reader import ListReader
+from desk.model import Model
 from desk.site_reader import JOB, Page
 from desk.store import Row, Store, Tx, stamp
 
 DEFAULT_SET = "tests.fixtures.customer_desk_sites"
+LIST_STEP = re.compile(r"price list|columns|how the AI read|^Looked at")
 KINDS = ("price", "not_in_list", "link", "page_down")
 
 
@@ -124,6 +138,9 @@ class Outcome:
     prices: int
     prices_compared: int
     seconds: float
+    micro: int = 0
+    lists_not_asked: int = 0  # by the AI, when it takes part
+    said: list[str] = field(default_factory=list)  # the steps about the price lists
 
 
 def load(module: str) -> Sequence[LabelledSite]:
@@ -205,17 +222,30 @@ def _number(price: str) -> str:
     return numbers[0] if len(numbers) == 1 else price
 
 
-def check_one(store: Store, case: LabelledSite, *, clock: Callable[[], float] = time.perf_counter) -> Outcome:
-    """Run the demo's website job on one website and hold what it reports against the answers."""
-    now = datetime.now(UTC)
-    began = clock()
+@dataclass
+class _Desk:
+    """One website on its desk, and how long the work on it has taken so far."""
+
+    case: LabelledSite
+    blocks: dict[str, tuple[str, Any]]
+    seconds: float
+
+
+def _prepare(store: Store, case: LabelledSite, clock: Callable[[], float]) -> _Desk:
+    now, began = datetime.now(UTC), clock()
     lists = [files.parsed(name, words.encode()) for name, words in case.lists]
-    reading = clock() - began
+    seconds = clock() - began
+    with store.tx() as tx:
+        return _Desk(case, _build(tx, case, lists, now), seconds)
+
+
+def check_one(store: Store, desk: _Desk, clock: Callable[[], float]) -> Outcome:
+    """Run the demo's website job on one website and hold what it reports against the answers."""
+    case, blocks = desk.case, desk.blocks
     with store.tx() as tx, _some_down(case.down):
-        blocks = _build(tx, case, lists, now)
         began = clock()
-        site_check.run(tx, case.id, now)
-        seconds = reading + clock() - began
+        site_check.run(tx, case.id, datetime.now(UTC))
+        seconds = desk.seconds + clock() - began
         findings = tx.all("SELECT * FROM findings WHERE desk_id = ? ORDER BY rowid", case.id)
         seen, priced = site_check.read_all(tx, case.id), files.listed(tx, case.id)
         compared = site_check.compare_prices(seen, priced)
@@ -225,6 +255,10 @@ def check_one(store: Store, case: LabelledSite, *, clock: Callable[[], float] = 
             for product in page.products
             if site_check.compare_prices({page.path: _only(page, product)}, priced).unknown
         }
+        micro = usage_of(tx, case.id).micro
+        readings = tx.all("SELECT by, final FROM list_readings WHERE desk_id = ?", case.id)
+        steps = tx.all("SELECT text, detail, by FROM job_steps WHERE desk_id = ? ORDER BY id", case.id)
+    said = [f"{r['text']} {r['detail'] or ''}".strip() for r in steps if LIST_STEP.search(r["text"])]
     faults = []
     for fault in case.faults:
         mine = [row for row in findings if _is_at(fault, row, blocks)]
@@ -249,20 +283,52 @@ def check_one(store: Store, case: LabelledSite, *, clock: Callable[[], float] = 
         if not any(_is_at(fault, row, blocks) for fault in case.faults)
     ]
     prices = sum(block.kind == "product" for _, block in blocks.values()) if case.lists else 0
-    return Outcome(case, faults, alarms, prices, compared.checked, seconds)
+    unread = sum(not row["final"] for row in readings)
+    return Outcome(case, faults, alarms, prices, compared.checked, seconds, micro, unread, said)
 
 
 def _only(page: Page, product: dict[str, str]) -> Page:
     return Page(page.path, page.status, page.title, [], [product])
 
 
-def run(cases: Sequence[LabelledSite]) -> list[Outcome]:
-    """Every website once, each on its own desk in a database that is gone afterwards."""
+def run(
+    cases: Sequence[LabelledSite],
+    host: ModelHost | None = None,
+    max_usd: float = 1.0,
+    clock: Callable[[], float] = time.perf_counter,
+) -> list[Outcome]:
+    """Every website once, each on its own desk in a database that is gone afterwards.
+
+    With a ``host`` the AI reads the columns of the lists first, as in the demo, under one limit for all.
+    """
     store = Store(":memory:")
     try:
-        return [check_one(store, case) for case in cases]
+        desks = [_prepare(store, case, clock) for case in cases]
+        if host is not None:
+            asyncio.run(_read_lists(store, desks, host, max_usd, clock))
+        return [check_one(store, desk, clock) for desk in desks]
     finally:
         store.close()
+
+
+async def _read_lists(
+    store: Store, desks: Sequence[_Desk], host: ModelHost, max_usd: float, clock: Callable[[], float]
+) -> None:
+    """One website after the other, so that its seconds are its own."""
+
+    def now() -> datetime:
+        return datetime(2000, 1, 1, tzinfo=UTC)  # one fixed day for the money, also over midnight
+
+    settings = limits_for(max_usd, 1)
+    model = Model(settings, Budget(store, settings, now), host)
+    lists = ListReader(store, model, settings, lambda: datetime.now(UTC))
+    try:
+        for desk in desks:
+            began = clock()
+            await lists.read(desk.case.id)
+            desk.seconds += clock() - began
+    finally:
+        await model.aclose()
 
 
 def _at(values: Sequence[float], share: float) -> float:
@@ -279,15 +345,19 @@ def _counts(faults: Sequence[Judged]) -> dict[str, int]:
     }
 
 
-def report(outcomes: Sequence[Outcome], test_set: str) -> dict[str, Any]:
+def report(outcomes: Sequence[Outcome], test_set: str, model: str | None = None) -> dict[str, Any]:
     """All the numbers, and every miss, wrong fix and false alarm by name."""
     faults = [j for o in outcomes for j in o.faults]
     sound = [o for o in outcomes if not o.case.faults]
     return {
         "test_set": test_set,
         "made_at": stamp(datetime.now(UTC)),
-        "ai_model": None,
-        "usd_spent": 0.0,
+        "ai_model": model,
+        "partial": model is not None and any(o.lists_not_asked for o in outcomes),
+        "usd_spent": sum(o.micro for o in outcomes) / MICRO,
+        "usd_for_a_website_with_a_list": round(
+            sum(o.micro for o in outcomes) / MICRO / max(1, sum(bool(o.case.lists) for o in outcomes)), 5
+        ),
         "websites": len(outcomes),
         "totals": _counts(faults),
         "by_kind": {kind: _counts([j for j in faults if j.fault.kind == kind]) for kind in KINDS},
@@ -320,6 +390,8 @@ def _one(o: Outcome) -> dict[str, Any]:
         "prices": o.prices,
         "prices_compared": o.prices_compared,
         "ms": round(o.seconds * 1000, 1),
+        "usd": o.micro / MICRO,
+        "lists": o.said,
         "faults": [
             {
                 "kind": j.fault.kind, "path": j.fault.path, "what": f"{j.fault.text} {j.fault.size}".strip(),
@@ -332,12 +404,23 @@ def _one(o: Outcome) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _who(data: Mapping[str, Any]) -> str:
+    if data["ai_model"] is None:
+        return "Rules only: no AI model takes part, so it costs nothing."
+    partial = "**PARTIAL: not every list was read by the AI.** " if data["partial"] else ""
+    return (
+        f"{partial}{data['ai_model']} says what the columns of the price lists mean; code does the rest. "
+        f"Spent USD {data['usd_spent']:.4f}, USD {data['usd_for_a_website_with_a_list']:.4f} for a website "
+        "with a list."
+    )
+
+
 def table(data: Mapping[str, Any]) -> str:
     """The report for people."""
     t = data["totals"]
     lines = [
         f"Website check on {data['websites']} made-up websites, {data['made_at']}.",
-        "Code only: no AI model takes part, so it costs nothing.",
+        _who(data),
         "",
         "| Fault | Planted | Found | Right answer, of those found | Missed, only counted |",
         "|---|---|---|---|---|",
@@ -371,19 +454,44 @@ def table(data: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _host(parser: argparse.ArgumentParser, ns: argparse.Namespace) -> ModelHost | None:
+    """The model the command names; a wrong choice ends the command before anything is sent."""
+    if ns.model == "rules":
+        return None
+    if ns.fake_model:
+        return ClaudeHost(fake_key, 60.0, FakeClaude(0.0))
+    if ns.max_usd is None or not (math.isfinite(ns.max_usd) and ns.max_usd > 0):
+        parser.error("--model claude needs --max-usd above 0")
+    settings = Settings(key_file=ns.key_file)
+    key = SecretStr(sys.stdin.readline().strip()) if ns.key_stdin else None  # kept in memory only
+    try:
+        if not (key or read_key(settings)).get_secret_value():
+            parser.error("there is no key on the standard input")
+    except SecretMissingError:
+        parser.error("the key file is missing or empty")
+    return ClaudeHost(lambda: key or read_key(settings), settings.call_timeout_seconds)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run, print the table and write the JSON file."""
     parser = argparse.ArgumentParser(description="Measure the website job on made-up websites.")
     parser.add_argument("--set", default=DEFAULT_SET, help="the module that holds SITES")
     parser.add_argument("--out", type=Path, required=True, help="the report's path, without an ending")
+    parser.add_argument("--model", choices=("rules", "claude"), default="rules", help="who reads the columns")
+    parser.add_argument("--max-usd", type=float, help="never spend more than this (needed for claude)")
+    parser.add_argument("--key-file", type=Path, default=Settings().key_file, help="Claude's key")
+    parser.add_argument("--key-stdin", action="store_true", help="the key is one line on the standard input")
+    parser.add_argument("--fake-model", action="store_true", help="SCRIPTED answers: only tries the tool")
     ns = parser.parse_args(argv)
-    data = report(run(load(ns.set)), ns.set)
+    host = _host(parser, ns)
+    label = None if host is None else "Scripted answers, not a real AI" if ns.fake_model else host.label
+    data = report(run(load(ns.set), host, ns.max_usd or 1.0), ns.set, label)
     file = Path(f"{ns.out}.json")
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]  # product names may be Arabic
     sys.stdout.write(table(data) + "\n")
-    return 0
+    return 3 if data["partial"] else 0
 
 
 if __name__ == "__main__":

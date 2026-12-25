@@ -17,10 +17,12 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
+from desk import columns
 from desk.advice import SHORT
 from desk.board import SYSTEM as BOARD_SYSTEM
 from desk.chat import SYSTEM as CHAT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
+from desk.list_reader import SYSTEM as LIST_SYSTEM
 from desk.scout import SYSTEM as SCOUT_SYSTEM
 from desk.seed import SHOP_NAME
 from desk.words import plain_text
@@ -90,6 +92,8 @@ class FakeClaude(httpx.AsyncBaseTransport):
             answer = _looked(messages[0]["content"])
         elif system == BOARD_SYSTEM:
             answer = _judged(messages[0]["content"])
+        elif system == LIST_SYSTEM:
+            answer = _columns(messages[0]["content"])
         elif system.startswith(CONTENT_SYSTEM):
             answer = _WEAK_POST if len(messages) == 1 else _POST
         else:
@@ -106,6 +110,34 @@ def _judged(asked: str) -> Mapping[str, object]:
     if str(_WEAK_POST["title"]) in asked.rpartition("The draft:")[2]:
         return {"verdict": "needs_changes", "points": list(_WEAK_POINTS)}
     return {"verdict": "ready", "points": []}
+
+
+def _columns(asked: str) -> Mapping[str, object]:
+    """The scripted reading of a price list: it knows no more than the program's own rules."""
+    shown = [json.loads(line) for line in asked.split("\n") if line.startswith('{"column"')]
+    lines = [
+        (n, list(cells)) for n, cells in enumerate(zip(*(c["cells"] for c in shown), strict=True), start=2)
+    ]
+    found = columns.by_rules(columns.table_of([(1, [c["heading"] for c in shown]), *lines], frozenset()))
+    answer: dict[str, object] = {
+        "price_list": True, "first_line_is_headings": True, "item": [], "size": [], "price": None,
+        "sale_price": None, "discount_percent": None, "sizes_across": [], "currency_column": None,
+        "not_for_shoppers": [], "vat": "not_said", "currency": "not_said", "unsure": found is None,
+    }  # fmt: skip
+    if found is None:
+        return answer
+    return {
+        **answer,
+        "item": [place + 1 for place in found.items],
+        "size": [place + 1 for place in found.sizes],
+        **{
+            name: None if place is None else place + 1
+            for name, place in (
+                ("price", found.price), ("sale_price", found.sale), ("discount_percent", found.discount),
+                ("currency_column", found.money),
+            )
+        },
+    }  # fmt: skip
 
 
 def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return per question

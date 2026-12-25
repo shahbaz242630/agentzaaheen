@@ -97,6 +97,9 @@ def test_the_check_finds_the_one_wrong_price_and_the_one_broken_link() -> None:
         assert website["price_list"] == "sample-price-list.csv"
         assert {p["path"]: p["status"] for p in website["pages"]} == {path: 200 for path, _, _ in site.PAGES}
         assert steps(website) == [
+            'Read your price list sample-price-list.csv: the product is in column 1 ("item"), the size in '
+            'column 2 ("size"), the price in column 3 ("price_aed"). The AI read this; the program\'s own '
+            "rules agree.",
             "Read your website: 6 pages answer.",
             "Followed every link: 1 is broken.",
             "Compared 11 prices with sample-price-list.csv: 1 does not match.",
@@ -209,7 +212,7 @@ def test_what_is_in_no_list_is_said_by_name() -> None:
         me = world.visitor()
         me.http.post("/api/files", params={"name": "b.csv"}, content=b"item,price\nCandle set,40\n")
         website = me.work("website")["website"]
-        assert "10 are in no list, so I did not judge them." in steps(website)[2]
+        assert "10 are in no list, so I did not judge them." in " ".join(steps(website))
         named = [f["text"] for f in website["findings"] if f["kind"] == "not_in_list"]
         assert len(named) == 10
         assert (

@@ -22,11 +22,12 @@ import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from decimal import Decimal
 from functools import cache
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.injection import MAX_SCANNED, injection_signs
-from desk import prices
+from desk import columns, prices
 from desk.site_match import thing
 from desk.store import Row, Tx, stamp
 from desk.words import amount, item_words, plain_text
@@ -34,18 +35,13 @@ from desk.words import amount, item_words, plain_text
 MAX_BYTES = 100 * 1024
 MAX_LINES = 2_000
 MAX_FILES = 5
+MAX_OFFERS = 5_000  # price lines of one list, also when it has a column for each size
 MAX_FOUND = 5  # lines one lookup gives
 _MAX_LINE = 300
 _TOGETHER, _PAUSE = 40, 0.001  # lines worked on in one go, and the seconds the app gets after them
 _KINDS = ("txt", "md", "csv")
 _NAME = re.compile(r"\w[\w .()-]{0,58}\.(txt|md|csv)", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all of them but the new line and the tab
-_CURRENCIES = (
-    (re.compile(r"aed|dirham|dhs?\b|درهم"), "dirhams"),
-    (re.compile(r"usd|dollar|\$"), "dollars"),
-    (re.compile(r"eur|€"), "euros"),
-    (re.compile(r"gbp|pound|£"), "pounds"),
-)
 SHOP_CURRENCY = "dirhams"  # the shop's own, when a list names none
 
 SAMPLE_NAME = "sample-price-list.csv"
@@ -89,6 +85,7 @@ class Offer:
     vat: str = ""  # whether the price is with or before VAT, when the list says so
     also: Sequence[str] = ()  # other prices for shoppers on the line; without ``price``: what it may mean
     sale: str | None = None
+    no_sale: bool = False  # the list has a place for a sale price, and it is empty here
     unsure: str = ""  # why the price may not be the one for shoppers
     named: str = ""  # the item in one spelling, and with its size: worked out once, when the file comes
     named_with_size: str = ""
@@ -155,6 +152,7 @@ class Parsed:
     withheld: int
     kept: str  # ``usable`` as it is stored
     words: str  # what a search looks in: the words of each usable line, a line each
+    reading: Reading  # what the website is compared with, as far as the rules can read it
 
     @property
     def lines(self) -> int:
@@ -172,13 +170,11 @@ def parsed(name: str, raw: bytes) -> Parsed:
     name, kind = checked_name(name)
     text = checked_text(raw, kind)
     signed = lines_with_signs(text.split("\n"))
-    offers = _offers(name, kind, text)
-    usable = _usable(name, text, signed, [offer for offer in offers if offer.price])
+    reading = reading_by_rules(name, list_table(kind, text))
+    usable = _usable(name, text, signed, [offer for offer in reading.offers if offer.price])
     words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in _gently(usable))
     rows = [(place, line, None if offer is None else asdict(offer)) for place, line, offer in _gently(usable)]
-    if any(offer.price for offer in offers):
-        rows += [(offer.line, "", asdict(offer)) for offer in _gently(offers) if not offer.price]
-    return Parsed(name, kind, text, len(raw), usable, len(signed), json.dumps(rows), words)
+    return Parsed(name, kind, text, len(raw), usable, len(signed), json.dumps(rows), words, reading)
 
 
 def _gently[T](items: Sequence[T]) -> Iterator[T]:
@@ -223,6 +219,7 @@ def keep(tx: Tx, desk_id: str, file: Parsed, *, source: str, now: datetime) -> s
         file_id, desk_id, file.name, file.kind, file.text, file.size, stamp(now), source, file.lines,
         file.prices, file.withheld, file.kept, file.words,
     )  # fmt: skip
+    keep_reading(tx, desk_id, file_id, file.reading)
     tx.history(desk_id, now, "you", f"You gave the agent a file: {file.name}.")
     return file_id
 
@@ -261,10 +258,6 @@ def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
 
 def usable_lines(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
     """The lines of one file the model may be shown, as worked out when it came."""
-    return [(place, text, offer) for place, text, offer in _kept(tx, desk_id, file_id) if text]
-
-
-def _kept(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
     row = tx.one("SELECT usable FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id)
     found = [] if row is None else json.loads(row["usable"])
     return [(place, text, None if offer is None else Offer(**offer)) for place, text, offer in found]
@@ -272,16 +265,28 @@ def _kept(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | No
 
 def price_lists(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
     """Each file with prices, by name, with its price lines."""
-    return [(name, [offer for offer in offers if offer.price]) for name, offers in listed(tx, desk_id)]
+    read = [(name, [offer for offer in offers if offer.price]) for name, offers in listed(tx, desk_id)]
+    return [(name, offers) for name, offers in read if offers]
 
 
 def listed(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
     """The same with the lines whose price could not be used (it is empty): only to tell the owner so."""
-    return [
-        (row["name"], [offer for _, _, offer in _kept(tx, desk_id, row["id"]) if offer is not None])
-        for row in all_of(tx, desk_id)
-        if row["prices"]
-    ]
+    rows = tx.all(
+        "SELECT f.name, r.offers FROM files f JOIN list_readings r ON r.file_id = f.id "
+        "WHERE f.desk_id = ? ORDER BY f.rowid",
+        desk_id,
+    )
+    return [(row["name"], [Offer(**offer) for offer in json.loads(row["offers"])]) for row in rows]
+
+
+def doubts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
+    """The lists the owner must hear about as a whole: the file's name, and what is not clear."""
+    rows = tx.all(
+        "SELECT f.name, r.doubt FROM files f JOIN list_readings r ON r.file_id = f.id "
+        "WHERE f.desk_id = ? AND r.doubt != '' ORDER BY f.rowid",
+        desk_id,
+    )
+    return [(row["name"], row["doubt"]) for row in rows]
 
 
 def texts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
@@ -304,143 +309,169 @@ def _table(text: str) -> list[tuple[int, list[str]]]:
     return rows
 
 
-def _column(names: Sequence[str], *wanted: str, without: str = "\0") -> int | None:
-    return next(
-        (place for place, name in enumerate(names) if any(w in name for w in wanted) and without not in name),
-        None,
-    )
-
-
 def _cell(cells: Sequence[str], place: int | None) -> str:
     return cells[place] if place is not None and place < len(cells) else ""
 
 
-def _currency(*texts: str) -> str:
-    for text in texts:
-        for pattern, name in _CURRENCIES:
-            if pattern.search(plain_text(text)):
-                return name
-    return SHOP_CURRENCY
-
-
-def _offers(name: str, kind: str, text: str) -> list[Offer]:
-    """The price lines of a file; none if it is not a table with an item and a price column.
+def _offers(name: str, table: columns.Table, layout: columns.Layout | None) -> list[Offer]:
+    """The price lines of a list whose columns are known.
 
     A line whose price cannot be used has an empty ``price``: it is never shown to the model.
     """
-    if kind != "csv":
+    if layout is None:
         return []
-    table = _table(text)
-    names = [plain_text(cell).replace("_", " ") for cell in table[0][1]]
-    named = ["" if _NOT_A_NAME.search(name) else name for name in names]
-    item = _column(named, "item", "product", "name", "article", "المنتج", "الصنف", "الاسم")
-    item = item if item is not None else _column(names, "item", "product", "name", "article")
-    chosen = _price_columns(names, [cells for _, cells in table[1:]])
-    price = None if chosen is None else chosen.main
-    if item is None or chosen is None or price is None or item == price:
-        return []
-    size = _column(names, "size", "variant", "volume", "weight", "المقاس", "الحجم")
-    wholesale = _column(names, "wholesale price")
-    least = _column(names, "wholesale from", "minimum")
-    found = []
-    rows = [" ".join(cells) for _, cells in table[1:]]
-    hidden = lines_with_signs(rows)
-    for place, (line, cells) in enumerate(_gently(table[1:])):
-        if not _cell(cells, item):
-            continue
-        bulk = amount(_cell(cells, wholesale))
-        start = amount(_cell(cells, least)) or ""
-        both = bulk is not None and start.isdigit()
-        offer = Offer(
-            name, line, _cell(cells, item)[:80], plain_text(_cell(cells, size))[:20], "",
-            _currency(_cell(cells, price), names[price]), bulk if both else None,
-            int(start) if both else None,
-        )  # fmt: skip
-        offer = replace(offer, named=thing(offer.item), named_with_size=thing(offer.item, offer.size))
-        found.append(offer if place in hidden else _priced(offer, chosen, cells))
-    return found
-
-
-_MAX_COLUMNS = 40  # how far right a price column is looked for
-_NOT_A_NAME = re.compile(r"\b(?:code|sku|id|no|number|barcode|category|type|group)\b")
-_A_PRICE = re.compile(r"\b(?:costs?|rrp|السعر)\b")
-_FOR_THE_SHOP = re.compile(r"\b(?:cost|purchase|buying|supplier|trade|dealer|reseller|bulk|margin)\b")
-_NO_PRICE = re.compile(r"\b(?:wholesale|old|previous|last|former|was|date|code|group|change|changed)\b")
-_SALE = re.compile(r"\b(?:sale|offer|promo|promotion|special|discount|discounted)\b")
-
-
-@dataclass(frozen=True)
-class _Columns:
-    """Which columns hold the price for shoppers, and which other prices they may see."""
-
-    main: int
-    sale: int | None
-    also: tuple[int, ...]
-    vat: str
-    unsure: str
-    commas: frozenset[int]  # the columns that write 349,50
-
-
-def _price_columns(names: Sequence[str], rows: Sequence[Sequence[str]]) -> _Columns | None:
-    """The price for shoppers: never what the shop itself pays, and with VAT rather than before it."""
-    unsure = ""
-    every = [
-        place
-        for place, name in enumerate(names[:_MAX_COLUMNS])
-        if ("price" in name or _A_PRICE.search(name)) and not _NO_PRICE.search(name)
-    ]
-    open_to_all = [place for place in every if not _FOR_THE_SHOP.search(names[place])]
-    if not open_to_all:
-        open_to_all = every[:1]
-        unsure = "the only price in your list may be what you pay yourself"
-    if not open_to_all:
-        return None
-
-    def vat(place: int) -> str:
-        said = prices.vat_of(names[place])
-        net = {"net": prices.BEFORE, "gross": prices.INCLUDED}
-        return said or next((basis for word, basis in net.items() if word in names[place].split()), "")
-
-    sale = next((place for place in open_to_all if _SALE.search(names[place])), None)
-    if sale is not None and len(open_to_all) > 1:
-        open_to_all.remove(sale)
-    else:
-        sale = None
-    main = min(open_to_all, key=lambda p: (_currency(names[p]) != SHOP_CURRENCY, vat(p) == prices.BEFORE, p))
-    also = tuple(
-        place
-        for place in open_to_all
-        if place != main and (_currency(names[place]), vat(place)) == (_currency(names[main]), vat(main))
-    )
+    main = layout.across or (layout.price,)
+    used = [place for place in (*main, layout.sale, *layout.also) if place is not None]
     commas = frozenset(
-        place
-        for place in {main, *also, *({sale} - {None})}
-        if place is not None and prices.decimal_commas([_cell(cells, place) for cells in rows])
+        p for p in used if prices.decimal_commas([_cell(cells, p) for _, cells in table.lines])
     )
-    return _Columns(main, sale, also, vat(main), unsure, commas)
+    bulk_at = next((p for p, head in enumerate(table.names) if "wholesale price" in head), None)
+    least_at = next(
+        (p for p, head in enumerate(table.names) if "wholesale from" in head or "minimum" in head), None
+    )
+    found = []
+    for place, (line, cells) in enumerate(_gently(table.lines)):
+        item = " ".join(part for p in layout.items if (part := _cell(cells, p)))
+        if not item:
+            continue
+        bulk, start = amount(_cell(cells, bulk_at)), amount(_cell(cells, least_at)) or ""
+        both = bulk is not None and start.isdigit()
+        for price in main:
+            if price is None or (layout.across and not _cell(cells, price)):
+                continue
+            size = " ".join(part for p in layout.sizes if (part := _cell(cells, p)))
+            if layout.across:
+                size = f"{size} {prices.without_currency(table.heads[price])}".strip()
+            offer = Offer(
+                name, line, item[:80], plain_text(size)[:20], "", _currency(table, layout, price, cells),
+                bulk if both else None, int(start) if both else None,
+                named=thing(item), named_with_size=thing(item, size),
+            )  # fmt: skip
+            found.append(offer if place in table.hidden else _priced(offer, layout, price, cells, commas))
+    return found[:MAX_OFFERS]
 
 
-def _priced(offer: Offer, chosen: _Columns, cells: Sequence[str]) -> Offer:
+def _currency(table: columns.Table, layout: columns.Layout, price: int, cells: Sequence[str]) -> str:
+    """The currency the cell names, or its line, or the heading, or all headings together."""
+    head = table.names[price] if price < len(table.names) else ""
+    for text in (
+        _cell(cells, price),
+        _cell(cells, layout.money),
+        head,
+        " ".join(table.names) if not head else "",
+    ):
+        if text and (found := prices.currency_in(text)):
+            return found
+    return SHOP_CURRENCY
+
+
+def _priced(
+    offer: Offer, layout: columns.Layout, price: int, cells: Sequence[str], commas: frozenset[int]
+) -> Offer:
     """The line with its price, or with all its price may mean when that is not certain."""
 
     def read(place: int) -> prices.Amount:
-        return prices.read(_cell(cells, place), commas=place in chosen.commas)
+        return prices.read(_cell(cells, place), commas=place in commas)
 
-    main = read(chosen.main)
+    main = read(price)
     if not main.value:
         return replace(offer, also=[prices.spelled(value) for value in main.readings])
-    others = [value for place in chosen.also if (value := read(place).value)]
-    sale = read(chosen.sale).value if chosen.sale is not None else None
-    unsure = chosen.unsure
+    sale, no_sale, unsure = None, False, layout.unsure
+    if layout.sale is not None:
+        no_sale = not _cell(cells, layout.sale)
+        sale = read(layout.sale).value
+    elif layout.discount is not None:
+        no_sale = not (text := _cell(cells, layout.discount))
+        off = prices.percent(text)
+        sale = None if off is None else (main.value * (100 - off) / 100).quantize(Decimal("0.01"))
+        if off is None and text and not unsure:
+            unsure = "I cannot read the discount in your list"
     if not main.plain and not unsure:
-        unsure = f'your list says "{_cell(cells, chosen.main)[:40]}", which is more than one plain price'
+        unsure = f'your list says "{_cell(cells, price)[:40]}", which is more than one plain price'
     return replace(
         offer,
         price=prices.spelled(main.value),
-        vat=main.vat or chosen.vat,
-        also=[prices.spelled(value) for value in others],
+        vat=main.vat or layout.vat,
+        also=[prices.spelled(value) for place in layout.also if (value := read(place).value)],
         sale=prices.spelled(sale) if sale else None,
+        no_sale=no_sale,
         unsure=unsure,
+    )
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What the website is compared with: a list's lines, and what is wrong with the list as a whole."""
+
+    offers: list[Offer]
+    by: str = "rules"  # or "ai", or "both"
+    final: bool = False  # the AI had its say, so it is never asked again about this file
+    doubt: str = ""
+
+    @property
+    def kept(self) -> str:
+        """The lines as they are stored."""
+        return json.dumps([asdict(offer) for offer in _gently(self.offers)])
+
+
+def list_table(kind: str, text: str) -> columns.Table | None:
+    """A file as a table with its hidden lines; ``None`` for a text or a list without lines."""
+    rows = _table(text) if kind == "csv" else []
+    if len(rows) < 2:
+        return None
+    return columns.table_of(rows, frozenset(lines_with_signs([" ".join(cells) for _, cells in rows[1:]])))
+
+
+def reading_by_rules(name: str, table: columns.Table | None, *, final: bool = False) -> Reading:
+    """The list as the rules read it."""
+    if table is None:
+        return Reading([], final=True)
+    offers = _offers(name, table, columns.by_rules(table))
+    if any(offer.price for offer in offers) or not columns.looks_like_prices(table):
+        return Reading(offers, final=final)
+    return Reading([], final=final, doubt=unread(name, columns.missing(table)))
+
+
+def unread(name: str, what: str) -> str:
+    """What the owner is told about a list nobody could read."""
+    return (
+        f"I could not read your list {name}: I cannot tell {what}. So I compared no price with it. "
+        'Headings such as "item", "size" and "price" would help.'
+    )
+
+
+def reading_of(name: str, table: columns.Table, layout: columns.Layout, by: str) -> Reading:
+    """The list read with a layout that the AI had a part in."""
+    first = max(1, table.lines[0][0] - 1)
+    table = table if layout.heading else table.without_headings(first)
+    offers = _offers(name, table, layout)
+    if not any(offer.price for offer in offers):
+        return Reading([], by, final=True, doubt=unread(name, "the prices in it"))
+    doubt = ""
+    if layout.unsure:
+        doubt = f"Your list {name} is not clear: {layout.unsure}. So I propose no price from it."
+    return Reading(offers, by, final=True, doubt=doubt)
+
+
+def keep_reading(tx: Tx, desk_id: str, file_id: str, reading: Reading) -> None:
+    """Keep a reading with its file, unless the file is gone. The file then counts the prices read."""
+    if tx.one("SELECT id FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id) is None:
+        return
+    tx.run(
+        "INSERT OR REPLACE INTO list_readings (file_id, desk_id, by, final, offers, doubt) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        file_id, desk_id, reading.by, int(reading.final), reading.kept, reading.doubt,
+    )  # fmt: skip
+    if count := sum(1 for offer in reading.offers if offer.price):
+        tx.run("UPDATE files SET prices = ? WHERE id = ? AND desk_id = ?", count, file_id, desk_id)
+
+
+def unasked(tx: Tx, desk_id: str) -> Sequence[Row]:
+    """The tables the AI has not had its say about, with their text."""
+    return tx.all(
+        "SELECT f.id, f.name, f.kind, f.text FROM files f LEFT JOIN list_readings r ON r.file_id = f.id "
+        "WHERE f.desk_id = ? AND f.kind = 'csv' AND COALESCE(r.final, 0) = 0 ORDER BY f.rowid",
+        desk_id,
     )
 
 
