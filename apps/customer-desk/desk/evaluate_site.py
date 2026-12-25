@@ -32,7 +32,8 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 if __name__ == "__main__":  # run as a file from the repository root: make "desk" and the test set importable
-    sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path.cwd())]
+    # ... and take this folder itself out: its "platform.py" would stand in for Python's own.
+    sys.path[:1] = [str(Path(__file__).resolve().parent.parent), str(Path.cwd())]
 
 from desk import files, site, site_check
 from desk.site_reader import JOB, Page

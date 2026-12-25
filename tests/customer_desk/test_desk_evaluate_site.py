@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -78,3 +80,10 @@ def test_the_tool_is_kept_out_of_the_image() -> None:
     root = Path(evaluate_site.__file__).parents[3]
     rules = (root / "apps/customer-desk/deploy/Dockerfile.dockerignore").read_text(encoding="utf-8")
     assert "apps/customer-desk/desk/evaluate_site.py" in rules.splitlines()
+
+
+@pytest.mark.parametrize("tool", ["evaluate", "evaluate_site"])
+def test_each_tool_starts_as_a_file_from_the_repository_root(tool: str) -> None:
+    root = Path(evaluate_site.__file__).parents[3]
+    command = [sys.executable, f"apps/customer-desk/desk/{tool}.py", "--help"]
+    assert subprocess.run(command, cwd=root, capture_output=True, check=False).returncode == 0  # noqa: S603  # our own file
