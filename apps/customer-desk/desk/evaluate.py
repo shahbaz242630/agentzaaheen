@@ -52,6 +52,7 @@ if __name__ == "__main__":  # run as a file from the repository root: make "desk
 from agentzaaheen.core.net.errors import NetError
 from desk import seed
 from desk.agent import Agent
+from desk.board import Board
 from desk.config import MICRO, SecretMissingError, Settings, read_host_key, read_key
 from desk.fake_model import FakeClaude, fake_key
 from desk.host import ClaudeHost, ModelHost, PrivateHost
@@ -145,17 +146,20 @@ async def run(  # noqa: PLR0913  # each is a separate, explicit part
     *,
     at_once: int = 5,
     monotonic: Callable[[], float] = time.monotonic,
+    board: bool = False,
 ) -> tuple[list[Outcome], str | None]:
     """Run the agent over ``emails``; what came out, and why it stopped early (``None``: it did not).
 
     Every email gets its own desk with the sample shop, so nothing one email does reaches another. An
     email already finished in ``store`` is not run again. ``settings`` hold the money limit
-    (:func:`limits_for`).
+    (:func:`limits_for`). ``board``: every draft is also read by the Board, as in the demo; its time and
+    cost then count in the email's own.
     """
     store.recover()
     # One fixed moment for the money, so a run over midnight, or resumed next month, starts no fresh cap.
     model = Model(settings, Budget(store, settings, lambda: datetime(2000, 1, 1, tzinfo=UTC)), host)
-    agent = Agent(store, model, settings, _now, monotonic)
+    reader = Board(store, model, settings, _now, monotonic) if board else None
+    agent = Agent(store, model, settings, _now, monotonic, reader)
     slots = asyncio.Semaphore(at_once)
     stopped: str | None = None
 
@@ -344,6 +348,7 @@ class Run:
     spent_micro: int
     stopped: str | None
     scripted: bool
+    board: bool = False
 
 
 def report(outcomes: Sequence[Outcome], ran: Run, *, show_held_out: bool) -> dict[str, Any]:
@@ -371,7 +376,12 @@ def report(outcomes: Sequence[Outcome], ran: Run, *, show_held_out: bool) -> dic
         "emails_done": len(outcomes),
         "usd_spent": ran.spent_micro / MICRO,
         "usd_allowed": ran.max_usd,
-        "note": "Drafts passed code checks only. Nobody has judged them yet.",
+        "board": ran.board,
+        "note": (
+            "The Board, a second AI call, read every draft. No person has judged them yet."
+            if ran.board
+            else "Drafts passed code checks only. Nobody has judged them yet."
+        ),
         "parts": parts,
     }
 
@@ -493,6 +503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, help="only the first N emails")
     parser.add_argument("--at-once", type=int, choices=range(1, 11), metavar="1-10", help="5; own server 1")
     parser.add_argument("--out", type=Path, required=True, help="the reports' path, without an ending")
+    parser.add_argument("--board", action="store_true", help="the Board reads each draft, as in the demo")
     parser.add_argument("--resume", action="store_true", help="go on with a stopped run")
     parser.add_argument("--show-held-out-failures", action="store_true")
     parser.add_argument("--fake-model", action="store_true", help="SCRIPTED answers: only tries the tool")
@@ -506,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     store = _opened(parser, ns, label)
     try:
         outcomes, stopped = asyncio.run(
-            run(emails, host, store, limits_for(ns.max_usd or 1.0, at_once), at_once=at_once)
+            run(emails, host, store, limits_for(ns.max_usd or 1.0, at_once), at_once=at_once, board=ns.board)
         )
         ran = Run(
             label,
@@ -517,6 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             total_micro(store),
             stopped,
             scripted=ns.fake_model,
+            board=ns.board,
         )
     finally:
         store.close()

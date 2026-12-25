@@ -219,3 +219,21 @@ def test_a_missing_key_or_a_public_address_runs_nothing(bad: list[str], tmp_path
     with pytest.raises(SystemExit):
         main(["--out", str(tmp_path / "r"), *bad])
     assert list(tmp_path.iterdir()) == []
+
+
+def test_with_the_board_its_time_and_cost_count_in_the_emails_own(tmp_path: Path) -> None:
+    def measured(*more: str) -> dict[str, Any]:
+        out = tmp_path / f"run{len(more)}"
+        assert (
+            evaluate.main(["--fake-model", "--max-usd", "20", "--split", "dev", "--out", str(out), *more])
+            == 0
+        )
+        data: dict[str, Any] = json.loads(Path(f"{out}.json").read_text(encoding="utf-8"))
+        return data
+
+    alone, read = measured(), measured("--board")
+    assert (alone["board"], read["board"]) == (False, True)
+    assert "read every draft" in read["note"]
+    drafts = [run["parts"]["dev"]["totals"]["drafts"] for run in (alone, read)]
+    assert drafts[0] == drafts[1] > 0
+    assert read["usd_spent"] > alone["usd_spent"]
