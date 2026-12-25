@@ -41,7 +41,7 @@ AREAS: tuple[Item, ...] = (
     Item(
         "customers", "Customers", "works_now",
         "Reads and sorts every email, looks facts up and writes replies for your yes.",
-        "A buyer writes at 02:40 with a deadline. In the morning the reply is ready.",
+        "A buyer writes at 02:40 with a deadline. The reply waits for your yes long before it ends.",
         routes=(
             ("POST", "/api/run"), ("POST", "/api/emails/x/prepare"), ("POST", "/api/proposals/x/approve"),
         ),
@@ -61,14 +61,14 @@ AREAS: tuple[Item, ...] = (
     ),
     Item(
         "analytics", "Analytics", "works_now",
-        "Writes the morning report: what was done, what waits, what it cost.",
+        "Writes the daily report: what was done, what waits, what it cost.",
         "Two replies and one website fix wait for you. One email is severe.",
         routes=(("POST", "/api/run"), ("GET", "/api/desk")), job="report",
     ),
     Item(
         "code", "Code", "being_built",
         "Reviews changes to your code and explains why a build failed.",
-        "The build broke at night. The report names the step and the likely cause.",
+        "The build broke. The report names the step and the likely cause.",
         "Reviews and explanations run on our platform, not in this demo. Writing the fix comes next.",
     ),
     Item(
@@ -85,7 +85,7 @@ AREAS: tuple[Item, ...] = (
     Item(
         "tenders", "Tenders and quotations", "planned",
         "Puts a quotation together from your price list before the deadline.",
-        "200 bowls asked for at night, a complete quotation waiting at seven.",
+        "200 bowls asked for at 02:40, a complete quotation waiting long before the deadline.",
     ),
     Item(
         "live_pricing", "Live pricing", "planned",
@@ -116,14 +116,14 @@ CONNECTIONS: tuple[Item, ...] = (
          (("POST", "/api/connections/price_list"), ("POST", "/api/files/sample"))),
     _ours("gmail", "Gmail", "Reads and answers a Gmail inbox.", "Your real inbox instead of the sample."),
     _ours("outlook", "Outlook", "Reads and answers an Outlook inbox.", "The same, for Microsoft mail."),
-    _ours("github", "GitHub", "Reads code, changes and builds.", "Why last night's build failed."),
+    _ours("github", "GitHub", "Reads code, changes and builds.", "Why the last build failed."),
     _ours("supabase", "Supabase", "Reads the health of an app's database.", "Is the database answering?"),
     _ours("stripe", "Stripe", "Reads payments and subscriptions.", "What came in this week."),
     _ours("paddle", "Paddle", "Reads payments and subscriptions.", "Who cancelled, and how many renewed."),
     _ours("uptime", "Uptime", "Asks your addresses whether they answer.", "The app was away for 4 minutes."),
     _ours("health_checks", "Health checks", "Notices when a job stops reporting.", "The backup did not run."),
     Item("vercel", "Vercel", "planned", "Reads deployments.", "Which release is live, and since when."),
-    Item("grafana", "Grafana", "planned", "Reads your dashboards.", "The one number that moved at night."),
+    Item("grafana", "Grafana", "planned", "Reads your dashboards.", "The one number that moved today."),
     Item("social_media", "Social media", "planned", "Publishes approved posts.",
          "The news post on your channels."),
     Item("online_shops", "Online shops", "planned", "Reads orders and stock from a shop.",

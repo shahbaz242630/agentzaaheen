@@ -1,6 +1,6 @@
 """One shift: the inbox, then the website, then the content, then the report.
 
-"Look after my business while I sleep" is all four in that order; each can also run alone. A
+"Look after my business" is all four in that order; each can also run alone. A
 job that fails does not stop the next: without money for the model the website is still
 checked and the report still written.
 """

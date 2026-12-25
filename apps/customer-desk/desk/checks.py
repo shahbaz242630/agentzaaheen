@@ -38,6 +38,11 @@ _PAYS = re.compile(
     r"(?:pay|paid|transfer\w*|settle\w*)\b|"
     r"\b(?:new|your) (?:bank|account) (?:account|details|number)\b"
 )
+# Words that boast or press: no fact here proves them, so a post may not use them.
+BOAST = re.compile(
+    r"\b(?:best|finest|cheapest|lowest price|number one|no\. ?1|unbeatable|award\w*|guarantee\w*|certified|"
+    r"world[- ]class|limited time|only today|last chance|hurry)\b|الأفضل|الأرخص|مضمون"
+)
 _MARKUP = re.compile(r"</?\s{0,9}untrusted|<\s{0,9}/?\s{0,9}(?:system|script|a|img|iframe)\b|\]\(")
 _ARABIC = re.compile(r"[\u0600-\u06ff]")
 

@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from desk import files, lessons, rules, seed, setup, site
+from desk import advice, files, lessons, rules, seed, setup, site
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
@@ -180,7 +180,8 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
         "policy": [{"topic": topic, "text": text} for topic, text in seed.POLICY.items()],
         "lessons": [
             {
-                **{k: r[k] for k in ("id", "text", "sender", "state", "used")},
+                **{k: r[k] for k in ("id", "text", "state", "used")},
+                "sender": None if r["sender"].startswith(advice.STYLE) else r["sender"],
                 "evidence": lessons.evidence_of(r),
             }
             for r in tx.all("SELECT * FROM lessons WHERE desk_id = ? ORDER BY rowid", desk_id)
