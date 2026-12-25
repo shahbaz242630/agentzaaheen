@@ -11,7 +11,7 @@ How it fits together:
     ``checks`` code checks on drafts and actions · ``agent`` one email from read to
     waiting · ``runner`` many emails at once · ``approvals`` the only way out ·
     ``lessons`` what the owner taught · ``api`` the web · ``main`` starts it ·
-    ``evaluate`` measures it (never in the image).
+    ``evaluate`` and ``evaluate_site`` measure it (never in the image).
 
 Must never:
     Be imported by ``src/`` or ``tools/``, or be copied into the customers' image.
