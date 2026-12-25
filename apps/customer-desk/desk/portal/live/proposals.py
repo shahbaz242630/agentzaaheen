@@ -85,10 +85,16 @@ def _shown(tx: Tx, desk_id: str, row: Row, decided: dict[str, str]) -> Json:
     }  # fmt: skip
 
 
+def _turn(row: Row) -> tuple[bool, int]:
+    """What waits comes first; there a price, then a link, then the post."""
+    kinds = {"Change a price": 0, "Repair a link": 1}
+    return row["state"] != "open", 0 if row["state"] != "open" else kinds.get(_what(row)[0], 2)
+
+
 def listed(tx: Tx, desk_id: str) -> list[Json]:
     """What agents propose for the website (``Proposal``), what waits first."""
     decided: dict[str, str] = state.read(tx, desk_id, DECIDED) or {}
-    rows = tx.all(f"{_OTHERS} ORDER BY state != 'open', rowid DESC LIMIT 40", desk_id)
+    rows = sorted(tx.all(f"{_OTHERS} ORDER BY rowid DESC LIMIT 40", desk_id), key=_turn)
     return [_shown(tx, desk_id, row, decided) for row in rows]
 
 

@@ -385,8 +385,20 @@ def test_the_logs_tell_desert_roses_story_in_plain_words() -> None:
         way = f"{L}proposals/{price['id']}"
         ok(me.post(f"{way}/approve", {"credential": yes(me, f"{way}/options")}))
         assert "You approved exactly this" in " ".join(line["what"] for line in me.get(path)["lines"])
+        subjects = [email["subject"] for email in me.desk()["emails"]]
+        assert not any(subject in line["what"] for subject in subjects for line in me.get(path)["lines"])
 
 
 def test_the_bell_starts_calm() -> None:
     with desk() as (_, me):
         assert len(me.get("notifications")["items"]) == 3
+
+
+def test_what_the_board_sent_back_stands_first_and_the_price_leads_the_proposals() -> None:
+    with desk() as (_, me):
+        full_round(me)
+        first = me.get(L + "board")["messages"][0]["thread_id"]
+        talk = [one for one in me.get(L + "board")["messages"] if one["thread_id"] == first]
+        assert any(one["body"].startswith("**Sent back") for one in talk)
+        names = [one["server_tool"] for one in me.get(L + "proposals")["proposals"]]
+        assert names == ["Change a price", "Repair a link", "Publish a post"]

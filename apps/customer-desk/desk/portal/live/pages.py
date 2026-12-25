@@ -324,7 +324,7 @@ def _said(desk_id: str, task: Json, word: str, *, answers: bool) -> Json:
 
 
 def messages(tx: Tx, desk_id: str) -> list[Json]:
-    """The board (``BoardMessage``), newest first: tasks, the Board's talks, the owner's own words."""
+    """The board (``BoardMessage``), newest first within each conversation."""
     found: list[Json] = list(state.read(tx, desk_id, POSTS) or [])
     for task in tasks(tx, desk_id):
         if task["role"] not in BY_ROLE or task["started_at"] is None:
@@ -335,7 +335,13 @@ def messages(tx: Tx, desk_id: str) -> list[Json]:
             found.append(_said(desk_id, task, word, answers=True))
     found += notes.messages(tx, desk_id)
     order = {one["id"]: place for place, one in enumerate(found)}
-    return sorted(found, key=lambda one: (one["posted_at"], order[one["id"]]), reverse=True)
+    found.sort(key=lambda one: (one["posted_at"], order[one["id"]]), reverse=True)
+    # The page keeps this order: what the owner wrote, what the Board sent back, the rest.
+    owners = {one["thread_id"] for one in found if one["author"] == "chairman"}
+    boards = {one["thread_id"] for one in found if one["role"] == "board-reviewer"}
+    return sorted(
+        found, key=lambda one: 0 if one["thread_id"] in owners else 1 + (one["thread_id"] not in boards)
+    )
 
 
 def _board_routes(app: FastAPI) -> None:

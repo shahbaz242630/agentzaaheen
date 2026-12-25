@@ -123,9 +123,9 @@ def said(tx: Tx, desk_id: str, area: str, since: str) -> str | None:
 def messages(tx: Tx, desk_id: str) -> list[Json]:
     """The Board's conversations with the agents (``BoardMessage``), and its minutes, from real reviews."""
     found: list[Json] = []
-    for tries in works(tx, desk_id)[:MOST]:
-        if len(tries) < 2:  # only where something was said
-            continue
+    done = works(tx, desk_id)
+    talks = [tries for tries in done if len(tries) > 1] or done[:2]  # where something was said, if anywhere
+    for tries in talks[:MOST]:
         worker, thread = _maker(tries), made_id(desk_id, f"talk/{tries[0]['work']}")
         for one in tries:
             again = one["try"] > 1

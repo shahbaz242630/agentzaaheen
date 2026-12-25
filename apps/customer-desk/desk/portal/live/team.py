@@ -114,6 +114,12 @@ def refusal(tx: Tx, desk_id: str, worker: Worker) -> str | None:
     return None
 
 
+def _model(worker: Worker, model: str) -> str:
+    if worker.job == "website":
+        return f"Fixed rules; for a new price list {model}"
+    return model if worker.uses_ai else "No AI: fixed rules do it"
+
+
 def page(tx: Tx, desk_id: str, model: str) -> dict[str, Any]:
     """The project's agents (``WorkspaceAgents``). ``model``: what answers for those that use an AI."""
     return {
@@ -124,7 +130,7 @@ def page(tx: Tx, desk_id: str, model: str) -> dict[str, Any]:
             {
                 "id": agent_id(desk_id, worker), "role_id": worker.role, "title": worker.title,
                 "enabled": is_on(tx, desk_id, worker),
-                "model": model if worker.uses_ai else "No AI: fixed rules do it",
+                "model": _model(worker, model),
                 "cap_minor": agent_cap(tx, desk_id, worker), "spent_minor": spent(tx, desk_id, worker),
                 "newer_version": False, "tools": [],
             }

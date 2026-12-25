@@ -77,7 +77,9 @@ export function watchSteps(): void {
 async function find<T extends HTMLElement>(selector: string, name = ""): Promise<T | null> {
   for (let tries = 0; tries < 60; tries += 1) {
     const all = [...document.querySelectorAll<T>(selector)];
-    const found = all.find((one) => (one.textContent ?? "").trim().startsWith(name));
+    const named = all.filter((one) => (one.textContent ?? "").trim().startsWith(name));
+    // A project's page may stand there twice for a moment (WorkspaceView); a phone's menu is there but not seen.
+    const found = named.find((one) => one.offsetParent !== null) ?? named[0];
     if (found !== undefined) return found;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

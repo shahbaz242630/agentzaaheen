@@ -72,7 +72,8 @@ def _reviews(tx: Tx, desk_id: str) -> Iterator[Json]:
     for tries in notes.works(tx, desk_id):
         title = BY_AREA[tries[0]["maker"]].title
         for one in tries:
-            what, about = f"“{plain(one['title'])[:80]}” of {title}", {"project": LIVE, "agent": title}
+            work = "a reply" if one["email_id"] else f"the post “{plain(one['title'])[:80]}”"
+            what, about = f"{work} of {title}", {"project": LIVE, "agent": title}
             trace = _trace(one["work"])
             if one["verdict"] == "needs_changes":
                 yield written(
@@ -103,11 +104,16 @@ def _steps(tx: Tx, desk_id: str) -> Iterator[Json]:
         "OR text LIKE '%(simulated).' OR text LIKE '%on your made-up website.') ORDER BY id DESC LIMIT ?",
         desk_id, MOST_STEPS,
     )  # fmt: skip
+    subjects = [
+        f"{row['subject'][:80]}: " for row in tx.all("SELECT subject FROM emails WHERE desk_id = ?", desk_id)
+    ]
     for row in rows:
-        mine = row["by"] == "you"
+        mine, text = row["by"] == "you", str(row["text"])
+        for subject in subjects:  # a log holds nobody's words
+            text = f"An email: {text.removeprefix(subject)}" if text.startswith(subject) else text
         why = "Only you can do this, and it counts from now on." if mine else "You said yes to exactly this."
         event, part = ("owner_step", "you") if mine else ("approved_step_done", "gate")
-        yield written(_at(row["at"]), event, part, plain(row["text"])[:300], why, fields={"project": LIVE})
+        yield written(_at(row["at"]), event, part, plain(text)[:300], why, fields={"project": LIVE})
 
 
 def lines(tx: Tx, desk_id: str) -> list[Json]:

@@ -22,18 +22,18 @@ export const STEPS: readonly Step[] = [
   },
   {
     title: "Watch the Board check the work",
-    text: "The Board reads each draft before you do. When something is not right, it sends it back to the agent.",
+    text: "The Board reads each draft before you do. The first conversation shows what it said to an agent, and the next try. Empty? The team has not worked yet.",
     go: { project: LIVE, tab: "Messages" },
   },
   {
     title: "Say yes to a website fix",
-    text: "Find a change to the website, such as a price. Read it before and after, then approve it.",
+    text: "The first proposal is a wrong price on the website. Read it before and after, approve it, then look at the page.",
     go: { project: LIVE, tab: "Proposals" },
     done: at("proposals/[^/]+/approve"),
   },
   {
     title: "Correct a reply, keep the lesson",
-    text: "Edit a drafted reply in your own words. Then accept the lesson the agent takes from it.",
+    text: "Edit two drafted replies to make them shorter, and approve and send each. Then a lesson waits for you at the end of this page: accept it.",
     go: { project: LIVE, tab: "Proposals" },
     done: at("lessons/[^/]+/accept"),
   },

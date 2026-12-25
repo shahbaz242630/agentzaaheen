@@ -66,7 +66,7 @@ def _left(tx: Tx, desk_id: str) -> list[Json]:
             "at": task["started_at"],
         }
         for task in tasks(tx, desk_id)
-        if task["role"] in BY_ROLE and BY_ROLE[task["role"]].uses_ai and task["started_at"]
+        if task["role"] in BY_ROLE and BY_ROLE[task["role"]].job != "report" and task["started_at"]
     ][:20]  # fmt: skip
 
 
