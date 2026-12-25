@@ -23,6 +23,7 @@ export const WORDS = {
   ],
   // The Board reads replies and posts before the owner: accepting one is the owner's yes to its proposal, not here.
   "components/ChainResultsPanel.tsx": [
+    ["Scheduled agent</span>", "One agent</span>"],
     [
       "{decided === null ? (",
       '{decided === null && review.board_reason !== null ? (\n        <p className="text-[13px] text-muted">{review.board_reason}</p>\n      ) : decided === null ? (',
