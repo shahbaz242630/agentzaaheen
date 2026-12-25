@@ -326,3 +326,37 @@ def ask(me: Visitor, message: str) -> None:
     me.post("desk/chat", {"message": message})
     while me.desk()["chat"]["busy"]:
         pass
+
+
+# ---- other people's names in the prompts
+
+
+def test_names_from_outside_stand_only_inside_the_fence() -> None:
+    """A sender's name, a file's name, a table's heading, a chain's name: anybody may have written them."""
+    claude = Claude(turns=[OWNER])
+    with running(claude) as world:
+        me = world.visitor()
+        for number in range(2):
+            mail = {"from_name": "MARKNAME", "subject": f"MARKSUBJECT {number}", "body": "Which lamps?"}
+            assert me.post("emails", mail).status_code == 200
+        table = b"item,cost MARKHEAD,x\nClay incense burner small,36,1\nCandle set,44,2\n"
+        assert me.http.post("/api/files", params={"name": "MARKFILE.csv"}, content=table).status_code == 200
+        with world.store.tx() as tx:
+            desk_id = tx.one("SELECT id FROM desks")["id"]  # type: ignore[index]  # there is one
+            tx.run(
+                "INSERT INTO findings (id, desk_id, kind, path, page_title, block_id, text, before, state) "
+                "VALUES ('f', ?, 'price', '/shop/', 'Home', 'b', 'The list says MARKCELL.', '', 'owner')",
+                desk_id,
+            )
+        me.run("MARKSUBJECT 0")
+        ask(me, "What waits for me now?")
+        me.post("workspaces/desert-rose/chat", {"model_id": "claude", "question": "What waits for me now?"})
+        me.post("setup/start", {"source": "files"})
+        me.finish()
+        seen = set()
+        for request in claude.requests:
+            text = "\n".join(m["content"] for m in request["messages"])
+            ours, theirs = fenced_parts(request["system"][0]["text"] + text)
+            assert "MARK" not in ours, ours[max(0, ours.find("MARK") - 200) :][:300]
+            seen |= {word for word in ("MARKNAME", "MARKFILE", "MARKCELL", "MARKSUBJECT") if word in theirs}
+        assert seen == {"MARKNAME", "MARKFILE", "MARKCELL", "MARKSUBJECT"}

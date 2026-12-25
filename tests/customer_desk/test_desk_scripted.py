@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from desk import board, chat
 from desk import main as module
+from desk.api import create_app
 from desk.config import Settings
 from desk.fake_model import FakeClaude
 from desk.main import build
@@ -22,6 +24,7 @@ LOCAL = "http://localhost:8770"
 @pytest.fixture
 def me(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Visitor]:
     monkeypatch.setattr(module, "FakeClaude", lambda: FakeClaude(0.0))
+    monkeypatch.setattr(module, "create_app", partial(create_app, first_page=True))
     settings = Settings(database=tmp_path / "d.sqlite3", login_file=tmp_path / "none")
     headers = {**HEADERS, "Origin": LOCAL}
     with TestClient(build(settings, fake_model=True), base_url=LOCAL, headers=headers) as http:

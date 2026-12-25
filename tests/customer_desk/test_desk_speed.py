@@ -13,7 +13,9 @@ from decimal import Decimal
 
 import pytest
 
-from desk import chat, checks, columns, files, prices, repository, rules, site_match, words
+from desk import advice, approvals, chat, checks, columns, files, prices, repository, rules, site_match, words
+from tests.customer_desk.live_page import L, drafts, yes
+from tests.customer_desk.world import running
 
 SECONDS = 1.5
 LENGTH = 40_000
@@ -97,3 +99,71 @@ def test_the_bounds_let_nothing_through() -> None:
     assert any("999" in price for price in words.prices_named("1,2,3,4,5,6,999 dirhams"))
     assert words.prices_named("AED 1,200.50 and 48 dirhams") == {"1200.5", "48"}
     assert words.amounts_named("the wholesale price is 38, or 48 each") == {"38", "48"}
+
+
+# ---- a correction is worked out while the store is held, so nobody else is served meanwhile
+
+STALL = 0.5
+PAIRS = (
+    ("a\n", "x\n"), ("a a\n", "a b\n"), ("a b c\n", "x y z\n"), ("a. ", "b. "), ("abab ", "baba "),
+    ("a", "b"), ("we send it. ", "we sent it! "), ("\u0627 ", "\u0628\n"), ("9 ", "8\n"), ("<", "\n>"),
+)  # fmt: skip
+
+
+def whole(unit: str, length: int = checks.MAX_REPLY) -> str:
+    return (unit * length)[:length]
+
+
+def busy(work: Callable[[], object]) -> float:
+    started = time.process_time()
+    work()
+    return time.process_time() - started
+
+
+@pytest.mark.parametrize("pair", PAIRS)
+def test_approving_the_longest_changed_reply_holds_nobody_up(pair: tuple[str, str]) -> None:
+    """On both ways to an edited reply: the page's own, and the engine's."""
+    before, after = (whole(unit) for unit in pair)
+    with running() as world:
+        me = world.visitor()
+        mail = me.desk()["emails"][0]["id"]
+        for text in (before, after):
+            assert me.post(f"{L}emails/{mail}/reply-draft", {"body": text}).status_code in {200, 422}
+        found = drafts(me)
+        if found:  # some of these are refused before they are kept
+            edit = f"{L}email-drafts/{found[0]['id']}/edit"
+            took = busy(lambda: me.post(edit, {"body": after}))
+            send = f"{L}email-drafts/{drafts(me)[0]['id']}/send"
+            given = {"credential": yes(me, f"{send}/options")}
+            assert took + busy(lambda: me.post(send, given)) < STALL
+        with world.store.tx() as tx:
+            desk_id = tx.one("SELECT id FROM desks")["id"]  # type: ignore[index]  # there is one
+            row = tx.one("SELECT * FROM emails WHERE desk_id = ? AND id != ?", desk_id, mail)
+            assert row is not None
+            other = approvals.propose(tx, desk_id, row, body=before, action=None, label=None, facts=[])
+        assert busy(lambda: me.post(f"proposals/{other}/edit", {"body": after})) < STALL
+        with world.store.tx() as tx:
+            offer = tx.one("SELECT digest FROM proposals WHERE id = ?", other)
+            assert offer is not None
+        path = f"proposals/{other}/approve"
+        assert busy(lambda: me.post(path, {"digest": offer["digest"]})) < STALL
+
+
+@pytest.mark.parametrize("unit", ["a ", "too ", "a. ", "\u0627", '"', "<", "9"])
+def test_the_longest_no_holds_nobody_up(unit: str) -> None:
+    with running() as world:
+        me = world.visitor()
+        mail = me.desk()["emails"][0]["id"]
+        me.post(f"{L}emails/{mail}/reply-draft", {"body": "Thank you for writing."})
+        path = f"{L}email-drafts/{drafts(me)[0]['id']}/reject"
+        assert busy(lambda: me.post(path, {"reason": whole(unit, 500)})) < STALL
+
+
+def test_a_text_of_very_many_sentences_teaches_none_and_a_changed_one_is_not_new() -> None:
+    many = "\n".join(f"This is sentence {'x' * n} of ours." for n in range(advice.MAX_COMPARED + 1))
+    assert advice._added(many, f"{many}\nWe put a card in it.") == []
+    assert advice._added("Hello.", many) == []
+    assert advice._added("We send it to you today.", "We send it to you soon. We put a card in it.") == [
+        "We put a card in it."
+    ]
+    assert advice._added("Hello.", "word " * 41) == []  # longer than a lesson may be

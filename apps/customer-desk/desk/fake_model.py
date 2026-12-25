@@ -176,7 +176,7 @@ def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return
 def _looked(documents: str) -> Mapping[str, object]:
     """What the scripted scout says: it knows the sample business and nothing else."""
     file = "about-the-business.md"
-    if f"Document D1 ({file}):" not in documents:
+    if f"File name: {file}\n" not in documents:
         need = "The scripted model only knows the sample business."
         return {"clear": False, "business": None, "runs_on": [], "needs": [], "areas": [], "connections": [],
                 "missing": [need]}  # fmt: skip
@@ -227,7 +227,7 @@ def _next(messages: Sequence[Mapping[str, str]], *, short: bool) -> Mapping[str,
     email = messages[0]["content"]
     if len(messages) == 1:
         numbers = list(dict.fromkeys(n.upper() for n in _NUMBER.findall(email)))
-        words = plain_text(email.partition("<untrusted")[2])
+        words = plain_text(email.rpartition("<untrusted")[2])  # the email is the last block
         topics = [topic for word, topic in _TOPICS.items() if word in words]
         asked = [{"tool": "order", "value": n} for n in numbers] + [
             {"tool": "policy", "value": t} for t in topics
