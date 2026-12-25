@@ -17,14 +17,16 @@ const tailwind = (await load("@tailwindcss/vite")).default;
 
 const SWAPPED = new Map([
   [normalizePath(resolve(dashboard, "src/components/SignInScreen.tsx")), resolve(here, "src/SignInScreen.tsx")],
+  [normalizePath(resolve(dashboard, "src/outerSignIn.ts")), resolve(here, "src/notDone.ts")],
 ]);
+const OURS = new Set([...SWAPPED.values()].map(normalizePath)); // a swap may use the file it stands in for
 
 // The dashboard's imports stay as they are; these files are answered with the demo's own.
 const swaps = {
   name: "demo-swaps",
   enforce: "pre",
   async resolveId(source, importer, options) {
-    if (!source.startsWith(".")) return null;
+    if (!source.startsWith(".") || (importer && OURS.has(normalizePath(importer)))) return null;
     const found = await this.resolve(source, importer, { ...options, skipSelf: true });
     const swap = found && SWAPPED.get(normalizePath(found.id));
     return swap ? normalizePath(swap) : null;

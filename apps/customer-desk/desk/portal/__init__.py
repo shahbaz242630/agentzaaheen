@@ -18,3 +18,4 @@ def register(app: FastAPI) -> None:
     projects.register(app)
     home.register(app)
     customize.register(app)
+    projects.register_last(app)  # refuses what no route above answers
