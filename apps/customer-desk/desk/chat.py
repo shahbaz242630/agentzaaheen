@@ -39,8 +39,8 @@ from desk.store import Row, Store, Tx, stamp
 MAX_CHARS, MAX_ANSWER = 1_000, 1_500
 MAX_SHOWN, MAX_CONTEXT, MAX_SOURCES = 60, 10, 12
 MAX_TOPIC = 200
-BEFORE = ("What is waiting tonight?", "What will you do tonight?", "Start the night's work")
-AFTER = ("What needs me first?", "Why did you hold the bank email?", "What did tonight cost?")
+BEFORE = ("What is waiting now?", "What will you do?", "Start the work")
+AFTER = ("What needs me first?", "Why did you hold the bank email?", "What did the work cost?")
 _HELD = "Our new bank details"  # the sample email the second question is about
 CANNOT_CHECK = (
     "I wrote an answer, but could not find all of it on your desk, so I will not give it. "

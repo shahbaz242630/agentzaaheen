@@ -12,7 +12,8 @@ The model decides what to look up and what to write. Code decides everything els
 3. **Look up.** The model names orders and policy topics; code runs at most three lookups, on
    this desk only, and shows an order only to the address that owns it.
 4. **Draft and check.** Every draft passes ``checks``; one retry with the reason, then the
-   owner. A good draft becomes a proposal. This module cannot send or change anything.
+   owner. The Board reads a good draft and may send it back twice (``board``). The last good draft
+   becomes a proposal. This module cannot send or change anything.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -36,8 +37,9 @@ from agentzaaheen.core.sdk.email_triage import (
     Triage,
     final_class,
 )
-from desk import approvals, files, lessons, reasons, rules, seed, setup
+from desk import advice, approvals, board, files, lessons, reasons, rules, seed, setup
 from desk.actions import Action, Order, label, order_of, shop_today
+from desk.board import Board, Piece
 from desk.checks import Fact, Grounds, draft_problem, fits
 from desk.config import Settings
 from desk.limits import LimitError
@@ -94,8 +96,18 @@ class Draft(_Turn):
     facts_used: Annotated[list[str], Field(max_length=50)]  # each one is checked
 
 
-_TURN: TypeAdapter[LookUp | Nothing | Owner | Draft] = TypeAdapter(
+type _Next = LookUp | Nothing | Owner | Draft
+_TURN: TypeAdapter[_Next] = TypeAdapter(
     Annotated[LookUp | Nothing | Owner | Draft, Field(discriminator="next")]
+)
+
+_TASK = (
+    "Write a reply to this customer's email, in their language. It is sent only after the owner's yes. Where "
+    "only the owner can decide, say so and answer the rest."
+)
+_ASKED_TASK = (
+    " The owner asked for this reply to an email that is theirs to handle: it says what was understood and "
+    "that the owner is looking into it, admits no fault and promises nothing."
 )
 
 # Frozen since 24 Dec 2026 (a test pins the words). The final score was measured with them, except that the
@@ -165,6 +177,16 @@ class Result:
     code: str | None = None
 
 
+@dataclass(frozen=True)
+class _Good:
+    """A draft that passed the code checks, ready to become a proposal."""
+
+    reply: str
+    action: Action | None
+    label: str | None
+    facts: list[str]
+
+
 @dataclass
 class _Work:
     """One email while the agent works on it."""
@@ -179,6 +201,11 @@ class _Work:
     facts: list[Fact] = field(default_factory=list)
     orders: list[Order] = field(default_factory=list)
     lookups: int = 0
+    missing: list[str] = field(default_factory=list)  # lookups that found nothing
+    held: _Good | None = None  # the last draft that passed the code checks
+    work_id: str = ""  # what the Board's reviews of it are kept under
+    tries: int = 0  # drafts the Board was shown
+    notes: tuple[str, ...] = ()  # the Board's last points
 
 
 def _trimmed(answer: str) -> str:
@@ -212,18 +239,36 @@ def _why(email: Row, found: RuleVerdict, triage: Triage, model: ModelVerdict | N
     return list(dict.fromkeys(said))
 
 
+class _Refused(Exception):  # noqa: N818  # not an error: the model gets one more try
+    """This answer is not taken. The text says why, in words the model can act on."""
+
+
+def _turn_of(text: str, *, has_files: bool) -> _Next:
+    """The model's answer as one of the four shapes."""
+    try:
+        turn = _TURN.validate_json(last_object(text))
+    except ValueError:  # pydantic's own error is one too
+        turn = None
+    no_files = isinstance(turn, LookUp) and not has_files and any(o.tool == "files" for o in turn.lookups)
+    if turn is None or no_files:
+        raise _Refused("that is not one JSON object in one of the four shapes")
+    return turn
+
+
 class Agent:
     """Works on one email at a time; many may run side by side."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917  # each is a separate, explicit part
         self,
         store: Store,
         model: Model,
         settings: Settings,
         clock: Callable[[], datetime],
         monotonic: Callable[[], float] = time.monotonic,
+        board: Board | None = None,
     ) -> None:
         self._store, self._model, self._settings = store, model, settings
+        self._board = board
         self._clock, self._monotonic = clock, monotonic
 
     async def handle(self, desk_id: str, email_id: str) -> Result:
@@ -389,6 +434,31 @@ class Agent:
     # ---- answering
 
     async def _answer(self, work: _Work, *, urgent: bool) -> Result:
+        """Look up, write and check, until a draft waits for the owner or the email is left to them.
+
+        A good draft is never lost: when a later try fails, for money too, the last good one is offered.
+        """
+        try:
+            return await self._written(work, urgent=urgent)
+        except (LimitError, ModelError) as exc:
+            if work.held is None:
+                raise
+            work.micro += exc.micro if isinstance(exc, ModelError) else 0
+            note("email_stopped", code=exc.code)
+            return self._give_up(work, "")
+
+    def _advice(self, work: _Work) -> str:
+        """What the owner taught about replies, if anything."""
+        with self._store.tx() as tx:
+            learned, told = advice.give(tx, work.desk_id, "reply")
+            if told:
+                tx.step(
+                    work.desk_id, work.email["id"], self._clock(), "read", advice.used_step(told), by="code",
+                    detail="\n".join(told),
+                )  # fmt: skip
+        return learned
+
+    async def _written(self, work: _Work, *, urgent: bool) -> Result:
         email = work.email
         today = shop_today(self._clock())
         days = "; ".join(f"{day_text(d)} = {d}" for d in (today + timedelta(days=n) for n in range(15)))
@@ -404,61 +474,81 @@ class Agent:
                 + fenced("email", UUID(email["id"]), words),
             }
         ]
-        system = FILES_SYSTEM if names else SYSTEM
+        system, learned = FILES_SYSTEM if names else SYSTEM, self._advice(work)
+        if learned:  # only then: without a lesson the words stay as they were measured
+            system = f"{system}\n\n{learned}"
+        piece = Piece(
+            str(uuid4()), "customers", email["subject"], _TASK + (_ASKED_TASK if work.asked else ""), today,
+            words, advice=learned, email_id=email["id"],
+        )  # fmt: skip
         corrected = False
-        for _ in range(MAX_TURNS):
+        for _ in range(MAX_TURNS + (board.MAX_BACK if self._board else 0)):
             text = await self._ask(
                 work, system, talk, self._settings.answer_max_tokens, self._settings.answer_effort
             )
             try:
-                turn = _TURN.validate_json(last_object(text))
-                if (
-                    not names
-                    and isinstance(turn, LookUp)
-                    and any(one.tool == "files" for one in turn.lookups)
-                ):
-                    raise ValueError("there are no files")
-            except ValueError:  # pydantic's own error is one too
-                refused = "that is not one JSON object in one of the four shapes"
-            else:
-                left = MAX_LOOKUPS - work.lookups
-                if isinstance(turn, LookUp) and left > 0:
-                    found = self._look_up(work, turn.lookups[:left])
-                    if len(turn.lookups) > left:
-                        found += f"\nOnly {MAX_LOOKUPS} lookups are allowed, so the others were not made."
-                    talk += [
-                        {"role": "assistant", "content": turn.model_dump_json()},
-                        {"role": "user", "content": f"Found:\n{found}\n\nGo on with one JSON object."},
-                    ]
-                    continue
-                if isinstance(turn, LookUp):
-                    refused = f"only {MAX_LOOKUPS} lookups are allowed; decide with what you have"
-                elif isinstance(turn, Draft):
-                    said = f"{email['subject']}\n{email['body']}"
-                    grounds = Grounds(tuple(work.facts), tuple(work.orders), said, today, bool(names))
-                    result = self._check(work, turn, grounds)
-                    if isinstance(result, Result):
-                        return result
-                    refused = result
-                else:
-                    return self._leave(work, turn, urgent=urgent)
-            if corrected:
-                return self._end(
-                    work,
-                    "needs_owner",
-                    "stop",
-                    "The second try was not good enough either, so it is yours.",
-                    "code",
-                )
-            corrected = True
-            talk += [
-                {"role": "assistant", "content": text[:4_000] or "(empty)"},
-                {
-                    "role": "user",
-                    "content": f"Refused by the program: {refused}. Send one corrected JSON object.",
-                },
-            ]
-        return self._end(work, "needs_owner", "stop", "It took too many steps, so it is yours.", "code")
+                turn = _turn_of(text, has_files=bool(names))
+                back = await self._react(work, piece, turn, has_files=bool(names), urgent=urgent)
+                said = turn.model_dump_json()
+            except _Refused as exc:
+                if corrected:
+                    return self._give_up(work, "The second try was not good enough either, so it is yours.")
+                corrected = True
+                said = text[:4_000] or "(empty)"
+                back = f"Refused by the program: {exc}. Send one corrected JSON object."
+            if isinstance(back, Result):
+                return back
+            talk += [{"role": "assistant", "content": said}, {"role": "user", "content": back}]
+        return self._give_up(work, "It took too many steps, so it is yours.")
+
+    async def _react(
+        self, work: _Work, piece: Piece, turn: _Next, *, has_files: bool, urgent: bool
+    ) -> Result | str:
+        """Do what the model chose: how the email ended, or what it is told next. Raises :class:`_Refused`."""
+        if isinstance(turn, LookUp):
+            left = MAX_LOOKUPS - work.lookups
+            if left <= 0:
+                raise _Refused(f"only {MAX_LOOKUPS} lookups are allowed; decide with what you have")
+            found = self._look_up(work, turn.lookups[:left])
+            if len(turn.lookups) > left:
+                found += f"\nOnly {MAX_LOOKUPS} lookups are allowed, so the others were not made."
+            return f"Found:\n{found}\n\nGo on with one JSON object."
+        if isinstance(turn, Draft):
+            grounds = Grounds(
+                tuple(work.facts), tuple(work.orders), _said(work.email), piece.today, has_files
+            )
+            good = self._check(work, turn, grounds)
+            return (
+                board.again(work.notes)
+                if await self._sent_back(work, piece, good)
+                else self._offer(work, good)
+            )
+        if isinstance(turn, Nothing) and work.held is not None:
+            return self._give_up(work, "")  # it wrote a reply before, so somebody needs an answer
+        return self._leave(work, turn, urgent=urgent)
+
+    def _give_up(self, work: _Work, why: str) -> Result:
+        """No further try: the last draft that passed the code check is offered, or the email is left."""
+        if work.held is None:
+            return self._end(work, "needs_owner", "stop", why, "code")
+        with self._store.tx() as tx:
+            text = "No better draft came. The last one the code check passed is kept."
+            tx.step(work.desk_id, work.email["id"], self._clock(), "stop", text, by="code")
+        return self._offer(work, work.held)
+
+    async def _sent_back(self, work: _Work, piece: Piece, good: _Good) -> bool:
+        """Show a good draft to the Board; whether the agent should try again."""
+        work.held, work.tries = good, work.tries + 1
+        if self._board is None:
+            return False
+        draft = good.reply
+        if good.label is not None:
+            draft += f"\n\n(Done together with the reply, after the owner's yes: {good.label}.)"
+        piece = replace(piece, facts=tuple(work.facts), missing=tuple(work.missing))
+        review = await self._board.review(work.desk_id, piece, draft, work.tries, work.notes)
+        work.micro, work.work_id = work.micro + review.micro, piece.work
+        work.notes = review.points
+        return review.sent_back and work.tries <= board.MAX_BACK
 
     def _leave(self, work: _Work, turn: Nothing | Owner, *, urgent: bool) -> Result:
         reason = cleaned(turn.reason)[:_SHORT]
@@ -480,6 +570,7 @@ class Agent:
                     line = f"No {one.tool} {name}: {_MISSING[one.tool]}."
                     if one.tool == "order" and not setup.is_on(tx, work.desk_id, "orders"):
                         line = "The order book is not connected, so no order can be looked up."
+                    work.missing.append(line)
                 fence = one.tool == "files" and bool(found)
                 lines.append(fenced("file", UUID(work.email["id"]), line) if fence else line)
                 tx.step(
@@ -515,8 +606,8 @@ class Agent:
         text = seed.POLICY.get(topic.lower())
         return None if text is None else Fact(f"policy:{topic.lower()}", text)
 
-    def _check(self, work: _Work, draft: Draft, grounds: Grounds) -> Result | str:
-        """A draft that passes becomes a proposal; else the reason, for one more try."""
+    def _check(self, work: _Work, draft: Draft, grounds: Grounds) -> _Good:
+        """The draft, when it passes the code checks; else :class:`_Refused`, for one more try."""
         desk_id, email_id = work.desk_id, work.email["id"]
         reply = cleaned(draft.reply).strip()
         refused = draft_problem(reply, draft.action, draft.facts_used, grounds)
@@ -525,40 +616,39 @@ class Agent:
             plan = "a reply and a change to the order" if draft.action else "a reply"
             tx.step(desk_id, email_id, now, "decide", f"Decided: {plan}.", by="agent")
             tx.step(desk_id, email_id, now, "draft", "Wrote a draft.", by="agent")
-            if refused:
-                tx.step(
-                    desk_id,
-                    email_id,
-                    now,
-                    "check",
-                    "The code check refused the draft.",
-                    by="code",
-                    detail=refused,
-                )
-                return refused
-            if (
-                tx.one(
-                    "SELECT id FROM emails WHERE id = ? AND desk_id = ? AND state = 'working'",
-                    email_id,
-                    desk_id,
-                )
-                is None
-            ):
+            verdict = "refused" if refused else "passed"
+            tx.step(
+                desk_id, email_id, now, "check", f"The code check {verdict} the draft.", by="code",
+                detail=refused,
+            )  # fmt: skip
+        if refused:  # after the steps are kept
+            raise _Refused(refused)
+        words = None
+        if draft.action is not None:
+            words = label(draft.action, next(o for o in work.orders if o.number == draft.action.order))
+        prices = prices_named(reply) | amounts_named(reply)
+        used = [
+            fact.text
+            for fact in work.facts
+            if fact.id in draft.facts_used
+            or (fact.offer and prices & fits(fact.offer, f"{grounds.email}\n{reply}", grounds.email))
+        ] or [fact.text for fact in work.facts]
+        return _Good(reply, draft.action, words, used)
+
+    def _offer(self, work: _Work, good: _Good) -> Result:
+        """Leave a good draft for the owner's yes, unless the email was closed meanwhile."""
+        with self._store.tx() as tx:
+            working = tx.one(
+                "SELECT id FROM emails WHERE id = ? AND desk_id = ? AND state = 'working'",
+                work.email["id"], work.desk_id,
+            )  # fmt: skip
+            if working is None:
                 return Result("skipped")
-            words = None
-            if draft.action is not None:
-                words = label(draft.action, next(o for o in work.orders if o.number == draft.action.order))
-            prices = prices_named(reply) | amounts_named(reply)
-            used = [
-                fact.text
-                for fact in work.facts
-                if fact.id in draft.facts_used
-                or (fact.offer and prices & fits(fact.offer, f"{grounds.email}\n{reply}", grounds.email))
-            ] or [fact.text for fact in work.facts]
-            approvals.propose(
-                tx, desk_id, work.email, body=reply, action=draft.action, label=words, facts=used
-            )
-            tx.step(desk_id, email_id, now, "check", "The code check passed the draft.", by="code")
+            made = approvals.propose(
+                tx, work.desk_id, work.email, body=good.reply, action=good.action, label=good.label,
+                facts=good.facts,
+            )  # fmt: skip
+            board.link(tx, work.desk_id, work.work_id, made)
         return self._end(
             work, "needs_approval", "wait", "Waiting for your yes. Nothing is sent before it.", "agent"
         )

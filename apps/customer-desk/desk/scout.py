@@ -51,13 +51,13 @@ type Words = Annotated[str, Field(max_length=8_000)]
 ABOUT = """# Desert Rose Trading (made up for this demo)
 
 We sell incense burners, candles, lamps, ceramics, cushions, throws and gift boxes of dates.
-Two of us do everything. Customers write by email, many of them at night from other time zones, and nobody
-answers until the morning.
+Two of us do everything. Customers write by email at all hours, many of them from other time zones, and they
+wait until one of us has time.
 We take orders by email and keep them in one order book.
 Our website is changed by hand, so prices on it are sometimes old. The right prices are in a price list on
 my computer.
 We have not written any news for the website for months.
-Every morning I spend an hour finding out what happened and what is waiting.
+Every day I spend an hour finding out what happened and what is waiting.
 """
 
 

@@ -40,6 +40,7 @@ OWN_SERVER = "own server"  # the note on a call that cost no API money
 _SPENT = "SELECT COALESCE(SUM(COALESCE(settled_micro, reserved_micro)), 0) FROM spend"
 GUEST, ORGANISER = "guest", "organiser"  # the first login in the file, and the second
 WARN_AT = (50, 80)  # percent of the day's and the month's cap
+SPARE_UNTIL = 80  # percent of a desk's calls and money that the Board may still see used
 _OVERHEAD_TOKENS = 1_000  # what the API adds around the text (roles, separators), generously
 
 
@@ -159,6 +160,15 @@ class Budget:
                 self._check(tx, desk_id, who, self._today(), micro, own_server=own_server)
         except sqlite3.Error:
             raise LimitError(LIMIT_UNAVAILABLE) from None
+
+    def spare(self, desk_id: str) -> bool:
+        """Whether this desk may spend on a second look: the last fifth of its limits is for the work."""
+        try:
+            with self._store.tx() as tx:
+                used = usage_of(tx, desk_id)
+        except sqlite3.Error:
+            return False
+        return used.calls * 100 < self._calls * SPARE_UNTIL and used.micro * 100 < self._desk * SPARE_UNTIL
 
     def _check(  # noqa: PLR0913  # what a call is, each named
         self, tx: Tx, desk_id: str, who: Who, day: str, micro: int, *, own_server: bool

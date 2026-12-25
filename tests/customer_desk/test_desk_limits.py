@@ -263,20 +263,20 @@ def test_a_desk_at_its_cap_keeps_working_without_the_model_and_a_reset_gives_not
         assert me.desk()["usage"]["calls"] == 7
         assert spend(me) == (429, {"detail": "limit.desk"})
         offers = [e["proposal"] for e in me.desk()["emails"] if e["state"] == "needs_approval"]
-        assert len(offers) == 3
+        assert len(offers) == 2  # the Board read both, and those calls count too
         assert me.post(f"proposals/{offers[0]['id']}/turn-down").status_code == 204
         for offer in offers[1:]:
             edited = me.post(f"proposals/{offer['id']}/edit", {"body": "My words."}).json()
             assert (
                 me.post(f"proposals/{offer['id']}/approve", {"digest": edited["digest"]}).status_code == 204
             )
-        assert len(me.desk()["outbox"]) == 2
+        assert len(me.desk()["outbox"]) == 1
         assert me.post("emails", {"from_name": "a", "subject": "b", "body": "c"}).status_code == 200
         assert me.post(f"emails/{me.email('b')['id']}/not-important").status_code == 204
         assert me.post("desk/reset").status_code == 204
         assert me.desk()["usage"]["calls"] == 7
         assert spend(me) == (429, {"detail": "limit.desk"})
-        assert len(claude.requests) == 7
+        assert (len(claude.requests), len(claude.reviewed)) == (5, 2)
 
 
 @pytest.mark.parametrize(("cap", "code"), [("day_usd", "limit.day"), ("month_usd", "limit.total")])

@@ -1,4 +1,4 @@
-"""The morning report: what was done, what waits and what was found. Written by code, never by a model.
+"""The daily report: what was done, what waits and what was found. Written by code, never by a model.
 
 Every line comes from what the desk really holds at that moment, so the report can say nothing
 that did not happen.
@@ -15,7 +15,7 @@ from desk.limits import usage_of
 from desk.store import Row, Tx, stamp
 
 JOB = "report"
-TITLE = "Your morning report"
+TITLE = "Your daily report"
 
 
 def _line(text: str, kind: str | None = None, to: str | None = None) -> dict[str, Any]:
@@ -40,6 +40,12 @@ def _done(tx: Tx, desk_id: str, emails: list[Row]) -> list[dict[str, Any]]:
     if fixed := tx.number("SELECT COUNT(*) FROM findings WHERE desk_id = ? AND state = 'fixed'", desk_id):
         lines.append(
             _line(f"Put {_many(fixed, 'thing', 'things')} right on your website, after your yes.", "website")
+        )
+    if back := tx.number(
+        "SELECT COUNT(*) FROM board_reviews WHERE desk_id = ? AND verdict = 'needs_changes'", desk_id
+    ):
+        lines.append(
+            _line(f"The Board sent {_many(back, 'draft', 'drafts')} back before you saw them.", "board")
         )
     if posts := tx.number("SELECT COUNT(*) FROM site_posts WHERE desk_id = ?", desk_id):
         lines.append(_line(f"Published {_many(posts, 'post', 'posts')} you approved.", "content"))

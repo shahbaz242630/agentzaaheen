@@ -131,7 +131,7 @@ def test_every_log_line_has_its_sentences() -> None:
 
 
 @pytest.mark.parametrize("hours", [0, 5, 13, 17, 23])
-def test_the_night_enquiry_is_high_by_the_real_rules_and_its_days_fit(hours: int) -> None:
+def test_the_urgent_enquiry_is_high_by_the_real_rules_and_its_days_fit(hours: int) -> None:
     now = NOON + timedelta(hours=hours)
     mail = seed._bulk_enquiry(now)
     came = (now - timedelta(hours=mail.hours)).astimezone(SHOP_ZONE)

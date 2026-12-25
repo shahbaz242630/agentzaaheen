@@ -91,6 +91,10 @@ class Model:
         worst = self._worst(len(SORT_SYSTEM.encode()), self._settings.sort_max_tokens)
         self._budget.check(desk_id, worst, own_server=self._host.where == "own_server")
 
+    def spare(self, desk_id: str) -> bool:
+        """Whether enough of this desk's limits is left for a call the work can do without."""
+        return self._budget.spare(desk_id)
+
     async def ask(
         self,
         desk_id: str,

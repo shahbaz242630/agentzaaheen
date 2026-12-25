@@ -17,6 +17,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from desk.api import create_app
+from desk.board import SYSTEM as BOARD_SYSTEM
 from desk.config import Settings
 from desk.store import Store
 
@@ -42,6 +43,11 @@ def reply(text: str, action: Mapping[str, str] | None = None, facts: Sequence[st
     return {"next": "reply", "reply": text, "action": action, "facts_used": list(facts)}
 
 
+def sent_back(*points: str) -> dict[str, Any]:
+    return {"verdict": "needs_changes", "points": list(points)}
+
+
+READY = {"verdict": "ready", "points": []}
 OWNER = {"next": "owner", "reason": "a person must decide"}
 
 
@@ -53,9 +59,19 @@ def message(text: str, *, stop: str = "end_turn", usage: Mapping[str, int] | Non
 
 
 class Claude(httpx.AsyncBaseTransport):
-    """Answers from a script: ``sort`` for the sorting, ``turns`` one by one for the rest (then the last)."""
+    """Answers from a script: ``sort`` for the sorting, ``turns`` one by one for the rest (then the last).
 
-    def __init__(self, sort: Turn | None = None, turns: Sequence[Turn] = (OWNER,), wait: float = 0.0) -> None:
+    ``board`` answers the Board's own calls the same way. They are kept apart, in ``reviewed``.
+    """
+
+    def __init__(
+        self,
+        sort: Turn | None = None,
+        turns: Sequence[Turn] = (OWNER,),
+        wait: float = 0.0,
+        board: Sequence[Turn] = (READY,),
+    ) -> None:
+        self.board, self.reviewed = list(board), list[dict[str, Any]]()
         self.sort: Turn = sort_as() if sort is None else sort
         self.turns, self.wait = list(turns), wait
         self.requests: list[dict[str, Any]] = []
@@ -69,12 +85,15 @@ class Claude(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(await request.aread())
-        self.requests.append(body)
+        judging = body["system"][0]["text"] == BOARD_SYSTEM
+        (self.reviewed if judging else self.requests).append(body)
         self.keys.append(request.headers["x-api-key"])
         if self.wait:
             await asyncio.sleep(self.wait)
         if body["system"][0]["text"] == SORT_SYSTEM:
             turn = self.sort
+        elif judging:
+            turn = self.board[min(len(self.reviewed), len(self.board)) - 1]
         else:
             turn = self.turns[min(self.answered, len(self.turns) - 1)]
             self.answered += 1
