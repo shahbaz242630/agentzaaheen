@@ -268,12 +268,12 @@ def test_nobody_reads_it_without_signing_in(path: str) -> None:
 
 def test_the_pulse_moves_when_an_agent_got_further_and_not_for_the_owners_own_clicks() -> None:
     with desk() as (_, me):
-        first = me.get(L + "pulse")
+        first = me.get(L + "pulse")["mark"]
         rows = ok(me.post(L + "emails/needs-you/read"))["rows"]
         ok(me.post(f"{L}emails/{rows[0]['id']}/mark", {"mark": "dealt_with"}))
-        assert me.get(L + "pulse") == first
+        assert me.get(L + "pulse")["mark"] == first
         give(me, "Website Monitor", "Check the website")
-        assert me.get(L + "pulse") != first
+        assert me.get(L + "pulse")["mark"] != first
 
 
 def test_a_time_that_passed_before_the_desk_opened_is_not_made_up_for() -> None:
@@ -298,4 +298,95 @@ def test_the_headline_is_the_agents_before_and_after_their_first_job() -> None:
         full_round(me)
         assert first() == ("agents", "Jobs done", 4)
         ids = [card["id"] for card in me.get("workspaces/desert-rose")["cards"]]
-        assert ids == ["agents", "website", "content", "inbox"]
+        assert ids == ["agents", "own-website", "content", "inbox"]
+
+
+def test_the_full_round_starts_by_itself_and_its_agents_do_not_start_twice() -> None:
+    with desk() as (world, me):
+        chain = me.get(L + "chains")["chains"][0]
+        assert (chain["schedule"]["time"], len(chain["schedule"]["days"])) == ("07:00", 7)
+        assert not any(one["on"] for one in me.get(L + "agent-schedules")["schedules"])
+        world.clock.pass_(hours=19, minutes=5)  # 07:05 the next day
+        me.get(L + "agents")
+
+        async def due() -> int:
+            return int(crew(world).start_due())
+
+        assert me.http.portal.call(due) == 1  # type: ignore[union-attr]
+        found = until(
+            me, L + "chains", lambda p: (p["chains"][0]["last_run"] or {}).get("state") == "finished"
+        )
+        assert found["chains"][0]["last_run"]["step"] == 4
+
+
+def test_the_pulse_tells_the_owners_steps_apart_from_the_agents() -> None:
+    with desk() as (_, me):
+
+        def moved(step: Any) -> tuple[bool, bool]:
+            before = me.get(L + "pulse")
+            step()
+            after = me.get(L + "pulse")
+            return before["mark"] != after["mark"], before["yours"] != after["yours"]
+
+        assert moved(lambda: give(me, "Website Monitor", "Check the website")) == (True, False)
+        fix = me.get(L + "proposals")["proposals"][0]["id"]
+        given = yes(me, f"{L}proposals/{fix}/options")
+        assert moved(lambda: me.post(f"{L}proposals/{fix}/approve", {"credential": given})) == (False, True)
+        fix = me.get(L + "proposals")["proposals"][0]["id"]
+        assert moved(lambda: me.post(f"{L}proposals/{fix}/reject", {})) == (False, True)
+        chain = me.get(L + "chains")["chains"][0]["id"]
+        assert moved(lambda: me.post(f"{L}chains/{chain}/pause")) == (False, True)
+        assert moved(lambda: me.get(L + "folders")) == (False, False)
+        lesson = me.get("workspaces")[1]["id"]
+        off = {"enabled": False, "cap_minor": 100}
+        assert moved(lambda: ok(me.post(f"workspaces/{lesson}/settings", off))) == (False, True)
+
+
+def test_the_overview_is_right_after_the_owners_yes_and_no() -> None:
+    with desk() as (_, me):
+        full_round(me)
+
+        def shown() -> dict[tuple[str, str], int]:
+            return {
+                (card["id"], one["label"]): one["value"].get("value", 0)
+                for card in me.get("workspaces/desert-rose")["cards"]
+                for one in card["metrics"]
+            }
+
+        before = shown()
+        price = next(p for p in me.get(L + "proposals")["proposals"] if p["server_tool"] == "Change a price")
+        path = f"{L}proposals/{price['id']}"
+        ok(me.post(f"{path}/approve", {"credential": yes(me, f"{path}/options")}))
+        after = shown()
+        for key, change in (
+            (("own-website", "To put right"), -1), (("own-website", "Put right"), 1),
+            (("agents", "Waiting for your yes"), -1),
+        ):  # fmt: skip
+            assert after[key] - before[key] == change, key
+
+
+def test_the_logs_tell_desert_roses_story_in_plain_words() -> None:
+    with desk() as (_, me):
+        full_round(me)
+        path = "logs?level=info&days=1&project=desert-rose"
+        lines = me.get(path)["lines"]
+        said = " ".join(line["what"] for line in lines)
+        for part in (
+            "Customer Support started",
+            "Head of Operations finished",
+            "The Board sent",
+            "The Board read",
+        ):
+            assert part in said
+        assert all(
+            line["what"] and line["why"] and line["fields"]["project"] == "desert-rose" for line in lines
+        )
+        price = next(p for p in me.get(L + "proposals")["proposals"] if p["server_tool"] == "Change a price")
+        way = f"{L}proposals/{price['id']}"
+        ok(me.post(f"{way}/approve", {"credential": yes(me, f"{way}/options")}))
+        assert "You approved exactly this" in " ".join(line["what"] for line in me.get(path)["lines"])
+
+
+def test_the_bell_starts_calm() -> None:
+    with desk() as (_, me):
+        assert len(me.get("notifications")["items"]) == 3

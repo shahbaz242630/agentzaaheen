@@ -138,9 +138,9 @@ def page(tx: Tx, desk_id: str, model: str) -> dict[str, Any]:
 
 
 def schedule_of(tx: Tx, desk_id: str, worker: Worker) -> dict[str, Any]:
-    """When this agent starts by itself: what the owner chose, else its usual time every day."""
+    """When this agent starts by itself: what the owner chose. Else not: the full round has it."""
     chosen = (state.read(tx, desk_id, SCHEDULES) or {}).get(worker.role)
-    return chosen or {"time": worker.starts_at, "days": list(DAYS), "task": worker.task, "on": True}
+    return chosen or {"time": worker.starts_at, "days": list(DAYS), "task": worker.task, "on": False}
 
 
 def set_schedule(tx: Tx, desk_id: str, worker: Worker, schedule: dict[str, Any], now: datetime) -> None:

@@ -127,7 +127,6 @@ FEEDBACK = Agent(
             ),
             READY,
             decision="board",
-            unseen=True,
         ),
         Work(
             (
@@ -224,7 +223,6 @@ ANALYTICS = Agent(
                 "Honest about how little data the second trend has.",
             ),
             decision="board",
-            unseen=True,
         ),
         Work(
             (

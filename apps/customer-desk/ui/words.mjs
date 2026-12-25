@@ -13,12 +13,19 @@ export const WORDS = {
   "components/EmailDraftsPanel.tsx": [
     ['import { notDone } from "../outerSignIn";', 'import { rejectDraft } from "../../../customer-desk/ui/src/reason";\nimport { notDone } from "../outerSignIn";'],
     ["Leak check passed", "Code check passed"],
+    [">Rules: {email.rule_ids", ">Why: {email.rule_ids"],
     ["api.rejectEmailDraft(slug, draft.id)", "rejectDraft(slug, draft.id)"],
     ["Windows Hello was closed, so nothing changed.", "You closed it, so nothing changed."],
   ],
   "components/ProposalsPanel.tsx": [
-    ['import { notDone } from "../outerSignIn";', 'import { rejectProposal } from "../../../customer-desk/ui/src/reason";\nimport { notDone } from "../outerSignIn";'],
+    ['import { notDone } from "../outerSignIn";', 'import { rejectProposal } from "../../../customer-desk/ui/src/reason";\nimport { DoneShopLink, ProposalShopLink } from "../../../customer-desk/ui/src/ShopLink";\nimport { notDone } from "../outerSignIn";'],
     ["api.rejectProposal(slug, p.id)", "rejectProposal(slug, p.id)"],
+    // A proposal's details as lines of words, not as code; and where to see what it is about.
+    [
+      "{JSON.stringify(p.arguments, null, 2)}\n              </pre>",
+      '{Object.entries(p.arguments).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\\n")}\n              </pre>\n              <ProposalShopLink proposal={p} />',
+    ],
+    ["            {note}\n", "            {note} <DoneShopLink slug={slug} note={note} proposals={items} />\n"],
     ["Windows Hello was closed, so nothing was sent.", "You closed it, so nothing was sent."],
   ],
   // The Board reads replies and posts before the owner: accepting one is the owner's yes to its proposal, not here.
@@ -35,13 +42,22 @@ export const WORDS = {
       "This takes a minute or two here. You can leave this page.",
     ],
   ],
+  // Only the four agents of Desert Rose run here, so no cards for roles that could not be added.
   "components/AgentsPanel.tsx": [
+    [".filter((r) => !given.has(r.id))\n    .sort(", '.filter((r) => slug !== "desert-rose" && !given.has(r.id))\n    .sort('],
     [
       '"agents.not_allowed": "That is not allowed from here."',
       '"agents.not_allowed": "This role runs on our platform, not in this demo. The agents you see here really work."',
     ],
   ],
+  // The menu's colours follow on every page, not on Home alone.
+  "App.tsx": [["    if (!onHome) return;\n    let live = true;\n    const refresh", "    let live = true;\n    const refresh"]],
+  "components/CardView.tsx": [
+    ['import { SAMPLE_HATCH,', 'import { ShopLink } from "../../../customer-desk/ui/src/ShopLink";\nimport { SAMPLE_HATCH,'],
+    ["        {card.sample && (\n          <p", '        {card.id === "own-website" && <ShopLink className="mt-3" />}\n        {card.sample && (\n          <p'],
+  ],
   "components/ScoutPanel.tsx": [
+    [".filter((r) => !advised.get(r.id)?.recommend)", '.filter((r) => slug !== "desert-rose" && !advised.get(r.id)?.recommend)'],
     ["Reading the repository (read-only)…", "Reading what the project holds (read-only)…"],
     [
       "The local model is thinking. Without a graphics card one try takes about 10 to 15 minutes.",

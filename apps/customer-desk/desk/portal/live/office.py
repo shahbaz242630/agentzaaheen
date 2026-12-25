@@ -27,6 +27,11 @@ def fill_folder(tx: Tx, desk_id: str, now: datetime) -> None:
     """Put the sample price list in the folder, once: the owner's files are there from the start."""
     if state.read(tx, desk_id, FOLDER) is None:
         files.add_sample(tx, desk_id, now)
+        tx.run(  # it was there from the start: not a step of the owner
+            "UPDATE history SET by = 'code', text = ? WHERE desk_id = ? AND id = "
+            "(SELECT MAX(id) FROM history WHERE desk_id = ?)",
+            "The price list is in the folder.", desk_id, desk_id,
+        )  # fmt: skip
         state.keep(tx, desk_id, FOLDER, "on")
 
 

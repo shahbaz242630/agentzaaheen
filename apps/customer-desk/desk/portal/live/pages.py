@@ -5,6 +5,7 @@ Everything is worked out from what the desk holds now; nothing here writes work 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date, datetime, timedelta
 from uuid import uuid4
@@ -14,7 +15,7 @@ from pydantic import Field
 
 from desk.limits import usage_of
 from desk.portal import state
-from desk.portal.live import mail, notes, team
+from desk.portal.live import journal, mail, notes, team
 from desk.portal.live.agents import notifications
 from desk.portal.live.answers import many, plain
 from desk.portal.live.common import HERE, Body, Id, Json
@@ -30,6 +31,7 @@ from desk.world import Mine, W
 
 NAME = "Desert Rose Trading"
 POSTS = "live:posts"
+WEBSITE_CARD = "own-website"  # the page puts a link to the made-up website on it (ui/src/ShopLink.tsx)
 MOST_POSTS, MAX_POST = 15, 1_000
 MOST_CHANGES = 40
 
@@ -112,7 +114,7 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     ], minutes=1)  # fmt: skip
     return [  # the first number of the first card is the business's headline on Home
         team_card,
-        card(now, "website", "Website", "Website check", [
+        card(now, WEBSITE_CARD, "Website", "Website check", [
             metric("Pages read", count(n["pages"])), metric("To put right", count(n["found"])),
             metric("Put right", count(n["fixed"])),
         ], *website, minutes=minutes("website")),
@@ -209,7 +211,7 @@ def home_items(tx: Tx, desk_id: str, now: datetime) -> Json:
     ``waiting``/``severe``: emails for a person (``EmailsWaiting``); ``proposals``, ``results`` and
     ``lessons``: how many wait for a yes; ``notifications``: ``Notification`` lines, newest first;
     ``spent_minor``: US cents; ``summary``: a ``SummaryLine`` or ``None``; ``activity``: today's
-    ``TimelineChange`` lines.
+    ``TimelineChange`` lines; ``logs``: ``LogLine`` lines.
     """
     numbers, day = _numbers(tx, desk_id), summary(tx, desk_id, now)
     line = None
@@ -220,7 +222,20 @@ def home_items(tx: Tx, desk_id: str, now: datetime) -> Json:
         "proposals": numbers["drafts"] + numbers["fixes"] + numbers["posts"], "lessons": numbers["lessons"],
         "notifications": notifications(tx, desk_id, LIVE, NAME), "spent_minor": team.spent(tx, desk_id),
         "summary": line, "activity": changes(tx, desk_id, _today(now)),
+        "logs": journal.lines(tx, desk_id),
     }  # fmt: skip
+
+
+def _yours(tx: Tx, desk_id: str) -> str:
+    """A mark that moves with the owner's steps: the history, and what is kept of the samples."""
+    last = tx.number("SELECT MAX(id) FROM history WHERE desk_id = ? AND by = 'you'", desk_id)
+    kept = tx.all(
+        "SELECT name, data FROM portal WHERE desk_id = ? AND substr(name, 1, 5) != 'live:' "
+        "AND name NOT IN ('asked', 'chat:asks') ORDER BY name",
+        desk_id,
+    )
+    text = json.dumps([last, [list(row) for row in kept]])
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _day_routes(app: FastAPI) -> None:
@@ -266,17 +281,17 @@ def _day_routes(app: FastAPI) -> None:
 
     @app.get(f"{HERE}/pulse")
     async def pulse(mine: Mine, world: W) -> dict[str, str]:
-        """A mark that moves only when an agent got further, so the page knows when to read again."""
+        """Two marks: one moves when an agent got further, the other with each step of the owner."""
         with world.store.tx() as tx:
             settle(tx, mine, world)
             sorted_ = tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", mine)
             made = tx.number("SELECT COALESCE(MAX(rowid), 0) FROM proposals WHERE desk_id = ? "
-                             "AND state = 'open' "
-                             "AND kind != 'reply'", mine)  # fmt: skip
+                "AND kind != 'reply'", mine)  # fmt: skip
             ended = [task["id"] for task in tasks(tx, mine) if task["finished_at"] is not None]
             last = tx.one("SELECT ended_at FROM last_run WHERE desk_id = ?", mine)
+            yours = _yours(tx, mine)
         marks = [sorted_ // 3, made, len(ended), ended[0] if ended else "", last["ended_at"] if last else ""]
-        return {"mark": "|".join(str(one) for one in marks)}
+        return {"mark": "|".join(str(one) for one in marks), "yours": yours}
 
 
 # ---- the message board

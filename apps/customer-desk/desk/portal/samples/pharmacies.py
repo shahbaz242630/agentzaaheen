@@ -66,7 +66,6 @@ MONITORING = Agent(
             ),
             READY,
             decision="board",
-            unseen=True,
         ),
         Work(
             (
@@ -257,7 +256,6 @@ RESEARCH = Agent(
                 "Well supported, with both pages and our own log.",
             ),
             decision="board",
-            unseen=True,
         ),
         Work(
             (
@@ -369,7 +367,6 @@ STOCK_CHECK = Chain(
                     ),
                 ),
             ),
-            unseen=True,
         ),
         Work(
             (
@@ -521,7 +518,6 @@ HEALTH_PAGE = Chain(
                     ),
                 ),
             ),
-            unseen=True,
         ),
         Work(
             (

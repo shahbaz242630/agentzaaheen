@@ -2,3 +2,13 @@
 
 /* Tailwind looks for class names in the real dashboard's source too. */
 @source "../../../dashboard/src";
+
+/* Two copies of a project's page share the screen for a moment: one gives the head, one the panel (WorkspaceView). */
+[data-part="head"] {
+  order: -1;
+}
+[data-part="head"] > section > [role="tabpanel"],
+[data-part="panel"] > section > header,
+[data-part="panel"] > section > [role="tablist"] {
+  display: none;
+}

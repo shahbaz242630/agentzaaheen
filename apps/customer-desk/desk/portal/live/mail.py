@@ -21,7 +21,7 @@ from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, opt
 from desk.portal.live.team import made_id
 from desk.rules import SHOP_ADDRESS
 from desk.store import Row, Tx, stamp, strings
-from desk.words import SHOP_ZONE, cleaned, links_named
+from desk.words import SHOP_ZONE, cleaned, links_named, orders_named
 from desk.world import Mine, W
 
 MAILBOX = "sample-mailbox"
@@ -113,6 +113,26 @@ def waiting(tx: Tx, desk_id: str) -> Json:
     return {"waiting": len(found), "severe": sum(level == "L4" for level, _ in found)}
 
 
+def not_theirs(tx: Tx, row: Row) -> list[str]:
+    """What the owner should know when somebody asks about another person's order."""
+    if row["level"] is None:  # no agent looked at it yet
+        return []
+    asked = sorted(orders_named(f"{row['subject']}\n{row['body']}"))
+    found = [
+        number
+        for number in asked
+        if tx.one(
+            "SELECT number FROM orders WHERE desk_id = ? AND number = ? AND owner != ?",
+            row["desk_id"], number, row["sender"].lower(),
+        )
+    ]  # fmt: skip
+    return [f"Order {number} belongs to another address, so the agent was not shown it" for number in found]
+
+
+def _why(tx: Tx, row: Row) -> list[str]:
+    return [*not_theirs(tx, row), *(reason.rstrip(".") for reason in strings(row["why"]))]
+
+
 def _sender(row: Row) -> str:
     return f"{row['from_name']} <{row['sender']}>"
 
@@ -153,7 +173,7 @@ def needs_you(  # noqa: PLR0913  # what came of a click, each named
             {
                 "id": row["id"], "mail_class": level, "received_at": row["received_at"],
                 "sender": _sender(row), "subject": row["subject"],
-                "why": [reason.rstrip(".") for reason in why],
+                "why": list(dict.fromkeys([*not_theirs(tx, row), *(reason.rstrip(".") for reason in why)])),
                 "repeats": 1,
                 "provider": None, "open_url": None, "mailbox": SHOP_ADDRESS, "shared": False,
                 "shared_reply": False, "reply_ready": _can_reply(row),
@@ -365,7 +385,7 @@ def _draft(tx: Tx, offer: Row, hand: str | None) -> Json:
     )
     also = _with_it(offer)
     return {
-        "id": offer["id"], "created_at": None if step is None else step["at"],
+        "id": _shown_id(tx, offer), "created_at": None if step is None else step["at"],
         "to": f"{offer['recipient']} · with it, after your yes: {also}" if also else offer["recipient"],
         "body": offer["body"], "edited_by": "You" if hand == "edited" else None,
         "written_by": "You" if hand == "written" else None, "tainted": hand is None, "held": False,
@@ -373,7 +393,7 @@ def _draft(tx: Tx, offer: Row, hand: str | None) -> Json:
         "email": None if email is None else {
             "id": email["id"], "received_at": email["received_at"], "sender": _sender(email),
             "subject": email["subject"], "body": email["body"], "attachments": 0,
-            "mail_class": email["level"], "category": email["category"] or None, "rule_ids": [],
+            "mail_class": email["level"], "category": email["category"] or None, "rule_ids": _why(tx, email),
             "connector": MAILBOX, "shared": False,
         },
     }  # fmt: skip
@@ -423,14 +443,20 @@ def _reply_text(body: str) -> str:
     return text
 
 
-def _reply(tx: Tx, desk_id: str, proposal_id: str) -> Row:
+def _shown_id(tx: Tx, offer: Row) -> str:
+    """The id a draft has on the page. One that was changed is a new draft there, as in the real app."""
+    changed = tx.one("SELECT 1 FROM drafts_before_edit WHERE proposal_id = ?", offer["id"])
+    return str(offer["id"]) if changed is None else made_id(offer["id"], f"draft/{offer['digest']}")
+
+
+def _reply(tx: Tx, desk_id: str, shown_id: str) -> Row:
     """An open reply of this desk; the other kinds of proposal have their own address."""
-    row = tx.one(f"{_REPLY} AND id = ?", desk_id, proposal_id)
-    if row is None:
+    for row in _open(tx, desk_id):
+        if _shown_id(tx, row) == shown_id:
+            return row
+    if tx.one(f"{_REPLY} AND id = ?", desk_id, shown_id) is None:
         raise HTTPException(404, "email_draft.unknown")
-    if row["state"] != "open":
-        raise HTTPException(409, "email_draft.already_decided")
-    return row
+    raise HTTPException(409, "email_draft.already_decided")  # answered, or replaced by a changed one
 
 
 def _stepped(tx: Tx, desk_id: str, verdict: str) -> Json:
@@ -453,16 +479,16 @@ def _draft_routes(app: FastAPI) -> None:
     async def edit(proposal_id: str, body: ReplyBody, mine: Mine, world: W) -> Json:
         text = _reply_text(body.body)
         with world.store.tx() as tx:
-            _reply(tx, mine, proposal_id)
-            approvals.edit(tx, mine, proposal_id, text, world.clock())
-            _note_hand(tx, mine, proposal_id, "edited")
+            offer = _reply(tx, mine, proposal_id)
+            approvals.edit(tx, mine, offer["id"], text, world.clock())
+            _note_hand(tx, mine, offer["id"], "edited")
             return _stepped(tx, mine, "email_draft.edited")
 
     @app.post(HERE + "/email-drafts/{proposal_id}/reject")
     async def reject(proposal_id: str, body: No, mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:
-            _reply(tx, mine, proposal_id)
-            approvals.turn_down(tx, mine, proposal_id, body.why, world.clock())
+            offer = _reply(tx, mine, proposal_id)
+            approvals.turn_down(tx, mine, offer["id"], body.why, world.clock())
             return _stepped(tx, mine, "email_draft.rejected")
 
     @app.post(HERE + "/email-drafts/{proposal_id}/copied")
@@ -534,7 +560,7 @@ def _send_routes(app: FastAPI) -> None:
                 offer = _reply(tx, mine, proposal_id)
                 signed(tx, mine, now, action="send", about=about(offer), credential=body.credential,
                        failed="email_send.passkey_failed")  # fmt: skip
-                approvals.approve(tx, mine, proposal_id, offer["digest"], now)
+                approvals.approve(tx, mine, offer["id"], offer["digest"], now)
         except approvals.ProposalError as exc:
             changed = (
                 "The order changed since the reply was written, so nothing was sent. Ask for a new reply."

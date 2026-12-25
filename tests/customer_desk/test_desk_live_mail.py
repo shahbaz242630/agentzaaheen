@@ -90,15 +90,21 @@ def test_a_reply_is_sent_only_with_the_yes_to_its_exact_words() -> None:
         asked = ok(me.post(f"{path}/send/options"))["options"]
         assert "delivery of DR-1042" in asked["says"]  # what is done with it is said too
         given = {"demo": True, "challenge": asked["challenge"]}
-        ok(me.post(f"{path}/edit", {"body": "Hello Layla, that is fine."}))  # changed after the yes was asked
-        answer = send(me, found, given)
+        page = ok(me.post(f"{path}/edit", {"body": "Hello Layla, that is fine."}))[
+            "page"
+        ]  # after the yes was asked
+        assert refused(me.post(f"{path}/send", {"credential": given})) == (409, "email_draft.already_decided")
+        new = next(one for one in page["drafts"] if one["email"]["id"] == found["email"]["id"])
+        assert new["edited_by"] == "You"
+        answer = send(me, new, given)  # the old yes does not fit the new words
         assert (answer["sent"], answer["code"]) == (False, "email_send.passkey_failed")
         assert me.desk()["outbox"] == []
+        path = f"{L}email-drafts/{new['id']}"
         given = {"demo": True, "challenge": ok(me.post(f"{path}/send/options"))["options"]["challenge"]}
-        answer = send(me, found, given)
+        answer = send(me, new, given)
         assert (answer["sent"], answer["reached"], len(answer["sends"]["sends"])) == (True, "yes", 1)
         assert [one["body"] for one in me.desk()["outbox"]] == ["Hello Layla, that is fine."]
-        assert refused(me.post(f"{path}/send", {"credential": given})) == (409, "email_draft.already_decided")
+        assert me.post(f"{path}/send", {"credential": given}).status_code == 404
 
 
 def test_a_yes_to_one_reply_sends_no_other() -> None:
@@ -236,3 +242,32 @@ def test_another_desks_emails_drafts_proposals_and_lessons_find_nothing() -> Non
 def test_a_body_may_hold_nothing_it_does_not_name(path: str) -> None:
     with running() as world:
         assert refused(world.visitor().post(L + path, {"desk": "x"})) == (422, "request.invalid")
+
+
+def test_shortening_two_replies_teaches_a_lesson_the_next_reply_follows() -> None:
+    with desk() as (_, me):
+        full_round(me)
+        for draft in [one for one in drafts(me) if "with it" not in one["to"]][:2]:
+            path = f"{L}email-drafts/{draft['id']}"
+            short = draft["body"].replace("Thank you for writing to us. ", "").partition("\n\nBest wishes")[0]
+            page = ok(me.post(f"{path}/edit", {"body": short}))["page"]
+            new = next(one for one in page["drafts"] if one["email"]["id"] == draft["email"]["id"])
+            options = ok(me.post(f"{L}email-drafts/{new['id']}/send/options"))["options"]
+            assert send(me, new, {"demo": True, "challenge": options["challenge"]})["sent"]
+        found = next(one for one in lessons(me) if one["status"] == "candidate")
+        assert (found["kind"], found["evidence"], found["text"].startswith("Keep replies short")) == (
+            "draft.edited",
+            2,
+            True,
+        )
+        work = ok(me.post(f"{L}lessons/{found['id']}/evidence/read"))["items"][0]["work"]
+        assert len(work["after"]) < len(work["before"])
+
+
+def test_the_owner_is_told_when_somebody_asks_about_another_persons_order() -> None:
+    with desk() as (_, me):
+        give(me, "Customer Support", "Sort the emails")
+        found = {one["email"]["subject"]: one["email"]["rule_ids"] for one in drafts(me)}
+        other = "Order DR-1042 belongs to another address, so the agent was not shown it"
+        assert other in found["Where is DR-1042?"]
+        assert other not in found["Can my delivery come on another day?"]  # her own order

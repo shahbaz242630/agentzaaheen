@@ -34,7 +34,8 @@ def all_of(tx: Tx, desk_id: str) -> list[Chain]:
     return [{
         "id": team.made_id(desk_id, "chain/full"), "name": FULL_ROUND,
         "task": "Look after the business: sort the inbox, check the website, write a post, then report.",
-        "roles": [worker.role for worker in WORKERS], "state": "on", "last_run": None, "schedule": None,
+        "roles": [worker.role for worker in WORKERS], "state": "on", "last_run": None,
+        "schedule": {"time": "07:00", "days": list(team.DAYS)},
     }]  # fmt: skip
 
 

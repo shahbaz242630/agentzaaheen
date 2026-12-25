@@ -347,6 +347,10 @@ def _still(chain: Json) -> Json:
     return chain
 
 
+def _tell(tx: Tx, desk_id: str, world: World, text: str) -> None:
+    tx.history(desk_id, world.clock(), "you", text)
+
+
 def _chain_yes(change: str, chain_id: str | None, wanted: object) -> list[object]:
     return [change, chain_id, wanted]
 
@@ -398,6 +402,7 @@ def _chain_routes(app: FastAPI) -> None:
             chain = _still(_chain(tx, mine, chain_id))
             _sign(tx, mine, world.clock(), "edit", chain_id, wanted, body)
             chains.keep(tx, mine, {**chain, **wanted})
+            _tell(tx, mine, world, f"You changed the chain {wanted['name']}.")
             return chains.page(tx, mine)
 
 
@@ -406,7 +411,9 @@ def _chain_state_routes(app: FastAPI) -> None:
     async def pause(chain_id: str, body: Empty, mine: Mine, world: W) -> Json:
         del body
         with world.store.tx() as tx:
-            chains.keep(tx, mine, {**_chain(tx, mine, chain_id), "state": "paused"})
+            chain = _chain(tx, mine, chain_id)
+            chains.keep(tx, mine, {**chain, "state": "paused"})
+            _tell(tx, mine, world, f"You paused the chain {chain['name']}.")
             return chains.page(tx, mine)
 
     @app.post(HERE + "/chains/{chain_id}/resume")
@@ -417,14 +424,16 @@ def _chain_state_routes(app: FastAPI) -> None:
                 raise HTTPException(409, "chain.not_paused")
             _sign(tx, mine, world.clock(), "resume", chain_id, None, body)
             chains.keep(tx, mine, {**chain, "state": "on"})
+            _tell(tx, mine, world, f"You let the chain {chain['name']} go on.")
             return chains.page(tx, mine)
 
     @app.post(HERE + "/chains/{chain_id}/remove")
     async def remove(chain_id: str, body: Signed, mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:
-            _still(_chain(tx, mine, chain_id))
+            chain = _still(_chain(tx, mine, chain_id))
             _sign(tx, mine, world.clock(), "remove", chain_id, None, body)
             chains.remove(tx, mine, chain_id)
+            _tell(tx, mine, world, f"You removed the chain {chain['name']}.")
             return chains.page(tx, mine)
 
     @app.put(HERE + "/chains/{chain_id}/schedule")
@@ -435,6 +444,7 @@ def _chain_state_routes(app: FastAPI) -> None:
             _sign(tx, mine, now, "schedule", chain_id, wanted, body)
             kept = None if wanted is None else {**wanted, "since": now.isoformat()}
             chains.keep(tx, mine, {**chain, "schedule": kept})
+            _tell(tx, mine, world, f"You set when the chain {chain['name']} starts by itself.")
             return chains.page(tx, mine)
 
     @app.post(HERE + "/chains/{chain_id}/run")

@@ -44,13 +44,6 @@ const PATCHED = new Map(
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
     ]],
-    // A proposal's details as lines of words, not as code.
-    ["components/ProposalsPanel.tsx", [
-      [
-        "{JSON.stringify(p.arguments, null, 2)}",
-        '{Object.entries(p.arguments).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\\n")}',
-      ],
-    ]],
     ["components/SettingsPanel.tsx", [["confirmed with Windows Hello.", "after your yes."]]],
     // The forms that take a key inside these two never open.
     ["components/ModelHostsPanel.tsx", [
@@ -62,7 +55,10 @@ const PATCHED = new Map(
       ["{page.may_connect ? (", "{false ? ("],
     ]],
     ...Object.entries(WORDS),
-  ].map(([file, changes]) => [normalizePath(resolve(dashboard, "src", file)), changes]),
+  ].map(([file, changes], place, all) => {
+    if (all.findIndex(([other]) => other === file) !== place) throw new Error(`Patched in two places: ${file}`);
+    return [normalizePath(resolve(dashboard, "src", file)), changes];
+  }),
 );
 
 // Every dashboard file with a box for a key, and what closes it here. A new one stops the build until it is closed.

@@ -108,7 +108,6 @@ RESEARCH = Agent(
                 "It keeps what is known apart from what is not.",
             ),
             decision="board",
-            unseen=True,
         ),
         Work(
             (
