@@ -14,7 +14,7 @@ from desk.portal.live.agents import MAX_CAP, Schedule
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options, signed
 from desk.portal.live.crew import SCOUT, crew_of, settle, tasks
 from desk.portal.live.office import documents
-from desk.portal.live.roles import BY_AREA
+from desk.portal.live.roles import BY_AREA, BY_ROLE
 from desk.store import Tx, stamp
 from desk.words import cleaned
 from desk.world import Mine, W, World
@@ -140,8 +140,8 @@ def view(tx: Tx, desk_id: str) -> Json:
     )  # fmt: skip
     money = limit is not None and str(limit["detail"] or "").startswith("limit.")
     reason = (
-        task["code"]
-        if task["code"] == "scout.interrupted"
+        "scout.interrupted"
+        if task["code"] == "task.interrupted"
         else "scout.limit"
         if money
         else "scout.bad_answer"
@@ -195,9 +195,7 @@ def _set_up(tx: Tx, desk_id: str, world: World, wanted: Setup) -> None:
     now = world.clock()
     team.set_project(tx, desk_id, enabled=True, cap=wanted.cap_minor)
     for agent in wanted.agents:
-        worker = team.known_role(agent.role_id)
-        if worker is None:
-            continue
+        worker = BY_ROLE[agent.role_id]  # known: the set-up was checked
         team.set_agent(tx, desk_id, worker, enabled=True, cap=team.agent_cap(tx, desk_id, worker))
         chosen: dict[str, Any] = team.schedule_of(tx, desk_id, worker)
         times = {**chosen, "on": False} if agent.schedule is None else agent.schedule.model_dump()
@@ -233,7 +231,7 @@ def register(app: FastAPI) -> None:
     async def setup_yes(body: SetupBody, mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:
             wanted = _checked(tx, mine, body.setup)
-            names = ", ".join(worker.title for a in wanted.agents if (worker := team.known_role(a.role_id)))
+            names = ", ".join(BY_ROLE[agent.role_id].title for agent in wanted.agents)
             says = (
                 f"Set this project up with exactly this brief and a monthly cap of "
                 f"USD {wanted.cap_minor / 100:.2f}"

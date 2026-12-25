@@ -364,9 +364,7 @@ def _other_lesson_routes(app: FastAPI) -> None:
                 if tx.number("SELECT COUNT(*) FROM lessons WHERE desk_id = ?", mine) >= MOST_LESSONS:
                     raise HTTPException(422, "lesson.text_refused")
                 lessons.insert(tx, mine, name, text, ["You taught it in your own words."])
-            row = tx.one(find, mine, name)
-            if row is None:
-                raise HTTPException(404, "lesson.unknown")
+            (row,) = tx.all(find, mine, name)
             lessons.set_state(tx, mine, row["id"], "active", now)
             return _lesson(tx, mine, _one(tx, mine, row["id"]))
 

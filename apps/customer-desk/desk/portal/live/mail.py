@@ -578,18 +578,6 @@ def _send_routes(app: FastAPI) -> None:
 # ---- the smaller parts of the tab
 
 
-def mailbox(tx: Tx, desk_id: str, now: datetime) -> Json:
-    """The sample mailbox as a connection shows it (``MailboxView``)."""
-    rows = _all(tx, desk_id)
-    today = [row for row in rows if _today(row, now)]
-    classes = {level: sum(row["level"] == level for row in today) for level in ("L0", "L1", "L2", "L3", "L4")}
-    return {
-        "address": SHOP_ADDRESS, "read_today": len(today), "last_poll_at": stamp(now - timedelta(minutes=2)),
-        "last_poll_code": None, "needs_reconnecting": False, "classes": classes, "sender": "live",
-        "sender_check_code": None, "shared_read": False, "sender_shared": False,
-    }  # fmt: skip
-
-
 def _other_routes(app: FastAPI) -> None:
     @app.post(f"{HERE}/emails/shared/read")
     async def shared(body: Empty, mine: Mine) -> Json:

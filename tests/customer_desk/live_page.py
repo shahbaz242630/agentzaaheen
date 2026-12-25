@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,6 +26,17 @@ class Scripted(Claude):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         return await self._fake.handle_async_request(request)
+
+
+class Held(Claude):
+    """A model that answers nothing until ``held`` is taken away: what a test does meanwhile is certain."""
+
+    held = True
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        while self.held:
+            await asyncio.sleep(0.005)
+        return await super().handle_async_request(request)
 
 
 @contextmanager
