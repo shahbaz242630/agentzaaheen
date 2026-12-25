@@ -273,7 +273,7 @@ RELEASE = Chain(
             ),
             Review(
                 "ready",
-                "The risk is real and the line is named.",
+                "The risk is real and the file is named.",
                 ("Merging is always your step. The Board never decides on code.",),
             ),
             decision=None,

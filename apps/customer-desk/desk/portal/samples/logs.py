@@ -16,7 +16,6 @@ from desk.portal.samples.story import NOTHING_NEW, Clockwork, Result, Story, Tas
 
 type Json = dict[str, Any]
 
-UPTIME_ROUNDS = 6  # the newest ones
 RANK = {"info": 0, "warning": 1, "error": 2}
 
 
@@ -143,12 +142,12 @@ def _proposals(story: Story) -> Iterator[Json]:
 
 def _checks(story: Story) -> Iterator[Json]:
     slug, name, pages = story.about.id, story.about.name, story.about.pages
-    for n in range(UPTIME_ROUNDS):
-        yield written(
-            story.now - timedelta(minutes=2 + 5 * n), "uptime_round_done", "uptime",
-            f"Checked {pages} pages of {name}: all of them answer.", "The uptime check runs every 5 minutes.",
-            fields={"project": slug, "checked": pages},
-        )  # fmt: skip
+    # One line stands for all rounds: a sample must not look as if it were checked this minute.
+    yield written(
+        story.opened - timedelta(minutes=40), "uptime_round_done", "uptime",
+        f"Checked {pages} pages of {name}: all of them answer.", "The uptime check runs every 5 minutes.",
+        fields={"project": slug, "checked": pages},
+    )  # fmt: skip
     for page, start, end in story.outages(story.now - timedelta(days=30), story.now):
         minutes = int((end - start).total_seconds() // 60)
         yield written(
