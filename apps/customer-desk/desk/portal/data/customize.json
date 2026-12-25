@@ -563,25 +563,27 @@
      "key_ends": "in:74d"
     },
     {
+     "connector": "github",
+     "key_ends": "in:88d",
+     "settings": {
+      "repo": "sample-palm-grove/website"
+     }
+    },
+    {
+     "connector": "supabase",
+     "key_ends": "in:60d"
+    },
+    {
      "connector": "uptime",
      "settings": {
       "urls": [
-       "https://www.palm-grove.example.com",
-       "https://book.palm-grove.example.com"
+       "https://palm-grove.example",
+       "https://book.palm-grove.example"
       ]
      }
     },
     {
-     "connector": "outlook",
-     "address": "care@palm-grove.example.com",
-     "read": 37,
-     "classes": {
-      "L0": 9,
-      "L1": 15,
-      "L2": 10,
-      "L3": 2,
-      "L4": 1
-     }
+     "connector": "healthchecks"
     }
    ]
   },
@@ -600,7 +602,7 @@
      "connector": "github",
      "key_ends": "in:12d",
      "settings": {
-      "repo": "trailmate-example/app"
+      "repo": "sample-trailmate/app"
      }
     },
     {
@@ -611,7 +613,8 @@
      "connector": "uptime",
      "settings": {
       "urls": [
-       "https://api.trailmate.example.com"
+       "https://trailmate.example",
+       "https://maps.trailmate.example"
       ]
      }
     },
@@ -624,53 +627,34 @@
    "slug": "clearwater",
    "name": "Clearwater Accounting",
    "also": [
-    "availability"
+    "availability",
+    "expiry"
    ],
    "uses": [
     {
-     "connector": "outlook",
-     "address": "office@clearwater.example.com",
-     "read": 22,
-     "classes": {
-      "L0": 4,
-      "L1": 11,
-      "L2": 6,
-      "L3": 1,
-      "L4": 0
+     "connector": "github",
+     "key_ends": "in:40d",
+     "settings": {
+      "repo": "sample-clearwater/website"
      }
+    },
+    {
+     "connector": "supabase",
+     "key_ends": "in:95d"
     },
     {
      "connector": "uptime",
      "settings": {
       "urls": [
-       "https://www.clearwater.example.com"
+       "https://clearwater-accounting.example",
+       "https://upload.clearwater-accounting.example"
       ]
      }
+    },
+    {
+     "connector": "healthchecks"
     }
    ]
   }
- ],
- "board": {
-  "palm-grove": {
-   "accepted_today": 4,
-   "by_board": 21,
-   "by_people": 5,
-   "waiting": 2,
-   "email_replies_by_people": 12
-  },
-  "trailmate": {
-   "accepted_today": 2,
-   "by_board": 9,
-   "by_people": 1,
-   "waiting": 0,
-   "email_replies_by_people": 0
-  },
-  "clearwater": {
-   "accepted_today": 3,
-   "by_board": 14,
-   "by_people": 4,
-   "waiting": 1,
-   "email_replies_by_people": 8
-  }
- }
+ ]
 }

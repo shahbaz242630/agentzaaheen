@@ -7,7 +7,9 @@ import { createRoot } from "react-dom/client";
 import { App } from "../../../dashboard/src/App";
 import { applyStoredTheme } from "../../../dashboard/src/theme";
 import { DemoBar } from "./DemoBar";
+import { Follow } from "./live";
 import { ConfirmHost, installStandIn } from "./passkeyStandIn";
+import { ReasonHost } from "./reason";
 
 applyStoredTheme();
 installStandIn();
@@ -24,5 +26,7 @@ createRoot(root).render(
       </div>
     </div>
     <ConfirmHost />
+    <ReasonHost />
+    <Follow />
   </StrictMode>,
 );

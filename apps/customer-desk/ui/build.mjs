@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { WORDS } from "./words.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboard = resolve(here, "../../dashboard");
 const packages = resolve(dashboard, "node_modules");
@@ -27,6 +29,8 @@ const SWAPPED = new Map(
     ["components/ChatCloudSetup.tsx", "NoKeys.tsx"],
     ["components/ConnectionDetail.tsx", "demoConnection.tsx"],
     ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
+    ["components/WorkspaceView.tsx", "WorkspaceView.tsx"], // follows running work
+    ["components/FoldersPanel.tsx", "FoldersPanel.tsx"], // a place to bring a file
   ].map(([theirs, ours]) => [
     normalizePath(resolve(dashboard, "src", theirs)),
     normalizePath(resolve(here, "src", ours)),
@@ -40,6 +44,13 @@ const PATCHED = new Map(
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
     ]],
+    // A proposal's details as lines of words, not as code.
+    ["components/ProposalsPanel.tsx", [
+      [
+        "{JSON.stringify(p.arguments, null, 2)}",
+        '{Object.entries(p.arguments).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\\n")}',
+      ],
+    ]],
     ["components/SettingsPanel.tsx", [["confirmed with Windows Hello.", "after your yes."]]],
     // The forms that take a key inside these two never open.
     ["components/ModelHostsPanel.tsx", [
@@ -50,6 +61,7 @@ const PATCHED = new Map(
       ["{page.may_connect && !replacing && (", "{false && ("],
       ["{page.may_connect ? (", "{false ? ("],
     ]],
+    ...Object.entries(WORDS),
   ].map(([file, changes]) => [normalizePath(resolve(dashboard, "src", file)), changes]),
 );
 
@@ -79,6 +91,7 @@ function checkKeyBoxes() {
   if (open.length > 0) throw new Error(`A box for a key is not closed in the demo: ${open.join(", ")}`);
 }
 
+const patched = new Set();
 const swaps = {
   name: "demo-swaps",
   enforce: "pre",
@@ -92,11 +105,12 @@ const swaps = {
   transform(code, id) {
     const changes = PATCHED.get(normalizePath(id));
     if (changes === undefined) return null;
-    let text = code;
-    for (const [from, to] of changes) {
-      if (text.split(from).length !== 2) throw new Error(`"${from}" is not once in ${id}`);
-      text = text.replace(from, () => to);
+    let text = code.replaceAll("\r\n", "\n");
+    for (const [from, to, times = 1] of changes) {
+      if (text.split(from).length !== times + 1) throw new Error(`"${from}" is not ${times} times in ${id}`);
+      text = text.replaceAll(from, () => to);
     }
+    patched.add(normalizePath(id));
     return { code: text, map: null };
   },
 };
@@ -148,5 +162,7 @@ if (process.argv.includes("--dev")) {
   server.printUrls();
 } else {
   await build(config);
+  const missed = [...PATCHED.keys()].filter((file) => !patched.has(file));
+  if (missed.length > 0) throw new Error(`Never patched: ${missed.join(", ")}`);
   checkBuilt(config.build.outDir);
 }

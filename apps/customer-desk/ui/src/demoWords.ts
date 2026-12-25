@@ -6,6 +6,18 @@ export const NOT_HERE = "demo.not_here";
 export const NOT_HERE_WORDS =
   "Not available in this demo, so nothing changed. It works in your own install, where you connect your own services.";
 
+// The other codes the demo's server has of its own.
+const WORDS: Record<string, string> = {
+  [NOT_HERE]: NOT_HERE_WORDS,
+  "demo.sample_only":
+    "Nothing was changed: this is a sample business. In this demo only the agents of Desert Rose Trading really work. Open it to try this step.",
+  "demo.no_new_projects": "This demo has four ready businesses, so you cannot add another one here.",
+  "demo.not_yet": "Today's summaries are not due yet. The newest ones are from yesterday.",
+  "demo.full": "This demo keeps no more changes of this kind for this business. Sign out and in again for a fresh one.",
+  "yes.refused": "That yes was for something else or came too late, so nothing was changed. Please try again.",
+  "lesson.changed": "That lesson was already decided. Look at the list again.",
+};
+
 export function notDone(code: string | null | undefined, otherwise?: string): string {
-  return code === NOT_HERE ? NOT_HERE_WORDS : theirs(code, otherwise);
+  return (code ? WORDS[code] : undefined) ?? theirs(code, otherwise);
 }

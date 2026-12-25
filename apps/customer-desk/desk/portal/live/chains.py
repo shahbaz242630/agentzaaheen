@@ -1,0 +1,162 @@
+"""Chains: agents that work one after the other, and the results they and the agents' own times leave.
+
+A result waits for the owner's decision on the Proposals tab. Deciding sends nothing: what a chain's agents
+wrote for the world outside are proposals of their own, each with its own yes.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from desk.portal import state
+from desk.portal.live import notes, team
+from desk.portal.live.roles import BY_ROLE, WORKERS
+from desk.store import Tx, stamp
+
+CHAINS, RESULTS = "live:chains", "live:result:"
+MOST_CHAINS, MOST_RESULTS = 8, 15
+FULL_ROUND = "The full round"
+NOT_REVIEWED = (
+    "The Board does not read this one: fixed rules put it together from the records. What the agents wrote "
+    "has its own note."
+)
+
+type Chain = dict[str, Any]
+
+
+def all_of(tx: Tx, desk_id: str) -> list[Chain]:
+    """This desk's chains; a fresh desk has one with every agent in it."""
+    kept: list[Chain] | None = state.read(tx, desk_id, CHAINS)
+    if kept is not None:
+        return kept
+    return [{
+        "id": team.made_id(desk_id, "chain/full"), "name": FULL_ROUND,
+        "task": "Look after the business: sort the inbox, check the website, write a post, then report.",
+        "roles": [worker.role for worker in WORKERS], "state": "on", "last_run": None, "schedule": None,
+    }]  # fmt: skip
+
+
+def one(tx: Tx, desk_id: str, chain_id: str) -> Chain | None:
+    """One chain of this desk."""
+    return next((chain for chain in all_of(tx, desk_id) if chain["id"] == chain_id), None)
+
+
+def keep(tx: Tx, desk_id: str, chain: Chain) -> None:
+    """Keep a chain, new or changed."""
+    kept = all_of(tx, desk_id)
+    known = any(old["id"] == chain["id"] for old in kept)
+    new = [chain if old["id"] == chain["id"] else old for old in kept] if known else [*kept, chain]
+    state.keep(tx, desk_id, CHAINS, new)
+    tx.touch(desk_id)
+
+
+def remove(tx: Tx, desk_id: str, chain_id: str) -> None:
+    """Take a chain away. Its results stay."""
+    state.keep(tx, desk_id, CHAINS, [chain for chain in all_of(tx, desk_id) if chain["id"] != chain_id])
+    tx.touch(desk_id)
+
+
+def ran(  # noqa: PLR0913, PLR0917  # one field each
+    tx: Tx, desk_id: str, chain_id: str, said: str, step: int, now: datetime
+) -> None:
+    """Note how far a chain's newest run is."""
+    if (chain := one(tx, desk_id, chain_id)) is not None:
+        keep(tx, desk_id, {**chain, "last_run": {"state": said, "step": step, "at": stamp(now)}})
+
+
+def page(tx: Tx, desk_id: str) -> dict[str, Any]:
+    """The chains as the page reads them (``ChainsOut``)."""
+    newest: dict[str, dict[str, Any]] = {}
+    for result in reversed(results(tx, desk_id)):
+        if result["chain_id"] is not None:
+            newest[result["chain_id"]] = review(result)
+    return {
+        "connected": True,
+        "chains": [
+            {
+                **{key: chain[key] for key in ("id", "name", "task", "state", "last_run")},
+                "steps": [
+                    {"agent_id": team.agent_id(desk_id, BY_ROLE[role]), "title": BY_ROLE[role].title}
+                    for role in chain["roles"]
+                ],
+                "schedule": None
+                if chain["schedule"] is None
+                else {key: chain["schedule"][key] for key in ("time", "days")},
+                "last_review": newest.get(chain["id"]),
+            }
+            for chain in all_of(tx, desk_id)
+        ],
+        "zone": team.ZONE, "may_run": True, "may_pause": True, "may_change": True,
+    }  # fmt: skip
+
+
+# ---- results
+
+
+def results(tx: Tx, desk_id: str) -> list[dict[str, Any]]:
+    """The results kept, the newest first."""
+    names = tx.all(
+        "SELECT name FROM portal WHERE desk_id = ? AND substr(name, 1, ?) = ?", desk_id, len(RESULTS), RESULTS
+    )
+    found = [state.read(tx, desk_id, row["name"]) for row in names]
+    return sorted(found, key=lambda result: (result["at"], result["n"]), reverse=True)
+
+
+def keep_result(tx: Tx, desk_id: str, task: dict[str, Any], chain: Chain | None, now: datetime) -> None:
+    """Keep what a finished chain, or an agent at its own time, made. ``task``: the last one."""
+    worker, kept = BY_ROLE[task["role"]], results(tx, desk_id)
+    for old in kept[MOST_RESULTS - 1 :]:
+        tx.run("DELETE FROM portal WHERE desk_id = ? AND name = ?", desk_id, RESULTS + old["id"])
+    result = {
+        "id": str(uuid4()), "n": 1 + max((old["n"] for old in kept), default=0),
+        "kind": "agent" if chain is None else "chain", "chain_id": None if chain is None else chain["id"],
+        "agent_id": team.agent_id(desk_id, worker) if chain is None else None,
+        "task": task["text"] if chain is None else chain["task"],
+        "chain_name": worker.title if chain is None else chain["name"],
+        "chain_run": task["id"] if chain is None else task["chain"]["run"],
+        "answers": [{"title": one["title"], "body": one["body"]} for one in task["answers"]],
+        "at": stamp(now), "decision": None, "decided_at": None,
+    }  # fmt: skip
+    state.keep(tx, desk_id, RESULTS + result["id"], result)
+    tx.touch(desk_id)
+
+
+def review(result: dict[str, Any]) -> dict[str, Any]:
+    """The Board's note on a result (``ReviewOut``): the Board reads drafts, not reports, and this says so."""
+    return {
+        "verdict": None, "summary": None, "points": [], "skipped": "review.none", "reason": NOT_REVIEWED,
+        "model": None, "cost_usd": "0", "at": result["at"], "decision": result["decision"],
+        "decided_by": None if result["decision"] is None else "You", "decided_at": result["decided_at"],
+    }  # fmt: skip
+
+
+def results_page(tx: Tx, desk_id: str) -> dict[str, Any]:
+    """The results as the page reads them (``ChainResults``)."""
+    kept = results(tx, desk_id)
+    fields = ("id", "kind", "chain_id", "agent_id", "task", "chain_name", "chain_run", "answers")
+    return {
+        "connected": True,
+        "undecided": sum(result["decision"] is None for result in kept),
+        "results": [
+            *(
+                {**{key: result[key] for key in fields}, "tainted": False, "review": review(result)}
+                for result in kept
+            ),
+            *notes.results(tx, desk_id),  # the owner's yes to these is a proposal's own
+        ],
+    }
+
+
+def decide(tx: Tx, desk_id: str, result_id: str, decision: str, now: datetime) -> str | None:
+    """The owner's decision, once. The code of a refusal, or ``None``."""
+    result = next((one for one in results(tx, desk_id) if one["id"] == result_id), None)
+    if result is None:
+        return "chain_result.unknown"
+    if result["decision"] is not None:
+        return "chain_result.decided"
+    state.keep(tx, desk_id, RESULTS + result_id, {**result, "decision": decision, "decided_at": stamp(now)})
+    said = "accepted" if decision == "accepted" else "set aside"
+    tx.history(desk_id, now, "you", f"You {said} the result of {result['chain_name']}.")
+    return None

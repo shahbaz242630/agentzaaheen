@@ -1,0 +1,35 @@
+"""The folder with the business's own files: its documents, and the price list for the website check."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from desk import files
+from desk.portal import state
+from desk.portal.live.team import made_id
+from desk.scout import sample_documents
+from desk.store import Tx
+
+FOLDER = "live:folder"
+
+
+def folder_id(desk_id: str) -> str:
+    """The id of the desk's one folder."""
+    return made_id(desk_id, "folder")
+
+
+def folder_on(tx: Tx, desk_id: str) -> bool:
+    """Whether the agents may read the folder. Bringing a file opens it again."""
+    return bool(state.read(tx, desk_id, FOLDER) != "off" or files.all_of(tx, desk_id))
+
+
+def fill_folder(tx: Tx, desk_id: str, now: datetime) -> None:
+    """Put the sample price list in the folder, once: the owner's files are there from the start."""
+    if state.read(tx, desk_id, FOLDER) is None:
+        files.add_sample(tx, desk_id, now)
+        state.keep(tx, desk_id, FOLDER, "on")
+
+
+def documents(tx: Tx, desk_id: str) -> dict[str, str]:
+    """Every file in the folder by name: the business's own documents, then the files."""
+    return dict([*sample_documents(tx, desk_id), *files.texts(tx, desk_id)])

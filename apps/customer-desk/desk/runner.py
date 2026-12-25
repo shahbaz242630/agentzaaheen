@@ -35,6 +35,12 @@ class Runner:
             raise BusyError(BusyError.code)
         self._tasks[desk_id] = asyncio.create_task(self._run(desk_id, plan))
 
+    async def wait(self, desk_id: str) -> None:
+        """Wait until a desk's run has ended, however it ends."""
+        task = self._tasks.get(desk_id)
+        if task is not None:
+            await asyncio.wait([task])
+
     async def stop(self, desk_id: str) -> None:
         """Stop a desk's run and wait until it no longer writes."""
         task = self._tasks.get(desk_id)
