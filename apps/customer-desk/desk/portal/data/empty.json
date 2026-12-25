@@ -1,0 +1,303 @@
+{
+ "settings": {
+  "switches": false,
+  "time_zone": "Asia/Dubai",
+  "briefing_gather_time": "05:00",
+  "briefing_send_time": "07:00",
+  "weekly_meeting_day": "monday",
+  "owner_display_name": "Owner",
+  "product_name": "Agent Zaaheen",
+  "changed_at": null
+ },
+ "models": {
+  "models": [
+   {
+    "id": "local-gemma",
+    "label": "Gemma (local)",
+    "where": "local",
+    "available": false,
+    "default": true,
+    "note": "Free and open.",
+    "provider": null,
+    "needs_key": false,
+    "needs_notice": false
+   },
+   {
+    "id": "cloud-claude",
+    "label": "Claude (cloud)",
+    "where": "cloud",
+    "available": false,
+    "default": false,
+    "note": "Opt-in. Never sees customer data. Needs a key in the vault.",
+    "provider": null,
+    "needs_key": false,
+    "needs_notice": false
+   },
+   {
+    "id": "cloud-gpt",
+    "label": "GPT (cloud)",
+    "where": "cloud",
+    "available": false,
+    "default": false,
+    "note": "Opt-in. Never sees customer data. Needs a key in the vault.",
+    "provider": null,
+    "needs_key": false,
+    "needs_notice": false
+   }
+  ]
+ },
+ "notifications": {
+  "connected": false,
+  "items": []
+ },
+ "summaries": {
+  "connected": false,
+  "workspaces": {}
+ },
+ "summaries/days": {
+  "connected": false,
+  "today": null,
+  "days": []
+ },
+ "briefings": {
+  "connected": false,
+  "briefings": []
+ },
+ "briefings/days": {
+  "connected": false,
+  "today": null,
+  "days": []
+ },
+ "activity": {
+  "connected": false,
+  "day": null,
+  "workspaces": {}
+ },
+ "logs": {
+  "kept": false,
+  "lines": [],
+  "more": false,
+  "cut": false
+ },
+ "roles": [],
+ "connections": {
+  "available": false,
+  "projects": []
+ },
+ "members": {
+  "switches": false,
+  "tenant_role": null,
+  "workspaces": [],
+  "people": [],
+  "invites": []
+ },
+ "archived": {
+  "workspaces": [],
+  "switches": false
+ },
+ "claude-key": {
+  "switches": false,
+  "vault": false,
+  "saved": false,
+  "saved_at": null
+ },
+ "openai-key": {
+  "switches": false,
+  "vault": false,
+  "saved": false,
+  "saved_at": null
+ },
+ "server-token": {
+  "switches": false,
+  "vault": false,
+  "saved": false,
+  "saved_at": null
+ },
+ "model-key": {
+  "switches": false,
+  "vault": false,
+  "saved": false,
+  "saved_at": null
+ },
+ "passkey": {
+  "enrolled": false,
+  "enrolment_open": false,
+  "first_run_open": false,
+  "set_up_at": null,
+  "keeps_others": false
+ },
+ "passkeys": {
+  "switches": false,
+  "passkeys": [],
+  "add_a_second": false,
+  "most": 10
+ },
+ "mcp": {
+  "available": false,
+  "servers": []
+ },
+ "plugins/custom": {
+  "available": false,
+  "max_bytes": 5242880,
+  "plugins": []
+ },
+ "model-hosts": {
+  "switches": false,
+  "hosts": [],
+  "rereading": null
+ },
+ "name-check": {
+  "switches": false,
+  "on": false,
+  "explains": "Agents' findings and reply drafts are checked for your customers' names. Names are turned into codes at once; this list never keeps the names themselves. A reply may still greet its own recipient by the name they gave in their email.",
+  "projects": [],
+  "codes": 0,
+  "replies_held": false,
+  "no_names_at": null
+ },
+ "alert-keys": {
+  "switches": false,
+  "vault": false,
+  "settings": []
+ },
+ "service-keys": {
+  "switches": false,
+  "vault": false,
+  "settings": []
+ },
+ "standby": {
+  "standby": false,
+  "may_go_live": false
+ },
+ "assignments": {
+  "available": false,
+  "checked": false,
+  "count": 0,
+  "groups": [],
+  "projects": []
+ },
+ "settings/site": {
+  "switches": false,
+  "address": null,
+  "opened_at": "https://demo.invalid",
+  "changed_at": null
+ },
+ "github/repos": {
+  "repos": [],
+  "connected": false
+ },
+ "W/agents": {
+  "enabled": false,
+  "cap_minor": null,
+  "spent_minor": 0,
+  "agents": [],
+  "switches": false
+ },
+ "W/agent-status": {
+  "agents": []
+ },
+ "W/proposals": {
+  "proposals": []
+ },
+ "W/board": {
+  "messages": []
+ },
+ "W/board/email-reports": {
+  "messages": []
+ },
+ "W/chains": {
+  "connected": false,
+  "chains": [],
+  "zone": null,
+  "may_run": false,
+  "may_pause": false,
+  "may_change": false
+ },
+ "W/chain-results": {
+  "connected": false,
+  "undecided": 0,
+  "results": []
+ },
+ "W/agent-schedules": {
+  "connected": false,
+  "schedules": [],
+  "zone": null,
+  "may_change": false
+ },
+ "W/scout": {
+  "connected": false,
+  "state": "none",
+  "stage": null,
+  "repo": null,
+  "branch": null,
+  "started_at": null,
+  "finished_at": null,
+  "reason": null,
+  "report": null,
+  "attempt": null
+ },
+ "W/setup": {
+  "connected": false,
+  "approved": null,
+  "may_approve": false,
+  "may_board": false,
+  "claude_key": false,
+  "zone": null
+ },
+ "W/profile": {
+  "state": "not_connected",
+  "repo": null,
+  "branch": null,
+  "languages": [],
+  "providers": [],
+  "changed_at": null,
+  "checked_at": null,
+  "reason": null
+ },
+ "W/folders": {
+  "here": false,
+  "folders": []
+ },
+ "W/emails-waiting": {
+  "waiting": 0,
+  "severe": 0
+ },
+ "W/email-drafts": {
+  "waiting": 0,
+  "may_read": false,
+  "sending": "Approve and send needs a sender added to this mailbox on the Connectors tab; without one, copy the text and send it yourself from Gmail or Outlook.",
+  "drafts": [],
+  "name_check": null,
+  "names": null,
+  "no_names_at": null
+ },
+ "W/email-draft-grants": {
+  "agents": []
+ },
+ "W/summaries": {
+  "connected": false,
+  "days": []
+ },
+ "W/summaries/days": {
+  "connected": false,
+  "today": null,
+  "days": []
+ },
+ "W/activity": {
+  "connected": false,
+  "day": null,
+  "changes": []
+ },
+ "W/left-laptop": {
+  "here": false,
+  "records": []
+ },
+ "P/publishing/read": {
+  "available": false,
+  "publisher": null,
+  "may_connect": false,
+  "may_disconnect": false,
+  "may_publish": false,
+  "publications": []
+ }
+}

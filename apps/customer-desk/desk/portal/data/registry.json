@@ -1,0 +1,371 @@
+{
+ "connectors": [
+  {
+   "id": "availability",
+   "name": "Uptime history",
+   "category": "Health",
+   "description": "How many external checks found each project up, hour by hour: project, hour and two counts, never an address.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "api.cloudflare.com"
+   ],
+   "endpoints": [
+    "QUERY /client/v4/accounts/{account}/d1/database/{database}/query"
+   ],
+   "key_slots": [
+    "key"
+   ],
+   "fingerprint": "59136719632dcd0735064f81e2fd3e9e24bf4e3ae688ec9c8ba5465e87f31c20",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "expiry",
+   "name": "Certificate and domain dates",
+   "category": "Health",
+   "description": "When each site's certificate and each domain ends: dates and whether a certificate is valid, nothing else.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "the public addresses you give it (certificate only)",
+    "rdap.verisign.com"
+   ],
+   "endpoints": [
+    "GET /com/v1/domain/{name}",
+    "GET /net/v1/domain/{name}"
+   ],
+   "key_slots": [],
+   "fingerprint": "c1917b27fa657529be8f37e7e1f262d2af44fd43513569459a18e30e010564cf",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "github",
+   "name": "GitHub",
+   "category": "Code",
+   "description": "Issue, PR and build counts; a failed build's log, a pull request or a file on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted).",
+   "version": "0.7.0",
+   "level": "read",
+   "hosts": [
+    "api.github.com",
+    "productionresultssa<n>.blob.core.windows.net"
+   ],
+   "endpoints": [
+    "GET /repos/{owner}/{repo}",
+    "GET /repos/{owner}/{repo}/actions/runs",
+    "GET /search/issues",
+    "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
+    "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+    "GET /repos/{owner}/{repo}/git/trees/{branch}",
+    "GET /repos/{owner}/{repo}/contents/{path}",
+    "GET /user/repos",
+    "GET /repos/{owner}/{repo}/languages",
+    "GET /repos/{owner}/{repo}/pulls/{number}",
+    "GET /repos/{owner}/{repo}/pulls/{number}/files"
+   ],
+   "key_slots": [
+    "token"
+   ],
+   "fingerprint": "6b59da2d5e624054f4a8a34fa7fd14f6f1932bbc2eb2cc14d85fbffddaf1e58e",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "github-publish",
+   "name": "GitHub publishing",
+   "category": "Code",
+   "description": "Opens one pull request with one new Markdown file, after a person approves it with their passkey. It never merges.",
+   "version": "0.1.0",
+   "level": "act",
+   "hosts": [
+    "api.github.com"
+   ],
+   "endpoints": [
+    "GET /repos/{owner}/{repo}",
+    "GET /repos/{owner}/{repo}/branches/{branch}",
+    "GET /repos/{owner}/{repo}/rules/branches/{branch}",
+    "GET /repos/{owner}/{repo}/contents/{path}",
+    "GET /repos/{owner}/{repo}/pulls",
+    "POST /repos/{owner}/{repo}/git/refs",
+    "PUT /repos/{owner}/{repo}/contents/{path}",
+    "POST /repos/{owner}/{repo}/pulls",
+    "POST /repos/{owner}/{repo}/git/blobs",
+    "POST /repos/{owner}/{repo}/deployments",
+    "POST /repos/{owner}/{repo}/actions/variables",
+    "POST /repos/{owner}/{repo}/keys"
+   ],
+   "key_slots": [
+    "token"
+   ],
+   "fingerprint": "bc3a00a9dad5938d6c88d873e18db2dc0be364e06c1c6ee051cee3d915402d69",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "gmail",
+   "name": "Gmail",
+   "category": "Email",
+   "description": "Reads a mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "gmail.googleapis.com"
+   ],
+   "endpoints": [
+    "GET /gmail/v1/users/me/profile",
+    "GET /gmail/v1/users/me/messages",
+    "GET /gmail/v1/users/me/history",
+    "GET /gmail/v1/users/me/messages/{id}"
+   ],
+   "key_slots": [
+    "oauth_reader",
+    "oauth_client_secret"
+   ],
+   "fingerprint": "b1077bd17bc5c2333315085498085010e793816ddccaaf4d974ce1e7de156ae2",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "healthchecks",
+   "name": "Healthchecks",
+   "category": "Monitoring",
+   "description": "Each check's short name, status and last ping, matched to its project by tag or name: never its notes or ping address, and its name is never stored.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "healthchecks.io"
+   ],
+   "endpoints": [
+    "GET /api/v3/checks/"
+   ],
+   "key_slots": [
+    "key"
+   ],
+   "fingerprint": "60465bdfbf1e0ba68f53088e7164ef8a689386ea657cf58cbe7a0da7cb078adb",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "outlook",
+   "name": "Outlook",
+   "category": "Email",
+   "description": "Reads an Outlook or Microsoft 365 mailbox's Inbox (and, if you choose, shared mailboxes you can open) with read-only access: emails are kept 30 days.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "graph.microsoft.com"
+   ],
+   "endpoints": [
+    "GET /v1.0/me",
+    "GET /v1.0/me/mailFolders/inbox/messages",
+    "GET /v1.0/me/mailFolders/inbox/messages/delta",
+    "GET /v1.0/me/messages/{id}",
+    "GET /v1.0/me/messages/{id}/attachments",
+    "GET /v1.0/users/{address}/mailFolders/inbox/messages",
+    "GET /v1.0/users/{address}/mailFolders/inbox/messages/delta",
+    "GET /v1.0/users/{address}/messages/{id}",
+    "GET /v1.0/users/{address}/messages/{id}/attachments"
+   ],
+   "key_slots": [
+    "oauth_reader",
+    "oauth_client_secret"
+   ],
+   "fingerprint": "e4bba895a5c8f6e0bca434236cae72f4efd4d99e80c92f3ba16de3732cfe2561",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "paddle",
+   "name": "Paddle",
+   "category": "Revenue",
+   "description": "Subscriptions, payments and refunds, read-only: MRR, subscribers, trials, failed payments.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "api.paddle.com",
+    "sandbox-api.paddle.com"
+   ],
+   "endpoints": [
+    "GET /subscriptions",
+    "GET /transactions",
+    "GET /adjustments",
+    "GET /discounts",
+    "GET /customers"
+   ],
+   "key_slots": [
+    "api_key"
+   ],
+   "fingerprint": "81be7621006a296741641856821848fdfa51f24b3efdcadbf8c05ce372f9437b",
+   "uses": [],
+   "state": "off"
+  },
+  {
+   "id": "revenuecat",
+   "name": "RevenueCat",
+   "category": "Revenue",
+   "description": "App subscriptions, read-only and totals only: MRR, active subscribers, trials and this month's revenue.",
+   "version": "0.1.0",
+   "level": "read",
+   "hosts": [
+    "api.revenuecat.com"
+   ],
+   "endpoints": [
+    "GET /v2/projects/{project}/metrics/overview",
+    "GET /v2/projects/{project}/metrics/revenue"
+   ],
+   "key_slots": [
+    "api_key"
+   ],
+   "fingerprint": "7190accd2b4223006fffc8f79122e5d99783cd30360add41327f4d338b6983a4",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "stripe",
+   "name": "Stripe",
+   "category": "Revenue",
+   "description": "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions.",
+   "version": "0.2.0",
+   "level": "read",
+   "hosts": [
+    "api.stripe.com"
+   ],
+   "endpoints": [
+    "GET /v1/subscriptions",
+    "GET /v1/charges",
+    "GET /v1/refunds",
+    "GET /v1/disputes",
+    "GET /v1/customers"
+   ],
+   "key_slots": [
+    "api_key"
+   ],
+   "fingerprint": "86d4ae9c6dae9b26d31de151597a1e51e179fcc707ad6af9cc30e8535925d075",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "supabase",
+   "name": "Supabase",
+   "category": "Backend",
+   "description": "Each backend project's state, service health, disk use and API traffic: codes and numbers only, never data or messages.",
+   "version": "0.2.0",
+   "level": "read",
+   "hosts": [
+    "api.supabase.com"
+   ],
+   "endpoints": [
+    "GET /v1/projects/{ref}",
+    "GET /v1/projects/{ref}/health",
+    "GET /v1/projects/{ref}/config/disk/util",
+    "GET /v1/projects/{ref}/analytics/endpoints/usage.api-counts"
+   ],
+   "key_slots": [
+    "token"
+   ],
+   "fingerprint": "54a98058b51271e4ea90f5c0cd51a083169fb46cb35bde5f4fafc1a761b7c1a5",
+   "uses": [],
+   "state": "on"
+  },
+  {
+   "id": "uptime",
+   "name": "Uptime",
+   "category": "Health",
+   "description": "Whether each project's public addresses answer as they should: status code and timing only, never the page.",
+   "version": "0.2.0",
+   "level": "read",
+   "hosts": [
+    "the public addresses you give it"
+   ],
+   "endpoints": [
+    "GET /"
+   ],
+   "key_slots": [],
+   "fingerprint": "f3c268d1ef638688eb7619523a998ddd6fce8e8110a0c3f37286ba94fea8de23",
+   "uses": [],
+   "state": "on"
+  }
+ ],
+ "skills": [
+  {
+   "id": "check-slo",
+   "title": "Check service targets (SLOs)",
+   "description": "Say how each project is doing against its service level objectives (SLOs) - is it within target, how much error budget is left, and is the budget burning fast. Use when someone asks whether a product is healthy, how reliable it has been, how much downtime is left this month, or before deciding whether to ship a risky change.",
+   "invocation": "auto",
+   "requires": [
+    "uptime"
+   ],
+   "missing": [],
+   "fingerprint": "dea6e6f2ce1af17281b63c4af611190bf32df34422ecc1eb848f3d5d3df9419b",
+   "state": "on"
+  },
+  {
+   "id": "read-logs",
+   "title": "Read recent errors and warnings",
+   "description": "Read Agent Zaaheen's own log lines for one project - its recent warnings and errors, each saying what happened, why and what to do next - and say what keeps going wrong. Use when someone asks what went wrong, why something failed or stopped, whether an error keeps repeating, or what Agent Zaaheen did recently for a project.",
+   "invocation": "auto",
+   "requires": [],
+   "missing": [],
+   "fingerprint": "35b31fc0b49f3d9ed8f0c2885ebfc601195a7560b2416d41ad906338748a59c6",
+   "state": "on"
+  },
+  {
+   "id": "trace-request",
+   "title": "Trace a request",
+   "description": "Follow one request through every service it touched, using its trace ID, and explain where it went wrong - which step failed or was slow, with the matching log lines and metrics. Use when you have a trace or request ID (from an error message, a customer report, an alert or a slow-request example) and need to know exactly what happened to it.",
+   "invocation": "auto",
+   "requires": [
+    "grafana"
+   ],
+   "missing": [
+    "grafana"
+   ],
+   "fingerprint": "797422a8d4b5ad2cf5bc1cf01722e46032bd046b2bb29c2cbbae8d5604730095",
+   "state": "off"
+  },
+  {
+   "id": "triage-failing-build",
+   "title": "Triage a failing build",
+   "description": "Work out why a project's build or scheduled job on GitHub failed, explain it in plain English, and either propose a fix for a human to approve or escalate. Use whenever a project's Code card shows a failed or inconclusive build, or someone asks why CI is red.",
+   "invocation": "auto",
+   "requires": [
+    "github"
+   ],
+   "missing": [],
+   "fingerprint": "6a9d340fdd7ca8752851ab717ec1ba75056b57e0fab0b6dc7ad5e3e4998a194d",
+   "state": "on"
+  },
+  {
+   "id": "triage-outage",
+   "title": "Triage an outage",
+   "description": "When a project is down or an SLO is burning fast, find out what is wrong and why, from the alert to the cause - which objective broke, since when, an example failing request traced end to end, its logs, and recent changes - then propose a fix or escalate. Use when an uptime alert or SLO burn alert fires, or someone says a product is down, slow or erroring.",
+   "invocation": "auto",
+   "requires": [
+    "uptime",
+    "github"
+   ],
+   "missing": [],
+   "fingerprint": "28d9d87d1baa42e1b557d6c8287c35355c3ff0bba4a73297d2704c70978e441e",
+   "state": "on"
+  }
+ ],
+ "plugins": [
+  {
+   "id": "support-playbooks",
+   "description": "Four playbooks for answering customers, from outside. View only until it is signed and checked.",
+   "version": "1.2.0",
+   "layout": "claude",
+   "skills": 4,
+   "connectors": 0,
+   "commands": 1,
+   "agents": 0,
+   "hooks": false,
+   "fingerprint": "5d1f0c1b7a3e49d2866fb0a4c9e7713852f6ad90be4417c3d8a25e6b01f79c34",
+   "state": "view_only"
+  }
+ ],
+ "problems": [],
+ "switches": true,
+ "requests": []
+}

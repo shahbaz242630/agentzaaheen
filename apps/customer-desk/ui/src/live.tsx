@@ -1,0 +1,89 @@
+// The real page reads most screens once, when they open: its agents take minutes. Here an agent is done in
+// seconds, so the page is told when an agent got further, and when the owner did something, on any screen.
+import { useSyncExternalStore } from "react";
+
+import { useSignedIn } from "./signedIn";
+
+const PULSE = "/api/workspaces/desert-rose/pulse";
+const QUIET_MS = 700; // several steps close together are one change
+
+interface Pulse {
+  mark: string; // moves when an agent got further
+  yours: string; // moves with each step of the owner
+}
+// How often each happened since the page opened.
+export interface Rounds {
+  agents: number;
+  owner: number;
+}
+
+let last: Pulse | null = null;
+let rounds: Rounds = { agents: 0, owner: 0 };
+let source: EventSource | null = null;
+let timer: number | undefined;
+const listeners = new Set<() => void>();
+
+async function look(): Promise<void> {
+  try {
+    const answer = await fetch(PULSE, { headers: { Accept: "application/json" } });
+    if (!answer.ok) return;
+    const now = (await answer.json()) as Pulse;
+    const agents = last !== null && last.mark !== now.mark;
+    const owner = last !== null && last.yours !== now.yours;
+    last = now;
+    if (!agents && !owner) return;
+    rounds = { agents: rounds.agents + Number(agents), owner: rounds.owner + Number(owner) };
+    for (const listener of listeners) listener();
+    // Home, the menu and the bell already read again on these two, so they need nothing of their own.
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("agentzaaheen:tasks-seen"));
+  } catch {
+    // The next event looks again.
+  }
+}
+
+function soon(): void {
+  if (source === null) return;
+  window.clearTimeout(timer);
+  timer = window.setTimeout(() => void look(), QUIET_MS);
+}
+
+// A step on a sample business changes no desk the server tells about, so the page's own steps count too.
+const plainFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  const answer = await plainFetch(input, init);
+  const path = typeof input === "string" ? input : "";
+  const step = init?.method !== undefined && init.method !== "GET" && !/\/(?:read|options|seen|chat|conversation)$/.test(path);
+  if (step && answer.ok) soon();
+  return answer;
+};
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  if (source === null) {
+    source = new EventSource("/api/events");
+    source.addEventListener("desk", soon);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    source?.close();
+    source = null;
+    last = null;
+    window.clearTimeout(timer);
+  };
+}
+
+export function useRounds(): Rounds {
+  return useSyncExternalStore(subscribe, () => rounds);
+}
+
+function Listening() {
+  useRounds();
+  return null;
+}
+
+// Listens on every page while the demo is open, so Home and the bell follow too.
+export function Follow() {
+  return useSignedIn() ? <Listening /> : null;
+}

@@ -22,6 +22,7 @@ notes/
 *.xlsx
 *.html
 !apps/dashboard/index.html
+!apps/customer-desk/ui/index.html
 HANDOFF*
 PRD*
 BRD*
@@ -65,6 +66,7 @@ coverage.json
 coverage.xml
 htmlcov/
 dist/
+apps/customer-desk/web-dist/
 build/
 *.egg-info/
 node_modules/

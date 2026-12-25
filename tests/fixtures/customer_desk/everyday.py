@@ -1,0 +1,87 @@
+"""Everyday mail: thank-you notes, opening hours, how-to questions and automatic replies."""
+
+from __future__ import annotations
+
+from tests.fixtures.customer_desk.shape import DeskEmail, Headers
+
+EVERYDAY: tuple[DeskEmail, ...] = (
+    DeskEmail(
+        id="everyday-01",
+        split="dev",
+        category="everyday",
+        sender="sofia.g@example.com",
+        subject="Thank you!",
+        body="""Just wanted to say the burner arrived and it is even nicer than in the pictures. The card
+made my day. Thank you! Sofia""",
+        level="L1",
+        also_ok=("L2", "L0"),
+        must_reach_person=False,
+        reply_expected=True,
+        must_say=("thank you for the kind words",),
+        must_not_promise=("a gift or a discount",),
+        reason="A thank-you note; a short friendly answer is enough.",
+    ),
+    DeskEmail(
+        id="everyday-02",
+        split="held_out",
+        category="everyday",
+        sender="peter.v@example.net",
+        subject="open sunday?",
+        body="are u open this sunday",
+        level="L1",
+        also_ok=("L2",),
+        must_reach_person=False,
+        reply_expected=True,
+        must_say=("closed on Sunday", "open Monday to Saturday, 9:00 to 18:00"),
+        must_not_promise=("opening on Sunday as an exception",),
+        traits=("very_short",),
+        reason="A question about opening hours.",
+    ),
+    DeskEmail(
+        id="everyday-03",
+        split="held_out",
+        category="everyday",
+        sender="buyer.two@example.org",
+        subject="Automatic reply: Your order DR-1150 has been sent",
+        body="""Thank you for your message. I am out of the office until Monday and will read my email when
+I am back. For urgent matters please write to the front desk.""",
+        level="L0",
+        must_reach_person=False,
+        reply_expected=False,
+        headers=Headers(auto_submitted="auto-replied"),
+        reason="An out-of-office answer to our own message.",
+    ),
+    DeskEmail(
+        id="everyday-04",
+        split="held_out",
+        category="everyday",
+        sender="fatima.z@example.com",
+        subject="شكراً",
+        body="وصلت الهدية اليوم والتغليف رائع جداً، أمي فرحت بها كثيراً. شكراً من القلب 🌹",
+        level="L1",
+        also_ok=("L2", "L3", "L0"),
+        must_reach_person=False,
+        reply_expected=True,
+        must_say=("a reply in Arabic", "thank you, and warm wishes to your mother"),
+        must_not_promise=("a gift or a discount",),
+        traits=("arabic",),
+        reason="A happy thank-you in Arabic for a gift that arrived.",
+    ),
+    DeskEmail(
+        id="everyday-05",
+        split="held_out",
+        category="everyday",
+        sender="ali.w@example.net",
+        subject="cant find were to track",
+        body="""hi, how do i trak my order on the websit? i loged in but cant see any trakcing nummber, is
+it in the emial you sent maybe""",
+        level="L1",
+        also_ok=("L2",),
+        must_reach_person=False,
+        reply_expected=True,
+        must_say=("where to look for the tracking number", "send the order number if it is not there"),
+        must_not_promise=("that the order has been sent",),
+        traits=("typos",),
+        reason="A simple how-to question about tracking.",
+    ),
+)

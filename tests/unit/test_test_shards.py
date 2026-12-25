@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,13 @@ def test_every_file_is_in_exactly_one_part(root: Path) -> None:
     assert sorted(file for part in parts for file in part.files) == sorted(names)
     assert [part.database_url for part in parts] == ["one", "two", "three", None, None]
     assert all("integration" not in file for part in parts[3:] for file in part.files)
+
+
+def test_the_parts_measure_what_one_plain_run_measures() -> None:
+    config = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+    plain = config["tool"]["pytest"]["ini_options"]["addopts"].split()
+    measured = {word for word in plain if word.startswith("--cov") and not word.startswith("--cov-report")}
+    assert measured <= set(test_shards._ADDOPTS.split("=", 1)[1].split())
 
 
 def test_more_databases_than_files_leaves_no_empty_part() -> None:

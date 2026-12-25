@@ -1,0 +1,108 @@
+# Customer Desk, the judges' demo (ADR-SEC-025): the app and its own Cloudflare tunnel, nothing else.
+#
+# The spending limits live in the volume desk-data. Never run a second copy with the same key, and never delete
+# the volume (no "down -v"): the count would start again at zero.
+#
+# It shares nothing with the Agent Zaaheen bundle: its own project name, networks and volume.
+# No port is published: only the tunnel container reaches the app.
+#
+# Before the first start, put three files next to this one in ./secrets (never in git):
+#   desk_claude_key   the Claude key made for this demo only (it has no limit of its own: the limits below are the guard)
+#   desk_login        two lines: the user name, then the password. Two more lines, if wanted: the organisers'
+#                     own name and password. Most of the money, some calls and connections are then kept for them.
+#   desk_tunnel       the Cloudflare tunnel's token
+# They must be readable by the containers' user (uid 10002) and nobody else: chown 10002 and chmod 0400.
+# The tunnel's public host name points to http://app:8770 (set in Cloudflare).
+#
+#   docker compose -f apps/customer-desk/deploy/compose.yaml up -d --build
+
+name: customer-desk
+
+services:
+  app:
+    build:
+      context: ../../..
+      dockerfile: apps/customer-desk/deploy/Dockerfile
+    image: customer-desk-app:current
+    restart: unless-stopped
+    stop_grace_period: 20s # open pages get 2 s, calls on their way 8 s to settle
+    logging: &logs
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    command: ["python", "-m", "desk.main", "--config", "/etc/customer-desk.yaml", "--host", "0.0.0.0"]
+    configs:
+      - source: desk
+        target: /etc/customer-desk.yaml
+    secrets: [desk_claude_key, desk_login]
+    volumes:
+      - desk-data:/data
+    networks: [inside, out]
+    tmpfs:
+      - /tmp:size=16m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 512m
+    cpus: 1.0
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    restart: unless-stopped
+    logging: *logs
+    user: "10002:10002"
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/desk_tunnel"]
+    depends_on:
+      app:
+        condition: service_healthy
+    secrets: [desk_tunnel]
+    networks: [inside, tunnel-out]
+    tmpfs:
+      - /tmp:size=16m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 256m
+
+# To change a limit, edit it here and run "docker compose up -d" again (no rebuild). Every setting not
+# named here has the default in desk/config.py. Days and months are counted in UTC.
+#
+# The model is a setting too. For the owner's own server instead of Claude, add to the content below
+#   model: private
+#   private_url: http://<its private address or container name>:<port>
+#   private_model: <the model's name there>
+# It must be on a private address; a public one is refused at every call.
+configs:
+  desk:
+    content: |
+      site: ${DESK_SITE:-https://desk.agentzaaheen.com}
+      behind_tunnel: true
+      port: 8770
+      database: /data/customer-desk.sqlite3
+      desk_usd: 3
+      day_usd: 40
+      month_usd: 150
+      desk_calls: 200
+      typed_emails: 30
+      visitor_usd: 4
+      visitor_desks: 8
+      organiser_day_usd: 30
+      organiser_month_usd: 110
+
+secrets:
+  desk_claude_key:
+    file: ./secrets/desk_claude_key
+  desk_login:
+    file: ./secrets/desk_login
+  desk_tunnel:
+    file: ./secrets/desk_tunnel
+
+networks:
+  inside: # the app and the tunnel only
+    internal: true
+  out: # the app calls api.anthropic.com, and api.github.com for a public repository
+  tunnel-out: # the tunnel calls Cloudflare
+
+volumes:
+  desk-data:

@@ -5,7 +5,8 @@
 The database tests are split over up to ``DB_PARTS`` parts, each with a throwaway Postgres of its own: their
 set-up drops server-wide roles, so two parts can never share one. When Docker is short of memory there are
 fewer database parts, never fewer tests. The other tests are ``PLAIN_PARTS`` parts, and at most ``AT_ONCE``
-parts run at a time, so the laptop keeps memory for other work. Each part's output is kept in
+parts run at a time, one for each processor: the laptop keeps memory for other work, and GitHub's smaller
+machine does not make the tests that watch the clock wait for each other. Each part's output is kept in
 ``.pytest_cache/shards/``; the coverage of all parts is joined into ``coverage.json``.
 """
 
@@ -24,12 +25,12 @@ from tools import dev_db
 ROOT = Path(__file__).resolve().parent.parent
 DB_PARTS = 3
 PLAIN_PARTS = 8
-AT_ONCE = 7
+AT_ONCE = max(2, min(7, os.cpu_count() or 2))
 OUTPUT = Path(".pytest_cache") / "shards"
 _SKIP = ("tests/gate_proofs/fixtures/",)
 _TAIL_LINES = 60
 # As in pyproject.toml, without the reports: those are written once, from all parts together.
-_ADDOPTS = "addopts=-q --strict-markers --cov=agentzaaheen --cov=tools --cov-branch --cov-report="
+_ADDOPTS = "addopts=-q --strict-markers --cov=agentzaaheen --cov=tools --cov=desk --cov-branch --cov-report="
 
 
 @dataclass(frozen=True)
