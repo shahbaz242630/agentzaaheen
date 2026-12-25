@@ -167,7 +167,7 @@ def test_an_organiser_gets_in_and_works_while_every_place_is_held(tmp_path: Path
         assert server.held == 79
         assert judge.post("/api/files?name=a.txt", content=b"a lamp\n" * 9_000).status_code == 413  # lines
         assert judge.post("/api/files?name=a.txt", content=b"a lamp\n" * 1_500).status_code == 200
-        assert judge.post("/api/chat", json={"message": "Hello"}).status_code == 202
+        assert judge.post("/api/desk/chat", json={"message": "Hello"}).status_code == 202
         assert server.held == 79
         for line in lines:
             line.close()
@@ -178,7 +178,7 @@ def test_a_stop_with_an_open_page_is_quick_and_settles_the_calls(tmp_path: Path)
         me = server.browser("203.0.113.1", (NAME, PASSWORD))
         with me.stream("GET", "/api/events") as events:
             assert events.status_code == 200
-            assert me.post("/api/chat", json={"message": "Hello"}).status_code == 202
+            assert me.post("/api/desk/chat", json={"message": "Hello"}).status_code == 202
             until(lambda: total_micro(server.store) > 0)
             began = time.monotonic()
             server.server.should_exit = True

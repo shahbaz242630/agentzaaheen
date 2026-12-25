@@ -12,16 +12,14 @@ import json
 import mimetypes
 import sqlite3
 import time
-from collections import Counter as Counts
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import approvals, chat, files, lessons, platform, repository, rules, seed, setup, site, view
+from desk import approvals, chat, files, lessons, platform, portal, repository, rules, seed, setup, site, view
 from desk.agent import Agent
 from desk.checks import MAX_REPLY
 from desk.config import SecretMissingError, Settings, read_logins
@@ -40,13 +38,11 @@ from desk.host import ModelHost, host_for
 from desk.limits import (
     GUEST,
     LIMIT_UNAVAILABLE,
-    ORGANISER,
     Budget,
     Counter,
     LimitError,
     Who,
     total_micro,
-    who_of,
 )
 from desk.log import note
 from desk.model import Model
@@ -58,13 +54,12 @@ from desk.shift import ALL_JOBS, Job, Plan, RunJob, Shift
 from desk.store import Row, Store
 from desk.turns import Turns
 from desk.words import cleaned
+from desk.world import Mine, Streams, W, World, end_desk, of_app, quiet, who_is
 
 SWEEP_SECONDS = 300.0
 EVENT_POLL_SECONDS = 0.4
 EVENT_BEAT_SECONDS = 15.0
 EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
-STREAMS_PER_DESK = 6
-STREAMS_IN_ALL = {GUEST: 400, ORGANISER: 100}  # apart, so visitors cannot take the organisers' part
 REPOSITORIES_PER_HOUR = 5  # one address
 FILES_WAITING = 3  # visitors' files; the next one is asked to come again
 
@@ -165,89 +160,19 @@ class LessonBody(_Body):
     state: Literal["active", "off"]
 
 
-class Streams:
-    """The live streams that are open: by desk, by address and by login."""
-
-    def __init__(self, per_visitor: int) -> None:
-        self._per_visitor = per_visitor
-        self.open: Counts[tuple[str, str]] = Counts()
-
-    def enter(self, who: Who, desk_id: str) -> Callable[[], None] | None:
-        """Count one more and get what counts it off again; ``None`` when there are too many."""
-        most = {("desk", desk_id): STREAMS_PER_DESK, ("login", who.role): STREAMS_IN_ALL[who.role]}
-        if who.role == GUEST:
-            most["address", who.visitor] = self._per_visitor
-        if any(self.open[key] >= limit for key, limit in most.items()):
-            return None
-        self.open.update(most.keys())
-
-        def leave() -> None:
-            self.open.subtract(most.keys())
-            for key in most:
-                if not self.open[key]:
-                    del self.open[key]
-
-        return leave
-
-
-@dataclass(frozen=True)
-class World:
-    """Everything a route needs, made once per app."""
-
-    settings: Settings
-    store: Store
-    model: Model
-    runner: Runner
-    chat: chat.Chat
-    desks: Desks
-    login: Login
-    wrong: Counter
-    clock: Callable[[], datetime]
-    fake_model: bool
-    streams: Streams
-    repositories: Repositories | None
-    asked: Counter  # how often an address brought a repository
-    files: Counter  # how often an address sent a file
-    reading: Turns  # long texts, one at a time for the whole app
-
-
-def _of(app: FastAPI) -> World:
-    world: World = app.state.world
-    return world
-
-
-def _world(request: Request) -> World:
-    return _of(request.app)
-
-
-W = Annotated[World, Depends(_world)]
-
-
-def _mine(request: Request, world: W) -> str:
-    desk_id = world.desks.find(request.cookies.get(COOKIE))
-    if desk_id is None:
-        raise HTTPException(401, "login.needed")
-    return desk_id
-
-
-Mine = Annotated[str, Depends(_mine)]
-
-
-def _who(world: World, desk_id: str) -> Who:
-    """Whose desk it is: every share is counted by the address that opened it."""
-    with world.store.tx() as tx:
-        return who_of(tx, desk_id)
-
-
 def _session_routes(app: FastAPI) -> None:
     @app.get("/api/health", status_code=204)
     async def health(world: W) -> None:
         total_micro(world.store)
 
+    @app.get("/api/demo")
+    async def demo(world: W) -> dict[str, bool]:
+        return {"scripted": world.fake_model}  # the page's bar says so when no real AI answers
+
     @app.get("/api/session")
     async def session(request: Request, world: W) -> dict[str, bool]:
         signed_in = world.desks.find(request.cookies.get(COOKIE)) is not None
-        return {"signed_in": signed_in, "fake_model": world.fake_model}
+        return {"required": True, "signed_in": signed_in}
 
     @app.post("/api/session", status_code=204)
     async def sign_in(body: LoginBody, request: Request, response: Response, world: W) -> None:
@@ -270,7 +195,7 @@ def _session_routes(app: FastAPI) -> None:
         except DesksFullError as exc:
             raise HTTPException(503, exc.code) from None
         if before is not None:
-            await _end_desk(world, before)
+            await end_desk(world, before)
         token = world.desks.open(visitor, role)
         seconds = int(world.settings.desk_hours * 3600)
         response.set_cookie(
@@ -281,7 +206,7 @@ def _session_routes(app: FastAPI) -> None:
     async def sign_out(request: Request, response: Response, world: W) -> None:
         desk_id = world.desks.find(request.cookies.get(COOKIE))
         if desk_id is not None:
-            await _end_desk(world, desk_id)
+            await end_desk(world, desk_id)
         response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
 
 
@@ -311,12 +236,12 @@ def _desk_routes(app: FastAPI) -> None:
 
     @app.post("/api/desk/reset", status_code=204)
     async def reset(mine: Mine, world: W) -> None:
-        await _quiet(world, mine)
+        await quiet(world, mine)
         world.desks.reset(mine)
 
     @app.get("/api/events")
     async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
-        leave = world.streams.enter(_who(world, mine), mine)  # counted here, before anything can wait
+        leave = world.streams.enter(who_is(world, mine), mine)  # counted here, before anything can wait
         if leave is None:
             raise HTTPException(429, "request.too_many")
         pieces = versions(world, mine, request.cookies.get(COOKIE))
@@ -418,7 +343,7 @@ def _setup_routes(app: FastAPI) -> None:
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
         world.model.check(mine)
-        documents = await _repository(world, _who(world, mine), body.repository)
+        documents = await _repository(world, who_is(world, mine), body.repository)
         if world.runner.running(mine):  # somebody was faster while GitHub answered
             raise HTTPException(409, BusyError.code)
         with world.store.tx() as tx:
@@ -569,7 +494,7 @@ def _count_file(world: World, visitor: str) -> None:
 def _file_routes(app: FastAPI) -> None:
     @app.post("/api/files")
     async def upload(name: str, request: Request, mine: Mine, world: W) -> dict[str, Any]:
-        raw, who = await request.body(), _who(world, mine)
+        raw, who = await request.body(), who_is(world, mine)
         if who.role == GUEST:
             _count_file(world, who.visitor)
         async with world.reading.turn(who, mine):
@@ -624,7 +549,7 @@ def _refused() -> Iterator[None]:
 
 
 def _chat_routes(app: FastAPI) -> None:
-    @app.post("/api/chat", status_code=202)
+    @app.post("/api/desk/chat", status_code=202)
     async def ask(body: ChatBody, mine: Mine, world: W) -> dict[str, str]:
         message = cleaned(body.message).strip()
         if not message:
@@ -641,7 +566,7 @@ def _chat_routes(app: FastAPI) -> None:
         model.check(mine)
         return {"id": world.chat.ask(mine, message, model)}
 
-    @app.post("/api/chat/clear", status_code=204)
+    @app.post("/api/desk/chat/clear", status_code=204)
     async def clear(mine: Mine, world: W) -> None:
         await world.chat.clear(mine)
 
@@ -674,23 +599,11 @@ def _touch(world: World, desk_id: str) -> None:
         tx.touch(desk_id)
 
 
-async def _quiet(world: World, desk_id: str) -> None:
-    """Stop all work on a desk, also what another request starts while this one waits."""
-    while world.chat.busy(desk_id) or world.runner.running(desk_id):
-        await world.chat.stop(desk_id)
-        await world.runner.stop(desk_id)
-
-
-async def _end_desk(world: World, desk_id: str) -> None:
-    await _quiet(world, desk_id)
-    world.desks.end(desk_id)
-
-
 async def sweep(world: World) -> None:
     """Delete every desk past its time, its running agent first."""
     ended = world.desks.ended()
     for desk_id in ended:
-        await _end_desk(world, desk_id)
+        await end_desk(world, desk_id)
     if ended:
         note("desks_ended", desks=len(ended))
 
@@ -838,7 +751,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
         if settings.model == "claude" and settings.private_url is not None:
             own = settings.model_copy(update={"model": "private"})
             private = Model(own, budget, host_for(own), organisers=two)
-        doors = _ChatDoors(lambda: _of(app))
+        doors = _ChatDoors(lambda: of_app(app))
         talk = chat.Chat(
             store, settings, _chat_choices(settings, model, private, fake=fake_model), doors,
             clock=clock, monotonic=monotonic,
@@ -884,6 +797,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     _shop_routes(app)
     _setup_routes(app)
     _chat_routes(app)
+
+    portal.register(app)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
     async def unknown(rest: str) -> None:

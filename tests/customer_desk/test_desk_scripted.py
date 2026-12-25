@@ -31,7 +31,7 @@ def me(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Visitor]:
 
 
 def ask(me: Visitor, message: str) -> dict[str, Any]:
-    assert me.post("chat", {"message": message}).status_code == 202
+    assert me.post("desk/chat", {"message": message}).status_code == 202
     while (now := me.desk()["chat"])["busy"]:
         pass
     found: dict[str, Any] = now["messages"][-1]

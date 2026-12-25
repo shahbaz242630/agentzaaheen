@@ -34,7 +34,7 @@ class Settings(BaseModel):
     behind_tunnel: bool = False  # only then is CF-Connecting-IP believed
     port: int = Field(default=8770, ge=1, le=65535)
     database: Path = Path("customer-desk.sqlite3")
-    web_folder: Path = Path(__file__).resolve().parent.parent / "web"
+    web_folder: Path = Path(__file__).resolve().parent.parent / "web-dist"
 
     # Secret files: the Claude key alone in one; in the other the name and the password on two lines,
     # and on two more, if wanted, the organisers' own.

@@ -64,7 +64,7 @@ def test_the_scripted_model_shows_the_whole_story_and_says_it_is_scripted(
     with TestClient(
         build(settings, fake_model=True), base_url=LOCAL, headers={**HEADERS, "Origin": LOCAL}
     ) as http:
-        assert http.get("/api/session").json() == {"signed_in": False, "fake_model": True}
+        assert http.get("/api/session").json() == {"required": True, "signed_in": False}
         answer = http.post("/api/session", json={"username": "demo", "password": "demo"})
         assert answer.status_code == 204
         token = answer.headers["set-cookie"].split(";")[
@@ -113,7 +113,7 @@ def test_the_real_app_does_not_start_without_its_secrets(tmp_path: Path) -> None
         build(settings, fake_model=False)
     login.write_text("a\nb", encoding="utf-8")
     with TestClient(build(settings, fake_model=False), base_url=LOCAL) as http:
-        assert http.get("/api/session").json() == {"signed_in": False, "fake_model": False}
+        assert http.get("/api/session").json() == {"required": True, "signed_in": False}
 
 
 def test_the_command_line(

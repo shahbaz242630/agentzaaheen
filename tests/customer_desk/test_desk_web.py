@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import app as platform
 from desk import api
+from desk import world as desk_world
 from desk.api import versions
 from desk.config import Settings
 from desk.guard import HEADERS as DOOR_HEADERS
@@ -46,15 +47,15 @@ CHANGES: tuple[tuple[str, dict[str, str]], ...] = (
 )
 
 
-def parts(world: World) -> api.World:
-    inner: api.World = world.app._app.state.world
+def parts(world: World) -> desk_world.World:
+    inner: desk_world.World = world.app._app.state.world
     return inner
 
 
 def test_signing_in_and_out() -> None:
     with running() as world:
         me = world.visitor(signed_in=False)
-        assert me.get("session") == {"signed_in": False, "fake_model": False}
+        assert me.get("session") == {"required": True, "signed_in": False}
         cookie = me.sign_in().headers["set-cookie"]
         for part in ("__Host-desk=", "HttpOnly", "Secure", "SameSite=strict", "Path=/", "Max-Age=86400"):
             assert part in cookie

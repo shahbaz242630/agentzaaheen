@@ -1,0 +1,4 @@
+@import "../../../dashboard/src/index.css";
+
+/* Tailwind looks for class names in the real dashboard's source too. */
+@source "../../../dashboard/src";

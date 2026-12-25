@@ -17,6 +17,7 @@ from starlette.requests import ClientDisconnect
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import api, files, repository
 from desk import turns as module_turns
+from desk import world as desk_world
 from desk.config import SecretMissingError, Settings, read_logins
 from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
@@ -35,8 +36,8 @@ def two_logins() -> list[tuple[SecretStr, SecretStr]]:
     return [*login(), (SecretStr(ORGANISER[0]), SecretStr(ORGANISER[1]))]
 
 
-def parts(world: World) -> api.World:
-    inner: api.World = world.app._app.state.world
+def parts(world: World) -> desk_world.World:
+    inner: desk_world.World = world.app._app.state.world
     return inner
 
 
@@ -70,11 +71,11 @@ def enter(me: Visitor, *, organiser: bool = False) -> httpx.Response:
 # ---- a call that began is settled at its real cost
 
 
-@pytest.mark.parametrize("path", ["chat/clear", "desk/reset", "session/end"])
+@pytest.mark.parametrize("path", ["desk/chat/clear", "desk/reset", "session/end"])
 def test_dropping_a_call_does_not_write_down_its_worst_case(path: str) -> None:
     with running(Claude(turns=[ANSWER], wait=0.3)) as world:
         me = world.visitor()
-        assert me.post("chat", {"message": "Hello"}).status_code == 202
+        assert me.post("desk/chat", {"message": "Hello"}).status_code == 202
         until(lambda: len(world.claude.requests) == 1)
         assert me.post(path).status_code == 204
         assert settled(world) == [None]
@@ -94,9 +95,9 @@ def test_skipping_the_scout_settles_its_call_too() -> None:
 def test_a_dropped_call_without_counts_still_keeps_its_whole_reservation() -> None:
     with running(Claude(turns=[message("{}", usage={"output_tokens": 5})], wait=0.2)) as world:
         me = world.visitor()
-        me.post("chat", {"message": "Hello"})
+        me.post("desk/chat", {"message": "Hello"})
         until(lambda: len(world.claude.requests) == 1)
-        me.post("chat/clear")
+        me.post("desk/chat/clear")
         until(lambda: parts(world).model.open_calls(_desk(world)) == 0)
         assert settled(world) == [None]
         assert total_micro(world.store) > 10 * REAL
@@ -105,10 +106,10 @@ def test_a_dropped_call_without_counts_still_keeps_its_whole_reservation() -> No
 def test_a_call_dropped_before_it_left_costs_nothing() -> None:
     with running(Claude(turns=[ANSWER], wait=0.4), calls_at_once=1) as world:
         first, second = world.visitor(), world.visitor()
-        first.post("chat", {"message": "Hello"})
+        first.post("desk/chat", {"message": "Hello"})
         until(lambda: len(world.claude.requests) == 1)
-        second.post("chat", {"message": "Hello"})
-        second.post("chat/clear")
+        second.post("desk/chat", {"message": "Hello"})
+        second.post("desk/chat/clear")
         until(lambda: settled(world) == [REAL])
         assert len(world.claude.requests) == 1
 
@@ -118,16 +119,16 @@ def test_clearing_again_and_again_is_stopped_while_calls_are_on_their_way() -> N
         me = world.visitor()
         codes = []
         for _ in range(6):
-            codes.append(me.post("chat", {"message": "Hello"}).status_code)
+            codes.append(me.post("desk/chat", {"message": "Hello"}).status_code)
             until(lambda: len(world.claude.requests) == min(len(codes), 4))
-            me.post("chat/clear")
+            me.post("desk/chat/clear")
         assert codes == [202] * 4 + [409] * 2
 
 
 def test_stopping_the_app_waits_for_the_calls_and_settles_them() -> None:
     store = Store(":memory:")
     with running(Claude(turns=[ANSWER], wait=0.3), store=store) as world:
-        world.visitor().post("chat", {"message": "Hello"})
+        world.visitor().post("desk/chat", {"message": "Hello"})
         until(lambda: len(world.claude.requests) == 1)
     assert total_micro(store) == REAL
 
@@ -167,16 +168,16 @@ def test_an_address_opens_only_so_many_desks_a_day_also_after_a_restart(tmp_path
 def test_an_address_has_its_share_of_the_days_money_whatever_desk_it_uses() -> None:
     with running(Claude(turns=[ANSWER]), behind_tunnel=True, visitor_usd=0.2) as world:
         me = at(world, "203.0.113.1")
-        me.post("chat", {"message": "Hello"})
+        me.post("desk/chat", {"message": "Hello"})
         until(lambda: REAL in settled(world) and None not in settled(world))
         with world.store.tx() as tx:
             tx.run("UPDATE spend SET settled_micro = 190000")
         for one in (me, at(world, "203.0.113.1")):
-            answer = one.post("chat", {"message": "Hello"})
+            answer = one.post("desk/chat", {"message": "Hello"})
             assert (answer.status_code, answer.json()) == (429, {"detail": "limit.visitor"})
-        assert at(world, "203.0.113.2").post("chat", {"message": "Hello"}).status_code == 202
+        assert at(world, "203.0.113.2").post("desk/chat", {"message": "Hello"}).status_code == 202
         world.clock.pass_(days=1)
-        assert at(world, "203.0.113.1").post("chat", {"message": "Hello"}).status_code == 202
+        assert at(world, "203.0.113.1").post("desk/chat", {"message": "Hello"}).status_code == 202
 
 
 # ---- when every desk is open
@@ -218,14 +219,14 @@ def test_visitors_cannot_lock_the_organisers_out() -> None:
     }  # fmt: skip
     with running(Claude(turns=[ANSWER]), **how) as world:
         guest = at(world, "203.0.113.1")
-        guest.post("chat", {"message": "Hello"})
+        guest.post("desk/chat", {"message": "Hello"})
         until(lambda: REAL in settled(world) and None not in settled(world))
         with world.store.tx() as tx:
             tx.run("UPDATE spend SET settled_micro = 590000")
-        assert guest.post("chat", {"message": "Hello"}).json() == {"detail": "limit.day"}
+        assert guest.post("desk/chat", {"message": "Hello"}).json() == {"detail": "limit.day"}
         for more in range(1, 4):  # the same address, every guests' desk open, their money gone
             judge = at(world, "203.0.113.1", organiser=True)
-            assert judge.post("chat", {"message": "Hello"}).status_code == 202
+            assert judge.post("desk/chat", {"message": "Hello"}).status_code == 202
             until(lambda more=more: settled(world).count(REAL) == more)  # type: ignore[misc]  # bound now
         assert guest.desk()["emails"]
 
@@ -445,7 +446,7 @@ def test_a_host_that_is_none_is_refused_like_any_other(host: str) -> None:
 
 
 def test_live_streams_are_counted_by_desk_address_and_login() -> None:
-    streams = api.Streams(per_visitor=8)
+    streams = desk_world.Streams(per_visitor=8)
     one, other, judge = Who("a"), Who("b"), Who("a", "organiser")
     leaves = [streams.enter(one, "d1") for _ in range(7)]
     assert [leave is None for leave in leaves] == [False] * 6 + [True]
@@ -473,7 +474,7 @@ def test_visitors_streams_never_take_the_organisers_part(monkeypatch: pytest.Mon
 
 def test_a_stream_whose_visitor_left_at_once_is_counted_off() -> None:
     async def gone() -> None:
-        streams = api.Streams(per_visitor=8)
+        streams = desk_world.Streams(per_visitor=8)
         leave = streams.enter(Who("a"), "d")
         assert leave is not None
 
@@ -629,10 +630,10 @@ def test_many_busy_visitors_do_not_make_an_organiser_wait() -> None:
         guests = [at(world, f"203.0.113.{n % 3}") for n in range(7)]
         judge = at(world, "203.0.113.9", organiser=True)
         for one in guests:
-            assert one.post("chat", {"message": "Hello"}).status_code == 202
+            assert one.post("desk/chat", {"message": "Hello"}).status_code == 202
         until(lambda: len(claude.requests) >= 5)
         assert len(claude.requests) == 5  # of the eight
-        assert judge.post("chat", {"message": "Hello"}).status_code == 202
+        assert judge.post("desk/chat", {"message": "Hello"}).status_code == 202
         until(lambda: len(claude.requests) >= 6)
         with world.store.tx() as tx:
             roles = [row["role"] for row in tx.all("SELECT role FROM spend ORDER BY id")]

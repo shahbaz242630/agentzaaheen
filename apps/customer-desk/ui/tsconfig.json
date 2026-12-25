@@ -1,0 +1,11 @@
+{
+  "extends": "../../dashboard/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["../../dashboard/node_modules/vite/client"],
+    "paths": {
+      "*": ["../../dashboard/node_modules/@types/*", "../../dashboard/node_modules/*"]
+    }
+  },
+  "include": ["src"]
+}

@@ -26,7 +26,7 @@ def say(text: str = "This is what I see.", used: tuple[str, ...] = (), **more: A
 
 def talk(me: Visitor, message: str, **more: str) -> dict[str, Any]:
     """Ask, wait for the answer, and give it."""
-    answer = me.post("chat", {"message": message, **more})
+    answer = me.post("desk/chat", {"message": message, **more})
     if answer.status_code != 202:
         raise RuntimeError(answer.text)
     while (now := me.desk()["chat"])["busy"]:
@@ -421,16 +421,16 @@ def test_the_chat_has_only_two_doors_and_cannot_import_the_others() -> None:
 def test_what_is_refused_before_anything_is_asked() -> None:
     with running(Claude(turns=[say()], wait=5.0)) as world:
         me = world.visitor()
-        assert code(me.post("chat", {"message": "x" * 1_001})) == (413, "chat.too_long")
+        assert code(me.post("desk/chat", {"message": "x" * 1_001})) == (413, "chat.too_long")
         for body in ({"message": " \u200b"}, {}, {"message": "x", "do": "approve"}, {"message": "x" * 5_000}):
-            assert code(me.post("chat", body)) == (422, "request.invalid")
+            assert code(me.post("desk/chat", body)) == (422, "request.invalid")
         for wanted in ("private", "other", "gpt"):
-            assert code(me.post("chat", {"message": "Hello", "model": wanted})) == (409, "chat.model")
+            assert code(me.post("desk/chat", {"message": "Hello", "model": wanted})) == (409, "chat.model")
         assert world.claude.requests == []
-        assert me.post("chat", {"message": "Hello", "model": "claude"}).status_code == 202
+        assert me.post("desk/chat", {"message": "Hello", "model": "claude"}).status_code == 202
         assert me.desk()["chat"]["messages"][-1]["state"] == "thinking"
-        assert code(me.post("chat", {"message": "Hello"})) == (409, "chat.busy")
-        assert me.post("chat/clear").status_code == 204
+        assert code(me.post("desk/chat", {"message": "Hello"})) == (409, "chat.busy")
+        assert me.post("desk/chat/clear").status_code == 204
         assert (me.desk()["chat"]["messages"], me.desk()["chat"]["busy"]) == ([], False)
 
 
@@ -438,9 +438,9 @@ def test_the_chat_counts_towards_the_limits_and_clearing_gives_nothing_back() ->
     with running(Claude(turns=[say()]), desk_calls=1) as world:
         me = world.visitor()
         talk(me, "Hello")
-        me.post("chat/clear")
+        me.post("desk/chat/clear")
         assert me.desk()["usage"]["calls"] == 1
-        assert code(me.post("chat", {"message": "Hello"})) == (429, "limit.desk")
+        assert code(me.post("desk/chat", {"message": "Hello"})) == (429, "limit.desk")
     with running(Claude(turns=["no json"]), desk_calls=1) as world:
         found = talk(world.visitor(), "Hello")  # the retry no longer fits
         assert (found["state"], found["action"]) == ("failed", {"kind": "refused", "code": "limit.desk"})
@@ -469,7 +469,7 @@ def test_the_chat_works_beside_a_running_shift() -> None:
     with running(Claude(turns=[say()], wait=0.3)) as world:
         me = world.visitor()
         me.post("run", {"job": "inbox"})
-        assert me.post("chat", {"message": "Hello"}).status_code == 202
+        assert me.post("desk/chat", {"message": "Hello"}).status_code == 202
         assert me.desk()["running"] is True
         me.finish()
 
@@ -490,9 +490,9 @@ def test_ending_a_desk_drops_an_answer_and_a_restart_says_so(tmp_path: Path) -> 
     store = Store(tmp_path / "desk.sqlite3")
     with running(Claude(turns=[say()], wait=5.0), store=store) as world:
         me, other = world.visitor(), world.visitor()
-        me.post("chat", {"message": "Hello"})
+        me.post("desk/chat", {"message": "Hello"})
         assert me.post("session/end").status_code == 204
-        other.post("chat", {"message": "Hello"})
+        other.post("desk/chat", {"message": "Hello"})
     with running(store=store), store.tx() as tx:
         left = [tuple(row) for row in tx.all("SELECT by, state FROM chat")]
         assert left == [("you", "done"), ("agent", "failed")]
@@ -524,7 +524,7 @@ def test_a_private_ai_can_be_chosen_only_when_it_is_really_there(monkeypatch: py
         me = world.visitor()
         models = {m["id"]: m for m in me.desk()["chat"]["models"]}
         assert (models["private"]["chosen"], models["claude"]["selectable"]) == (True, False)
-        assert code(me.post("chat", {"message": "Hello", "model": "claude"})) == (409, "chat.model")
+        assert code(me.post("desk/chat", {"message": "Hello", "model": "claude"})) == (409, "chat.model")
         assert talk(me, "Hello")["model"] == "Own server (gemma)"
 
 

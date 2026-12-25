@@ -135,6 +135,10 @@ CREATE INDEX IF NOT EXISTS job_steps_desk ON job_steps (desk_id, job, id);
 CREATE TABLE IF NOT EXISTS reports (
     desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, data TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS portal (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, name TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (desk_id, name)
+) STRICT;
 CREATE TABLE IF NOT EXISTS site_pages (
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, path TEXT NOT NULL, title TEXT NOT NULL,
     place INTEGER NOT NULL, status INTEGER, PRIMARY KEY (desk_id, path)
