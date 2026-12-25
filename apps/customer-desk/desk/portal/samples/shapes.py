@@ -47,17 +47,17 @@ def card(  # noqa: PLR0913  # one field each
     *entries: Json,
     minutes: float = 4,
 ) -> Json:
-    """One Overview card, marked as sample."""
+    """One Overview card. The bar and the DEMO DATA badge say it is made up (``ui/src/DemoBadge.tsx``)."""
     return {
         "id": card_id, "title": title, "source": source, "freshness": "fresh",
-        "last_success_at": ago(now, minutes=minutes), "sample": True, "connected": True,
+        "last_success_at": ago(now, minutes=minutes), "sample": False, "connected": True,
         "metrics": metrics, "entries": list(entries),
     }  # fmt: skip
 
 
 def project(project_id: str, name: str, summary: str, health: str, escalations: int = 0) -> Json:
-    """A business's line. Always sample, never live: the page's badge says so."""
+    """A business's line. ``live`` only brings the page's badge, which here says DEMO DATA."""
     return {
         "id": project_id, "name": name, "summary": summary, "health": health,
-        "escalations": escalations, "sample": True, "live": False,
+        "escalations": escalations, "sample": False, "live": True,
     }  # fmt: skip
