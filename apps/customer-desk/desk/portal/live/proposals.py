@@ -1,0 +1,303 @@
+"""The Proposals tab: website fixes and the post that wait for a yes, and what the agents learned."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Response
+from pydantic import Field
+
+from agentzaaheen.core.sdk.injection import injection_signs
+from desk import approvals, lessons, site
+from desk.portal import state, yes
+from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, signed
+from desk.portal.live.mail import MARKS
+from desk.portal.live.roles import BY_JOB
+from desk.portal.live.team import agent_id, made_id
+from desk.store import Row, Tx, stamp
+from desk.words import cleaned, links_named
+from desk.world import Mine, W
+
+DECIDED, SET_ASIDE = "live:decided", "live:lessons-aside"
+SITE = "the made-up website"
+MAX_LESSON = 300
+_STATUS = {"open": "proposed", "approved": "sent", "turned_down": "rejected"}
+_OTHERS = "SELECT * FROM proposals WHERE desk_id = ? AND kind != 'reply'"
+
+
+class AcceptBody(Signed):
+    """Accept a lesson, perhaps in the owner's own words."""
+
+    text: str | None = Field(default=None, max_length=2_000)
+
+
+class DismissBody(Body):
+    """The email a lesson's hint was wrong about."""
+
+    message_id: Id
+
+
+# ---- the website and the post
+
+
+def _what(row: Row) -> tuple[str, Json]:
+    """The proposal's name and its arguments, as the owner reads them: before and after, or the whole post."""
+    action = json.loads(row["action"])
+    if row["kind"] == "post":
+        return "Publish a post", {"page": f"News ({site.NEWS})", "title": row["subject"], "text": row["body"]}
+    name = "Change a price" if action["kind"] == "price" else "Repair a link"
+    shown = {"page": f"{action['title']} ({action['page']})", "why": row["body"]}
+    return name, {**shown, "before": action["before"], "after": action["after"]}
+
+
+def _shown(tx: Tx, desk_id: str, row: Row, decided: dict[str, str]) -> Json:
+    name, arguments = _what(row)
+    worker = BY_JOB["content" if row["kind"] == "post" else "website"]
+    kind = "draft" if row["kind"] == "post" else "wait"
+    made = tx.one(
+        "SELECT MAX(at) AS at FROM job_steps WHERE desk_id = ? AND job = ? AND kind IN (?, 'draft')",
+        desk_id, worker.job, kind,
+    )  # fmt: skip
+    at, status = decided.get(row["id"]), _STATUS[row["state"]]
+    return {
+        "id": row["id"], "run_id": made_id(desk_id, f"run/{row['id']}"), "tool": f"website.{row['kind']}",
+        "server": SITE, "server_tool": name, "arguments": arguments, "status": status, "held": False,
+        "tainted": False, "approved_at": at if status == "sent" else None, "finished_at": at,
+        "outcome": "mcp_call.done" if status == "sent" else None,
+        "created_at": None if made is None else made["at"], "reached": "yes" if status == "sent" else None,
+        "agent": agent_id(desk_id, worker),
+    }  # fmt: skip
+
+
+def listed(tx: Tx, desk_id: str) -> list[Json]:
+    """What agents propose for the website (``Proposal``), what waits first."""
+    decided: dict[str, str] = state.read(tx, desk_id, DECIDED) or {}
+    rows = tx.all(f"{_OTHERS} ORDER BY state != 'open', rowid DESC LIMIT 40", desk_id)
+    return [_shown(tx, desk_id, row, decided) for row in rows]
+
+
+def _open(tx: Tx, desk_id: str, proposal_id: str) -> Row:
+    row = tx.one(f"{_OTHERS} AND id = ?", desk_id, proposal_id)
+    if row is None:
+        raise HTTPException(404, "proposal.unknown")
+    if row["state"] != "open":
+        raise HTTPException(409, "proposal.already_decided")
+    return row
+
+
+def _note(tx: Tx, desk_id: str, proposal_id: str, now: datetime) -> None:
+    kept = {**(state.read(tx, desk_id, DECIDED) or {}), proposal_id: stamp(now)}
+    state.keep(tx, desk_id, DECIDED, dict(list(kept.items())[-100:]))
+
+
+def _proposal_routes(app: FastAPI) -> None:
+    def about(row: Row) -> list[str]:
+        return [row["id"], row["digest"]]
+
+    def answer(tx: Tx, mine: str, verdict: str, outcome: str | None = None) -> Json:
+        return {"verdict": verdict, "outcome": outcome, "proposals": listed(tx, mine)}
+
+    @app.get(f"{HERE}/proposals")
+    async def every(mine: Mine, world: W) -> Json:
+        with world.store.tx() as tx:
+            return {"proposals": listed(tx, mine)}
+
+    @app.post(HERE + "/proposals/{proposal_id}/options")
+    async def ask(proposal_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            row = _open(tx, mine, proposal_id)
+            name, arguments = _what(row)
+            says = f"{name} on {SITE}, exactly as shown: “{arguments.get('title', arguments['page'])}”?"
+            if "after" in arguments:
+                says = f"{name} on {arguments['page']}: from {arguments['before']} to {arguments['after']}?"
+            return {
+                "options": yes.ask(tx, mine, world.clock(), action="proposal", about=about(row), says=says)
+            }
+
+    @app.post(HERE + "/proposals/{proposal_id}/approve")
+    async def approve(proposal_id: str, body: Signed, mine: Mine, world: W) -> Json:
+        now = world.clock()
+        try:
+            with world.store.tx() as tx:
+                row = _open(tx, mine, proposal_id)
+                signed(tx, mine, now, action="proposal", about=about(row), credential=body.credential,
+                       failed="proposal.passkey_failed")  # fmt: skip
+                approvals.approve(tx, mine, proposal_id, row["digest"], now)
+                _note(tx, mine, proposal_id, now)
+                return answer(tx, mine, "proposal.sent", "mcp_call.done")
+        except approvals.ProposalError:  # the page changed since: nothing was done, and it still waits
+            with world.store.tx() as tx:
+                return answer(tx, mine, "proposal.send_failed", "mcp_call.bad_arguments")
+
+    @app.post(HERE + "/proposals/{proposal_id}/reject")
+    async def reject(proposal_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            _open(tx, mine, proposal_id)
+            approvals.turn_down(tx, mine, proposal_id, None, world.clock())
+            _note(tx, mine, proposal_id, world.clock())
+            return answer(tx, mine, "proposal.rejected")
+
+    @app.post(HERE + "/proposals/{proposal_id}/again")
+    async def again(proposal_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            if tx.one(f"{_OTHERS} AND id = ?", mine, proposal_id) is None:
+                raise HTTPException(404, "proposal.unknown")
+        raise HTTPException(409, "proposal.not_failed")
+
+
+# ---- lessons
+
+
+def _aside(tx: Tx, desk_id: str) -> list[str]:
+    kept: list[str] = state.read(tx, desk_id, SET_ASIDE) or []
+    return kept
+
+
+def _behind(tx: Tx, desk_id: str, row: Row) -> list[Row]:
+    """The marked emails a lesson rests on now."""
+    return list(tx.all(
+        "SELECT * FROM emails WHERE desk_id = ? AND lower(sender) = ? AND not_important = 1 ORDER BY place",
+        desk_id, row["sender"],
+    ))  # fmt: skip
+
+
+def _lesson(tx: Tx, desk_id: str, row: Row) -> Json:
+    marks: dict[str, Any] = state.read(tx, desk_id, MARKS) or {}
+    emails = _behind(tx, desk_id, row)
+    times = sorted(marks[email["id"]]["at"] for email in emails if email["id"] in marks)
+    status = {"proposed": "candidate", "active": "active", "off": "off"}[row["state"]]
+    if row["id"] in _aside(tx, desk_id) and status == "off":
+        status = "set_aside"
+    opened = tx.one("SELECT created_at FROM desks WHERE id = ?", desk_id)
+    proposed = times[-1] if times else opened["created_at"] if opened else None
+    return {
+        "id": row["id"], "kind": "email.not_important", "text": row["text"], "status": status,
+        "trust": "trusted", "evidence": len(emails), "days": max(1, len({at[:10] for at in times})),
+        "emails": len(emails), "used": row["used"], "helped": row["used"], "contradicted": 0,
+        "retire_suggested": False, "category": None, "rule_ids": None,
+        "sender_domain": row["sender"].partition("@")[2] or None, "list_id": None, "proposed_at": proposed,
+        "decided_by": None if status == "candidate" else "You", "decided_at": None, "applies_to": None,
+        "applies_label": None, "runs": 0,
+    }  # fmt: skip
+
+
+def _one(tx: Tx, desk_id: str, lesson_id: str) -> Row:
+    row = tx.one("SELECT * FROM lessons WHERE id = ? AND desk_id = ?", lesson_id, desk_id)
+    if row is None:
+        raise HTTPException(404, "lesson.unknown")
+    return row
+
+
+def learned(tx: Tx, desk_id: str) -> Json:
+    """What the agents learned from the owner's marks (``Lessons``)."""
+    rows = tx.all("SELECT * FROM lessons WHERE desk_id = ? ORDER BY rowid DESC", desk_id)
+    return {
+        "may_decide": True,
+        "may_teach": False,
+        "roles": [],
+        "lessons": [_lesson(tx, desk_id, r) for r in rows],
+    }
+
+
+def _own_words(text: str) -> str:
+    said = " ".join(cleaned(text).split())
+    if not 1 <= len(said) <= MAX_LESSON or links_named(said) or injection_signs(said):
+        raise HTTPException(422, "lesson.text_refused")
+    return said
+
+
+def _lesson_routes(app: FastAPI) -> None:
+    def moved(tx: Tx, mine: str, lesson_id: str, to: str, now: datetime) -> Json:
+        if to == "active" and len(_behind(tx, mine, _one(tx, mine, lesson_id))) < lessons.MARKS_NEEDED:
+            raise HTTPException(409, "lesson.evidence_gone")
+        lessons.set_state(tx, mine, lesson_id, to, now)
+        return _lesson(tx, mine, _one(tx, mine, lesson_id))
+
+    @app.post(f"{HERE}/lessons/read")
+    async def read(body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            return learned(tx, mine)
+
+    @app.post(HERE + "/lessons/{lesson_id}/evidence/read")
+    async def evidence(lesson_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            marks = state.read(tx, mine, MARKS) or {}
+            rows = _behind(tx, mine, _one(tx, mine, lesson_id))
+        return {
+            "items": [
+                {
+                    "message_id": row["id"], "received_at": row["received_at"],
+                    "sender": f"{row['from_name']} <{row['sender']}>", "subject": row["subject"],
+                    "marked_at": marks[row["id"]]["at"] if row["id"] in marks else None, "body_gone": False,
+                    "work": None,
+                }
+                for row in rows
+            ]
+        }  # fmt: skip
+
+    @app.post(HERE + "/lessons/{lesson_id}/accept")
+    async def accept(lesson_id: str, body: AcceptBody, mine: Mine, world: W) -> Json:
+        text = None if body.text is None else _own_words(body.text)
+        with world.store.tx() as tx:
+            _one(tx, mine, lesson_id)
+            if text is not None:
+                tx.run("UPDATE lessons SET text = ? WHERE id = ? AND desk_id = ?", text, lesson_id, mine)
+            return moved(tx, mine, lesson_id, "active", world.clock())
+
+    @app.post(HERE + "/lessons/{lesson_id}/set-aside")
+    async def aside(lesson_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            _one(tx, mine, lesson_id)
+            state.keep(tx, mine, SET_ASIDE, [*_aside(tx, mine), lesson_id][-50:])
+            return moved(tx, mine, lesson_id, "off", world.clock())
+
+    @app.post(HERE + "/lessons/{lesson_id}/switch-off")
+    async def off(lesson_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            return moved(tx, mine, lesson_id, "off", world.clock())
+
+    @app.post(HERE + "/lessons/{lesson_id}/switch-on")
+    async def on(lesson_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            return moved(tx, mine, lesson_id, "active", world.clock())
+
+    @app.post(HERE + "/lessons/{lesson_id}/delete")
+    async def delete(lesson_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        del body
+        with world.store.tx() as tx:
+            _one(tx, mine, lesson_id)
+            tx.run("DELETE FROM lessons WHERE id = ? AND desk_id = ?", lesson_id, mine)
+            tx.history(mine, world.clock(), "you", "You deleted a lesson.")
+        return {"deleted": True}
+
+    @app.post(HERE + "/lessons/{lesson_id}/dismiss")
+    async def dismiss(lesson_id: str, body: DismissBody, mine: Mine, world: W) -> Json:
+        with world.store.tx() as tx:
+            _one(tx, mine, lesson_id)
+            if tx.one("SELECT id FROM emails WHERE id = ? AND desk_id = ?", body.message_id, mine) is None:
+                raise HTTPException(404, "lesson.unknown")
+        return {"dismissed": True}
+
+    @app.post(f"{HERE}/lessons/export")
+    async def export(body: Empty, mine: Mine, world: W) -> Response:
+        del body
+        with world.store.tx() as tx:
+            text = json.dumps(learned(tx, mine)["lessons"], ensure_ascii=False, indent=2)
+        named = {"Content-Disposition": 'attachment; filename="lessons-desert-rose.json"'}
+        return Response(text, media_type="application/json", headers=named)
+
+
+def register(app: FastAPI) -> None:
+    """The routes of the proposals and the lessons."""
+    _proposal_routes(app)
+    _lesson_routes(app)

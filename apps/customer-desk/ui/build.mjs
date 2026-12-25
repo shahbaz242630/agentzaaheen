@@ -1,10 +1,13 @@
-// Builds the demo's page: the real dashboard's own source (apps/dashboard/src), with only the sign-in screen
-// changed and a demo bar around it. It uses the dashboard's installed packages, so there is no second
-// package.json to keep in step.   node build.mjs          -> ../web-dist
-//                                 node build.mjs --dev    -> http://localhost:5173, the API at :8770
+// Builds the demo's page: the real dashboard's own source (apps/dashboard/src) in a demo bar, with its own sign-in
+// screen, two thin wrappers (ui/src) and the few sentences that would not be true here (words.mjs). It uses the
+// dashboard's installed packages, so there is no second package.json to keep in step.
+//   node build.mjs          -> ../web-dist
+//   node build.mjs --dev    -> http://localhost:5173, the API at :8770
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { demoWords } from "./words.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboard = resolve(here, "../../dashboard");
@@ -15,16 +18,20 @@ const { build, createServer, normalizePath } = await load("vite");
 const react = (await load("@vitejs/plugin-react")).default;
 const tailwind = (await load("@tailwindcss/vite")).default;
 
-const SWAPPED = new Map([
-  [normalizePath(resolve(dashboard, "src/components/SignInScreen.tsx")), resolve(here, "src/SignInScreen.tsx")],
-]);
+const SWAPPED = new Map(
+  ["SignInScreen", "ChatPanel", "WorkspaceView"].map((name) => [
+    normalizePath(resolve(dashboard, `src/components/${name}.tsx`)),
+    resolve(here, `src/${name}.tsx`),
+  ]),
+);
+const own = normalizePath(resolve(here, "src"));
 
 // The dashboard's imports stay as they are; these files are answered with the demo's own.
 const swaps = {
   name: "demo-swaps",
   enforce: "pre",
   async resolveId(source, importer, options) {
-    if (!source.startsWith(".")) return null;
+    if (!source.startsWith(".") || importer?.startsWith(own)) return null; // our own files wrap the real ones
     const found = await this.resolve(source, importer, { ...options, skipSelf: true });
     const swap = found && SWAPPED.get(normalizePath(found.id));
     return swap ? normalizePath(swap) : null;
@@ -36,7 +43,7 @@ const config = {
   configFile: false,
   root: here,
   publicDir: resolve(dashboard, "public"),
-  plugins: [swaps, react(), tailwind()],
+  plugins: [swaps, demoWords(normalizePath(resolve(dashboard, "src"))), react(), tailwind()],
   resolve: {
     alias: PACKAGES.map((name) => ({ find: new RegExp(`^${name}(?=/|$)`), replacement: normalizePath(resolve(packages, name)) })),
   },

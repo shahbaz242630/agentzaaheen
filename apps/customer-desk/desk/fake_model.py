@@ -87,6 +87,8 @@ def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return
     """The starter questions the scripted chat knows, and one wish."""
     wish = plain_text(asked.rpartition("The owner says now:")[2])
     emails = re.search(r"Emails in all: (\d+)", asked)
+    if "The work for this task is done already." in asked:
+        return {"do": "answer", "text": "The work is done. What came of it stands below.", "used": ["result"]}
     if "waiting" in wish and emails:
         return {"do": "answer", "text": f"There are {emails[1]} emails in the inbox.", "used": ["inbox"]}
     if "will you do" in wish:

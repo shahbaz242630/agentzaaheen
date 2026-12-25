@@ -89,11 +89,13 @@ ALLOWED: tuple[str, ...] = (
     # page and the page's fonts with their licences. Exact names where a business file could follow.
     "apps/customer-desk/desk/*.py",
     "apps/customer-desk/desk/portal/*.py",
+    "apps/customer-desk/desk/portal/live/*.py",
     "apps/customer-desk/desk/portal/data/*.py",
     "apps/customer-desk/desk/portal/data/*.json",
     "apps/customer-desk/desk/portal/samples/*.py",
     "apps/customer-desk/ui/index.html",
     "apps/customer-desk/ui/build.mjs",
+    "apps/customer-desk/ui/words.mjs",
     "apps/customer-desk/ui/tsconfig.json",
     "apps/customer-desk/ui/src/*.tsx",
     "apps/customer-desk/ui/src/*.ts",

@@ -226,7 +226,7 @@ def _desk_routes(app: FastAPI) -> None:
                 tx,
                 mine,
                 world.settings,
-                model=_model_of(world),
+                model=model_of(world),
                 running=world.runner.running(mine),
                 job=world.runner.job(mine),
                 fake_model=world.fake_model,
@@ -261,7 +261,7 @@ def start_run(world: World, desk_id: str, wish: RunBody) -> dict[str, Any]:
         jobs = ("inbox",)
     elif wish.job is not None:
         jobs = (wish.job,)
-    _allowed(world, desk_id, jobs)
+    allowed(world, desk_id, jobs)
     ids = _emails_to_do(world, desk_id, wish.email_id) if "inbox" in jobs else []
     if {"inbox", "content"} & set(jobs):  # the website and the report need no model
         world.model.check(desk_id)
@@ -297,13 +297,13 @@ def start_prepare(world: World, desk_id: str, email_id: str) -> None:
         raise HTTPException(404, lessons.EMAIL_UNKNOWN)
     if not rules.may_prepare(email):
         raise HTTPException(409, "email.not_preparable")
-    _allowed(world, desk_id, ("inbox",))
+    allowed(world, desk_id, ("inbox",))
     world.model.check(desk_id)
     world.runner.start(desk_id, Plan(("inbox",), [email_id], prepare=True))
     _touch(world, desk_id)
 
 
-def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
+def allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
     """Refuse a run in the middle of the journey, and a single job the owner's choices leave out."""
     with world.store.tx() as tx:
         if setup.unfinished(tx, desk_id):
@@ -520,7 +520,7 @@ def _file_routes(app: FastAPI) -> None:
             files.remove(tx, mine, file_id, world.clock())
 
 
-class _ChatDoors:
+class ChatDoors:
     """What the chat can set going: exactly these two, with the refusals a button gets."""
 
     def __init__(self, world: Callable[[], World]) -> None:
@@ -548,6 +548,19 @@ def _refused() -> Iterator[None]:
         raise chat.Refused(exc.code) from None
 
 
+def chat_model(world: World, desk_id: str, wanted: str | None) -> Model:
+    """The AI for one more question on this desk now, or the refusal: for every chat box alike."""
+    if world.chat.busy(desk_id):
+        raise HTTPException(409, "chat.busy")
+    model = world.chat.model(wanted)
+    if model is None:
+        raise HTTPException(409, "chat.model")
+    if model.open_calls(desk_id) > world.settings.emails_at_once:  # cleared ones still being paid for
+        raise HTTPException(409, "chat.busy")
+    model.check(desk_id)
+    return model
+
+
 def _chat_routes(app: FastAPI) -> None:
     @app.post("/api/desk/chat", status_code=202)
     async def ask(body: ChatBody, mine: Mine, world: W) -> dict[str, str]:
@@ -556,15 +569,7 @@ def _chat_routes(app: FastAPI) -> None:
             raise HTTPException(422, "request.invalid")
         if len(message) > chat.MAX_CHARS:
             raise HTTPException(413, "chat.too_long")
-        if world.chat.busy(mine):
-            raise HTTPException(409, "chat.busy")
-        model = world.chat.model(body.model)
-        if model is None:
-            raise HTTPException(409, "chat.model")
-        if model.open_calls(mine) > world.settings.emails_at_once:  # cleared ones still being paid for
-            raise HTTPException(409, "chat.busy")
-        model.check(mine)
-        return {"id": world.chat.ask(mine, message, model)}
+        return {"id": world.chat.ask(mine, message, chat_model(world, mine, body.model))}
 
     @app.post("/api/desk/chat/clear", status_code=204)
     async def clear(mine: Mine, world: W) -> None:
@@ -587,7 +592,7 @@ def _chat_choices(
     ]  # fmt: skip
 
 
-def _model_of(world: World) -> dict[str, str]:
+def model_of(world: World) -> dict[str, str]:
     """Which model answers and where the text is processed, for the page to say."""
     if world.fake_model:
         return {"label": "Scripted answers, not a real AI", "where": "own_server"}
@@ -751,7 +756,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
         if settings.model == "claude" and settings.private_url is not None:
             own = settings.model_copy(update={"model": "private"})
             private = Model(own, budget, host_for(own), organisers=two)
-        doors = _ChatDoors(lambda: of_app(app))
+        doors = ChatDoors(lambda: of_app(app))
         talk = chat.Chat(
             store, settings, _chat_choices(settings, model, private, fake=fake_model), doors,
             clock=clock, monotonic=monotonic,
@@ -782,6 +787,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
             yield
         finally:
             sweeper.cancel()
+            for helper in world.helpers:
+                await helper.aclose()
             await world.chat.aclose()
             await world.runner.aclose()
             await model.aclose()
