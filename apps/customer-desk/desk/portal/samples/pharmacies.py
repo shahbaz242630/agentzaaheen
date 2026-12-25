@@ -134,13 +134,8 @@ COMPLIANCE = Agent(
                     ),
                 ),
             ),
-            Review(
-                "needs_changes",
-                "Right and useful, but it names people's licences by branch and one of them will be easy to guess. You "
-                "should decide who sees it.",
-                ("Two branches have one licence near its end each: staff there will know whose it is.",),
-            ),
-            decision=None,
+            READY,
+            decision="board",
             earlier=(
                 Round(
                     Answer(
@@ -260,9 +255,8 @@ RESEARCH = Agent(
             Review(
                 "ready",
                 "Well supported, with both pages and our own log.",
-                ("It ends in a promise to customers, and only you can make one.",),
             ),
-            decision=None,
+            decision="board",
             unseen=True,
         ),
         Work(
@@ -407,6 +401,63 @@ STOCK_CHECK = Chain(
             back=3,
             decision="board",
         ),
+        Work(
+            (
+                STOCK_FIRST,
+                STOCK_RULES,
+                Answer(
+                    "Two moves for today, the urgent one first",
+                    "**1. Marina → Deira: 14 saline spray.** Deira has 1 left [1]\n**2. Mirdif → Karama: 6 thermometers** "
+                    "[1]\n\nBoth fit in the van that goes out at 11:00.",
+                    ("folder: stock/ (6 files)",),
+                ),
+            ),
+            READY,
+            back=6,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "Some stock should move to Deira",
+                        "Deira is low on saline spray. Some stock from other branches would help.",
+                        ("folder: stock/ (6 files)",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "Nobody can pack a van from this.",
+                        ("“Some stock” is not a number. How many, and from which branch?",),
+                    ),
+                ),
+            ),
+        ),
+        Work(
+            (
+                STOCK_FIRST,
+                STOCK_RULES,
+                Answer(
+                    "One move for today: baby formula to Jumeirah",
+                    "**Mirdif → Jumeirah: 10 baby formula.** Jumeirah has 2 left and sells 4 a day; Mirdif has 38 [1].",
+                    ("folder: stock/ (6 files)",),
+                ),
+            ),
+            READY,
+            back=7,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "Stock overview of all branches",
+                        "Mirdif has the most stock this week. Jumeirah sells well. One product is nearly gone in Jumeirah.",
+                        ("folder: stock/ (6 files)",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "The one urgent thing is in the last sentence.",
+                        ("Start with what runs out today, and name the product.",),
+                    ),
+                ),
+            ),
+        ),
     ),
 )
 
@@ -451,6 +502,26 @@ HEALTH_PAGE = Chain(
                 ),
             ),
             decision=None,
+            earlier=(
+                Round(
+                    Answer(
+                        "Insulin and the summer heat",
+                        "Our cool bags are the best way to keep insulin safe all day. Insulin that got warm can go back in "
+                        "the fridge and be used as normal.",
+                        ("folder: policies/website-words.md",),
+                    ),
+                    Review(
+                        "do_not_use",
+                        "One sentence in it could hurt a patient.",
+                        (
+                            "Our cold-chain policy does not say that warm insulin can be used again. Take it out, and send "
+                            "the reader to a pharmacist.",
+                            "“Best” and “safe all day” are promises. Our website rules do not allow them.",
+                        ),
+                    ),
+                ),
+            ),
+            unseen=True,
         ),
         Work(
             (
@@ -506,53 +577,48 @@ BUSINESS = Business(
         Proposal(
             "move-stock",
             "stock-watcher",
-            "Branch task list",
-            "plan_stock_moves",
+            "the branch task list",
+            "Move stock between branches in one van trip",
             {
-                "due": "today, 16:00",
-                "moves": [
-                    "18 infant paracetamol, Jumeirah to Deira",
-                    "12 saline spray, Mirdif to Karama",
-                    "40 vitamin C 1000, Marina to Al Barsha",
-                ],
+                "When": "Today, by 16:00",
+                "First": "18 infant paracetamol, Jumeirah to Deira",
+                "Second": "12 saline spray, Mirdif to Karama",
+                "Third": "40 vitamin C, Marina to Al Barsha",
             },
             When(0, "03:07"),
         ),
         Proposal(
-            "call-back",
-            "stock-watcher",
-            "Branch task list",
-            "add_call_back",
-            {
-                "branch": "Karama",
-                "why": "The saline spray is here",
-                "customer": "(name and number, held back)",
-            },
-            When(0, "03:05"),
-            held=True,
+            "opening-hours",
+            "monitoring",
+            "the website editor",
+            "Correct the holiday opening hours",
+            {"Now": "Last year's holiday hours", "Change to": "This year's hours, as sent to all branches"},
+            When(1, "08:15"),
+            status="failed",
+            outcome="mcp_call.day_limit",
         ),
         Proposal(
             "first-aid",
             "compliance-checker",
-            "Branch task list",
-            "book_training",
-            {"course": "First aid, next date", "places": "2 for Deira, 1 for Karama, 1 for Jumeirah"},
+            "the branch task list",
+            "Book four people on the first-aid course",
+            {"Course": "First aid, next date", "Places": "2 for Deira, 1 for Karama, 1 for Jumeirah"},
             When(1, "07:20"),
             status="sent",
         ),
         Proposal(
-            "opening-hours",
-            "monitoring",
-            "Website editor",
-            "suggest_page_change",
+            "call-back",
+            "stock-watcher",
+            "the branch task list",
+            "Call a customer back",
             {
-                "page": "/opening-hours/holidays",
-                "now": "Last year's holiday hours",
-                "change_to": "This year's hours, from branches/hours.md",
+                "Branch": "Karama",
+                "Why": "The saline spray is here",
+                "Customer": "(name and number, held back)",
             },
-            When(1, "08:15"),
-            status="failed",
-            outcome="mcp_call.day_limit",
+            When(3, "03:05"),
+            status="rejected",
+            held=True,
         ),
     ),
     lessons=(
@@ -573,7 +639,7 @@ BUSINESS = Business(
                 ),
                 Correction(
                     "review",
-                    When(6, "02:58"),
+                    When(6, "02:55"),
                     points=("“Some stock” is not a number. How many?",),
                     verdict="needs_changes",
                 ),

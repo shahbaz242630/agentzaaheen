@@ -106,9 +106,8 @@ RESEARCH = Agent(
             Review(
                 "ready",
                 "It keeps what is known apart from what is not.",
-                ("It touches about 60 clients. Who tells them, and when, is a partner's choice.",),
             ),
-            decision=None,
+            decision="board",
             unseen=True,
         ),
         Work(
@@ -207,6 +206,60 @@ MONITORING = Agent(
             ),
             READY,
             decision="board",
+        ),
+        Work(
+            (
+                Answer(
+                    "All good, and the backup is as large as it should be",
+                    "- 5 of 5 pages answer [1]\n- The backup ended at 21:12: **4.1 GB, against 4.0 GB the day before** [2]\n\n"
+                    "Nothing to do.",
+                    ("uptime.read: 5 pages", "healthchecks.read: daily-backup"),
+                ),
+            ),
+            READY,
+            back=6,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "The backup is fine",
+                        "The backup ran and everything is fine.",
+                        ("healthchecks.read: daily-backup",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "A backup that ran can still be empty.",
+                        ("How large is the backup, and how large was the one before?",),
+                    ),
+                ),
+            ),
+        ),
+        Work(
+            (
+                Answer(
+                    "The upload page was slow for an hour",
+                    "The upload page took **3.8 s from 14:00 to 15:00**, against 0.5 s on other days [1]. Clients sent 26 files in that "
+                    "hour, three times as many as usual [1].\n\n**Do next:** nothing now. If it comes back, a larger plan helps.",
+                    ("uptime.read: 5 pages",),
+                ),
+            ),
+            READY,
+            back=7,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "The upload page is slow",
+                        "Clients may find the upload page slow.",
+                        ("uptime.read: 5 pages",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "It gives no time and no number.",
+                        ("How slow, from when to when, and is it slow now?",),
+                    ),
+                ),
+            ),
         ),
     ),
 )
@@ -337,7 +390,7 @@ GUIDE = Chain(
                 "Plain, useful and careful: it sends the reader to us for the exact number of years.",
                 ("Clients will act on it, so a partner should read it before it goes out.",),
             ),
-            decision=None,
+            decision="accepted",
         ),
         Work(
             (
@@ -379,30 +432,20 @@ BUSINESS = Business(
         Proposal(
             "partner-list",
             "head-of-operations",
-            "Firm calendar",
-            "add_call_reminders",
+            "the firm's calendar",
+            "Remind Team B of two calls today",
             {
-                "for": "Team B",
-                "day": "today",
-                "reminders": [
-                    "10:00, Call client 0418: bank statements",
-                    "10:15, Client 0290: ask for a readable invoice",
-                ],
+                "10:00": "Call client 0418: the bank statements are missing",
+                "10:15": "Call client 0290: one invoice cannot be read",
             },
             When(0, "06:44"),
         ),
         Proposal(
             "letters",
             "compliance-checker",
-            "Firm calendar",
-            "add_signing_reminder",
-            {
-                "for": "Partners",
-                "day": "tomorrow",
-                "reminders": [
-                    "09:00, Sign the engagement letters of 0204, 0402 and 0610",
-                ],
-            },
+            "the firm's calendar",
+            "Remind the partners to sign three letters",
+            {"When": "Tomorrow, 09:00", "Files": "0204, 0402 and 0610"},
             When(3, "10:40"),
             status="sent",
         ),

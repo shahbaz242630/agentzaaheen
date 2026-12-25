@@ -141,6 +141,60 @@ FEEDBACK = Agent(
             back=1,
             decision="board",
         ),
+        Work(
+            (
+                Answer(
+                    "9 new reviews: three hikers lost the map after an update",
+                    "**9 new reviews, 4.1 stars on average** [1]\n\n- **Maps gone after the update (3):** “Had to download all of "
+                    "Hatta again.”\n- **Arabic trail names (4):** all thankful\n- **Other (2)**",
+                    ("https://store-a.example/trailmate/reviews",),
+                ),
+            ),
+            READY,
+            back=6,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "9 new reviews, mostly happy",
+                        "Nine reviews came in. Most hikers are happy and a few had problems.",
+                        ("https://store-a.example/trailmate/reviews",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "It hides the part that matters.",
+                        ("“A few had problems”: how many, which problem, and in whose words?",),
+                    ),
+                ),
+            ),
+        ),
+        Work(
+            (
+                Answer(
+                    "7 new reviews: two ask how to share a hike",
+                    "**7 new reviews, 4.6 stars on average** [1]\n\n- **Sharing a hike (2):** “Where is the button?” It is in the menu "
+                    "of a finished hike\n- **Other (5):** no subject twice",
+                    ("https://store-b.example/trailmate/reviews",),
+                ),
+            ),
+            READY,
+            back=7,
+            decision="board",
+            earlier=(
+                Round(
+                    Answer(
+                        "7 new reviews: sharing is broken",
+                        "Two hikers cannot share a hike, so sharing does not work.",
+                        ("https://store-b.example/trailmate/reviews",),
+                    ),
+                    Review(
+                        "needs_changes",
+                        "The reviews do not say that.",
+                        ("Both ask where the button is. Quote them, and do not call it broken.",),
+                    ),
+                ),
+            ),
+        ),
     ),
 )
 
@@ -168,9 +222,8 @@ ANALYTICS = Agent(
             Review(
                 "ready",
                 "Honest about how little data the second trend has.",
-                ("It points to a choice about where you spend your time next month. That one is yours.",),
             ),
-            decision=None,
+            decision="board",
             unseen=True,
         ),
         Work(
@@ -392,23 +445,23 @@ BUSINESS = Business(
         Proposal(
             "battery-card",
             "app-feedback",
-            "Idea board",
-            "add_idea_card",
+            "the idea board",
+            "Put the battery problem at the top of the list",
             {
-                "list": "Fix next",
-                "title": "Recorder uses too much battery since 3.8",
-                "why": "13 of 47 reviews this week; long hikes that end early went from 4% to 11%",
-                "links": ["What hikers say, this week's result"],
+                "List": "Fix next",
+                "Card": "Recorder uses too much battery since version 3.8",
+                "Why": "13 of 47 reviews this week name it",
             },
             When(0, "21:42"),
+            status="sent",
             outside=True,
         ),
         Proposal(
             "watch-card",
             "app-feedback",
-            "Idea board",
-            "add_idea_card",
-            {"list": "Maybe later", "title": "Watch app", "why": "Asked for in 3 reviews this month"},
+            "the idea board",
+            "Add the idea of a watch app",
+            {"List": "Maybe later", "Why": "Asked for in 3 reviews this month"},
             When(6, "21:42"),
             status="rejected",
             outside=True,

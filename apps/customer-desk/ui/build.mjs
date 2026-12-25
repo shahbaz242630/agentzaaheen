@@ -40,6 +40,13 @@ const PATCHED = new Map(
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
     ]],
+    // A proposal's details as lines of words, not as code.
+    ["components/ProposalsPanel.tsx", [
+      [
+        "{JSON.stringify(p.arguments, null, 2)}",
+        '{Object.entries(p.arguments).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\\n")}',
+      ],
+    ]],
     ["components/SettingsPanel.tsx", [["confirmed with Windows Hello.", "after your yes."]]],
     // The forms that take a key inside these two never open.
     ["components/ModelHostsPanel.tsx", [

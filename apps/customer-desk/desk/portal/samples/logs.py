@@ -109,9 +109,9 @@ def _proposals(story: Story) -> Iterator[Json]:
         state, made, ended = story.proposal(one)
         agent = story.agent[one.role].title
         trace = _trace(story.id("proposal", one.key))
-        about = {"project": story.about.id, "agent": agent, "tool": one.tool}
+        about = {"project": story.about.id, "agent": agent, "proposal": one.tool}
         yield written(
-            made, "tool_call_proposed", "gate", f"The {agent} agent asked to use {one.tool} on {one.server}.",
+            made, "tool_call_proposed", "gate", f"The {agent} agent proposed: {one.tool}, on {one.server}.",
             "It would change something outside, so it became a proposal. Nothing was sent.",
             then="Approve or reject it on the Proposals tab.", trace=trace, fields=about,
         )  # fmt: skip
@@ -134,7 +134,7 @@ def _proposals(story: Story) -> Iterator[Json]:
             did = "sent once, as shown" if sent else "rejected"
             yield written(
                 ended, "proposal_sent" if sent else "proposal_decided", "gate",
-                f"The proposal to use {one.tool} on {one.server} was {did}.",
+                f"The proposal “{one.tool}” was {did}.",
                 "The owner said yes to exactly this." if sent else "The owner said no. Nothing was sent.",
                 trace=trace, fields=about,
             )  # fmt: skip

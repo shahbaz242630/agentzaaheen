@@ -60,8 +60,6 @@ def facts(story: Story, day: date) -> Json:
     outages = story.outages(since, at)
     ran = [task for task in story.tasks if since < task.finished <= at]
     missed = [{"role": t.role, "reason": t.code} for t in ran if t.failed]
-    advised = [a.role for a in story.about.scout.advice if a.yes]
-    scouted = story.at(story.about.scout.at, 14)
     on = sum(1 for agent in story.about.agents if agent.on)
     weekly = views.week_on_board(story, at) if at == story.clock.last_meeting(story.opened) else None
     return {
@@ -75,11 +73,7 @@ def facts(story: Story, day: date) -> Json:
             "spent_minor": story.spent_in_all(at), "cap_minor": story.about.cap,
             "missed": missed, "missed_count": len(missed), "skipped": [], "skipped_count": 0,
         },
-        "scout": None if scouted > at else {
-            "state": "done", "at": scouted.isoformat(),
-            "recommended": [story.agent[role].title for role in advised if role in story.agent],
-            "reason": None,
-        },
+        "scout": None,  # its report is weeks old: the same words every day would tell nothing
         "board": weekly, "inbox": None,
     }  # fmt: skip
 
@@ -101,8 +95,6 @@ def line_of(summary: Json) -> str:
             for one in agents["missed"][:3]
         )
         parts.append(f"{views.plural(agents['missed_count'], 'agent run')} did not run ({named})")
-    if summary["scout"] is not None:
-        parts.append(f"scout recommends {views.plural(len(summary['scout']['recommended']), 'role')}")
     if week is not None:
         parts.append(
             f"board this week: {views.plural(week['messages'], 'message')} "

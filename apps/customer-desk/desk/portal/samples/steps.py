@@ -177,7 +177,7 @@ def ask_proposal(step: Step, proposal_id: str) -> Json:
     if one.held:
         raise HTTPException(409, "proposal.held")
     says = (
-        f"Send this once, exactly as shown: {one.tool} on {one.server}. In this demo nothing really leaves."
+        f"Send this once, exactly as shown: {one.tool}, on {one.server}. In this demo nothing really leaves."
     )
     return step.ask("sample.proposal", {"proposal": proposal_id}, says)
 

@@ -399,8 +399,14 @@ class Story:
             1 for r in self.results
             if r.decision == "board" and r.decided_at is not None and since < r.decided_at <= until
         )  # fmt: skip
-        back = sum(1 for r in self.results for e in r.earlier if since < e.decided_at <= until)
-        return accepted, back
+        return accepted, len(self.sent_back(since, until))
+
+    def sent_back(self, since: datetime, until: datetime) -> list[tuple[str, str]]:
+        """What the Board sent back: the result's name and its first reason."""
+        return [
+            (r.name, one.review.points[0])
+            for r in self.results for one in r.earlier if since < one.decided_at <= until
+        ]  # fmt: skip
 
     def people_did(self, since: datetime, until: datetime) -> int:
         """How many results the owner decided."""

@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ from agentzaaheen.core.api.emails_waiting import EmailsWaitingOut
 from agentzaaheen.core.api.summary import MAX_METRICS, DailySummary, first_line
 from agentzaaheen.core.registry.roles import load_roles
 from desk.portal import live
-from desk.portal.samples import LIVE, SAMPLES
+from desk.portal.samples import LIVE, SAMPLES, Sample
 from desk.portal.samples import views as sample_views
 from desk.portal.samples.parts import Business
 from desk.portal.samples.roles import ROLES, SHARED
@@ -191,7 +192,7 @@ def test_every_page_says_the_same_numbers(me: Visitor) -> None:
         assert found["spent_minor"] == sum(one["spent_minor"] for one in found["agents"])
         results = me.get(path(slug, "chain-results"))
         waiting = [r for r in results["results"] if r["review"]["decision"] is None]
-        assert results["undecided"] == len(waiting) > 0
+        assert results["undecided"] == len(waiting)
         the_board = next(card for card in detail["cards"] if card["id"] == "board")
         numbers = {m["label"]: m["value"]["value"] for m in the_board["metrics"]}
         assert numbers["Waiting for you"] == len(waiting)
@@ -254,6 +255,33 @@ def test_words_are_plain_and_make_no_wrong_claim(me: Visitor) -> None:
     assert all(host.endswith(".example") for host in hosts)
 
 
+def test_home_is_quick_to_read(me: Visitor) -> None:
+    for slug in SLUGS:
+        found = me.get(path(slug, "proposals"))["proposals"]
+        results = me.get(path(slug, "chain-results"))
+        assert 1 <= len(waiting(me, slug)) + results["undecided"] <= 2
+        assert not any(p["held"] for p in found[:2])
+        # A business person reads these: words, not names of machines, and a few lines.
+        for one in found:
+            assert "_" not in one["server_tool"] + "".join(one["arguments"])
+            assert len(one["arguments"]) <= 4
+            assert all(isinstance(value, str) for value in one["arguments"].values())
+        assert all("scout" not in day["line"] for day in me.get(path(slug, "summaries"))["days"])
+    words = [one["task"] for one in me.get("notifications")["items"]]
+    assert not any(task.startswith(("Do it again", "Step ")) for task in words)
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+@pytest.mark.parametrize("weekday", range(7))
+def test_the_minutes_say_what_was_sent_back_and_why(slug: str, weekday: int) -> None:
+    for hour in (1, 9, 19):
+        now = datetime(2027, 1, 4 + weekday, hour, 30, tzinfo=UTC)
+        told = Story(SAMPLES[slug].about, now, now)
+        minutes = next(m["body"] for m in sample_views.board(told) if m["author"] == "secretary")
+        assert "It sent back “" in minutes
+        assert "0 times" not in minutes
+
+
 def test_lessons_rest_on_what_they_say(me: Visitor) -> None:
     for slug in SLUGS:
         for one in me.post(path(slug, "lessons/read")).json()["lessons"]:
@@ -278,7 +306,7 @@ def waiting(me: Visitor, slug: str) -> list[dict[str, Any]]:
     return [p for p in me.get(path(slug, "proposals"))["proposals"] if p["status"] == "proposed"]
 
 
-@pytest.mark.parametrize("slug", SLUGS)
+@pytest.mark.parametrize("slug", ["palm-grove", "clearwater"])
 def test_a_proposal_goes_once_and_only_with_a_yes(me: Visitor, slug: str) -> None:
     one = next(p for p in waiting(me, slug) if not p["held"])
     at = path(slug, f"proposals/{one['id']}")
@@ -296,20 +324,23 @@ def test_a_proposal_goes_once_and_only_with_a_yes(me: Visitor, slug: str) -> Non
 
 
 def test_a_yes_is_for_one_thing_and_one_time(me: Visitor) -> None:
-    mine = next(p for p in waiting(me, "trailmate") if not p["held"])
+    mine = next(p for p in waiting(me, "palm-grove") if not p["held"])
     other = next(p for p in waiting(me, "clearwater") if not p["held"])
-    asked = me.post(path("trailmate", f"proposals/{mine['id']}/options")).json()["options"]
+    asked = me.post(path("palm-grove", f"proposals/{mine['id']}/options")).json()["options"]
     yes = {"credential": {"demo": True, "challenge": asked["challenge"]}}
     wrong = me.post(path("clearwater", f"proposals/{other['id']}/approve"), yes)
     assert (wrong.status_code, wrong.json()["detail"]) == (403, "yes.refused")
-    agent = me.get(path("trailmate", "agents"))["agents"][0]
+    agent = me.get(path("palm-grove", "agents"))["agents"][0]
     more = {"enabled": True, "cap_minor": 99_999, **yes}
-    assert me.post(path("trailmate", f"agents/{agent['id']}"), more).json()["detail"] == "yes.refused"
-    assert me.post(path("trailmate", f"proposals/{mine['id']}/approve"), yes).status_code == 200
-    assert me.post(path("trailmate", f"proposals/{mine['id']}/approve"), yes).status_code == 409
+    assert me.post(path("palm-grove", f"agents/{agent['id']}"), more).json()["detail"] == "yes.refused"
+    assert me.post(path("palm-grove", f"proposals/{mine['id']}/approve"), yes).status_code == 200
+    assert me.post(path("palm-grove", f"proposals/{mine['id']}/approve"), yes).status_code == 409
 
 
-def test_a_held_proposal_can_only_be_rejected(me: Visitor) -> None:
+def test_a_held_proposal_can_only_be_rejected(me: Visitor, monkeypatch: pytest.MonkeyPatch) -> None:
+    about = SAMPLES["palm-grove"].about
+    open_ = tuple(replace(p, status="proposed") if p.held else p for p in about.proposals)
+    monkeypatch.setitem(SAMPLES, "palm-grove", Sample(replace(about, proposals=open_)))
     held = next(p for p in waiting(me, "palm-grove") if p["held"])
     at = path("palm-grove", f"proposals/{held['id']}")
     assert me.post(f"{at}/options").json()["detail"] == "proposal.held"
@@ -327,7 +358,7 @@ def test_one_that_failed_can_be_proposed_again(me: Visitor) -> None:
     assert failed["id"] in {p["id"] for p in waiting(me, "palm-grove")}
 
 
-@pytest.mark.parametrize("slug", SLUGS)
+@pytest.mark.parametrize("slug", ["palm-grove", "trailmate"])
 @pytest.mark.parametrize("decision", ["accepted", "set_aside"])
 def test_a_result_is_decided_once_and_the_counts_follow(me: Visitor, slug: str, decision: str) -> None:
     found = me.get(path(slug, "chain-results"))
@@ -651,10 +682,11 @@ def test_customize_tells_the_same_story(me: Visitor, slug: str) -> None:
     before = approvals()
     assert before["by_board"] == card["metrics"][0]["value"]["value"] > 0
     assert before["waiting"] == me.get(path(slug, "chain-results"))["undecided"]
-    one = next(r for r in me.get(path(slug, "chain-results"))["results"] if r["review"]["decision"] is None)
-    me.post(path(slug, f"chain-results/{one['id']}/decide"), {"decision": "accepted"})
-    after = approvals()
-    assert (after["by_people"], after["waiting"]) == (before["by_people"] + 1, before["waiting"] - 1)
+    one = me.get(path(slug, "chain-results"))["results"][0]
+    if before["waiting"]:  # what waits comes first
+        me.post(path(slug, f"chain-results/{one['id']}/decide"), {"decision": "accepted"})
+        after = approvals()
+        assert (after["by_people"], after["waiting"]) == (before["by_people"] + 1, before["waiting"] - 1)
 
     built = me.get(path(slug, "profile"))
     mine = next(p for p in me.get("connections")["projects"] if p["slug"] == slug)

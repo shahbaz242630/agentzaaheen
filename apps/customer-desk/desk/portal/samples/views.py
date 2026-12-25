@@ -157,7 +157,7 @@ def notifications(story: Story) -> list[Json]:
         {
             "workspace": story.about.id, "workspace_name": story.about.name,
             "agent_id": story.agent_id(task.role), "agent_title": story.agent[task.role].title,
-            "task_id": task.id, "task": task.words[:BELL_CHARS],
+            "task_id": task.id, "task": (task.answers[0].title if task.answers else task.words)[:BELL_CHARS],
             "state": "failed" if task.failed else "finished", "finished_at": _iso(task.finished),
         }
         for task in story.unseen()
@@ -199,7 +199,8 @@ def _short(answer: Answer) -> list[Json]:
 
 
 def results(story: Story) -> Json:
-    """The Proposals tab's results, with the tries the Board sent back."""
+    """The Proposals tab's results, with the tries the Board sent back. What waits comes first."""
+    ordered = sorted(story.results, key=lambda r: r.decision is not None)
 
     def tried(result: Result, n: int, one: Looked) -> Json:
         return {
@@ -216,7 +217,7 @@ def results(story: Story) -> Json:
             "untrusted": _answer(r.answer)["untrusted"], "review": _result_review(r),
             "round": len(r.earlier) + 1, "earlier": [tried(r, n, one) for n, one in enumerate(r.earlier)],
         }
-        for r in story.results
+        for r in ordered
     ]}  # fmt: skip
 
 
@@ -277,7 +278,7 @@ def proposals(story: Story) -> Json:
         reached = {"sent": "yes", "failed": "no"}.get(state)
         found.append({
             "id": story.id("proposal", one.key), "run_id": story.id("proposal-run", one.key),
-            "tool": f"mcp.{one.tool}", "server": one.server, "server_tool": one.tool,
+            "tool": one.tool, "server": one.server, "server_tool": one.tool,
             "arguments": dict(one.arguments), "status": state, "held": one.held, "tainted": one.outside,
             "approved_at": _iso(ended) if state in {"sent", "failed"} else None, "finished_at": _iso(ended),
             "outcome": outcome, "created_at": _iso(made), "reached": reached,
@@ -429,17 +430,17 @@ def _minutes(story: Story) -> Json:
     """The Board Secretary's weekly minutes: counts, written by code."""
     at = story.clock.last_meeting(story.opened)
     week = week_on_board(story, at)
-    accepted, back = story.board_did(at - timedelta(days=7), at)
+    since = at - timedelta(days=7)
+    accepted, _ = story.board_did(since, at)
     lines = [
         f"Weekly meeting minutes for {story.about.name}, week to {at:%a} {at.day} {at:%b} "
         "(the Board Secretary, written by code).",
         f"{plural(week['messages'], 'message')} in {plural(week['conversations'], 'conversation')}, "
         f"{week['started']} new.",
     ]
-    if accepted or back:
-        lines.append(
-            f"The Board accepted {plural(accepted, 'result')} and sent work back {plural(back, 'time')}."
-        )
+    if accepted:
+        lines.append(f"The Board accepted {plural(accepted, 'result')} without you.")
+    lines += [f"It sent back “{name}”: {why}" for name, why in story.sent_back(since, at)]
     if week["waiting"]:
         verb = "waits" if week["waiting"] == 1 else "wait"
         lines.append(f"{plural(week['waiting'], 'request')} still {verb} for an answer.")
