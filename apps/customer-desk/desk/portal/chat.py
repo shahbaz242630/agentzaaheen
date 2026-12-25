@@ -81,39 +81,6 @@ def _choices(world: World) -> dict[str, Choice]:
     return {one.id: one for one in world.chat.choices}
 
 
-def models(world: World) -> Json:
-    """The chat's models (``ModelList``), each only as far as it is really there.
-
-    The page's rule is one default, and a local one: the private model on the owner's own server. In this
-    demo it is not connected, and Claude answers. The list says exactly that; the demo's page picks the
-    first one that can answer (``ui/src/ChatPanel.tsx``).
-    """
-    found = _choices(world)
-    claude, own = found.get("claude"), found.get("private")
-    listed = [
-        {
-            "id": "private", "label": "Private AI (your own server)", "where": "local",
-            "available": own is not None and own.model is not None, "default": True,
-            "note": "The same agents run on a model on your own server, by a setting. "
-            + ("It answers here." if own and own.model else "It is not connected in this public demo."),
-        }
-    ]  # fmt: skip
-    if claude is not None:
-        real = claude.model is not None
-        note = (
-            "Scripted answers for trying the page: no real AI answers here."
-            if world.fake_model
-            else "Claude, by Anthropic, answers in this demo. Your question and the made-up facts go to it."
-        )
-        listed.append({
-            "id": "claude", "label": claude.name, "where": "cloud", "available": real, "default": False,
-            "note": note if real else "Not used on this server.",
-        })  # fmt: skip
-    return {
-        "models": [{**one, "provider": None, "needs_key": False, "needs_notice": False} for one in listed]
-    }
-
-
 # ---- what each chat knows
 
 

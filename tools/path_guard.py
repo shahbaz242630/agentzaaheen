@@ -85,8 +85,8 @@ ALLOWED: tuple[str, ...] = (
     "deploy/schedule/agentzaaheen-backup.service",
     "deploy/schedule/agentzaaheen-backup.timer",
     "deploy/schedule/com.agentzaaheen.backup.plist",
-    # Customer Desk, the judges' demo (ADR-SEC-025; approved by the Chairman, 24 Dec 2026): its code, its
-    # page and the page's fonts with their licences. Exact names where a business file could follow.
+    # Customer Desk, the judges' demo (ADR-SEC-025; approved by the Chairman, 24 Dec 2026): its code and
+    # what it adds to the dashboard's own page. Exact names where a business file could follow.
     "apps/customer-desk/desk/*.py",
     "apps/customer-desk/desk/portal/*.py",
     "apps/customer-desk/desk/portal/live/*.py",
@@ -103,14 +103,6 @@ ALLOWED: tuple[str, ...] = (
     "apps/customer-desk/deploy/Dockerfile",
     "apps/customer-desk/deploy/Dockerfile.dockerignore",
     "apps/customer-desk/deploy/compose.yaml",
-    "apps/customer-desk/web/index.html",
-    "apps/customer-desk/web/app.css",
-    "apps/customer-desk/web/favicon.svg",
-    "apps/customer-desk/web/js/*.js",
-    "apps/customer-desk/web/fonts/*.woff2",
-    "apps/customer-desk/web/fonts/karla-OFL.txt",
-    "apps/customer-desk/web-dev/*.js",
-    "apps/customer-desk/web-dev/*.mjs",
     # Project and tool configuration
     "pyproject.toml",
     "uv.lock",

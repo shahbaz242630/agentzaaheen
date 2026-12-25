@@ -22,7 +22,6 @@ notes/
 *.xlsx
 *.html
 !apps/dashboard/index.html
-!apps/customer-desk/web/index.html
 !apps/customer-desk/ui/index.html
 HANDOFF*
 PRD*

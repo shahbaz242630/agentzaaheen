@@ -1,4 +1,7 @@
-"""The whole platform with an honest label on every part: the one table the page reads.
+"""The whole platform with an honest label on every part.
+
+:data:`ABILITIES` is what the page shows under "What works today". :data:`AREAS` and :data:`CONNECTIONS`
+are what the scout chooses from. The labels mean the same in all three:
 
 - **works_now**: a visitor can press it in this demo, and it has tests. ``routes`` names where;
   a test calls each of them, so nothing can be called working that is not there.
@@ -41,7 +44,7 @@ AREAS: tuple[Item, ...] = (
     Item(
         "customers", "Customers", "works_now",
         "Reads and sorts every email, looks facts up and writes replies for your yes.",
-        "A buyer writes at 02:40 with a deadline. In the morning the reply is ready.",
+        "A buyer writes at 02:40 with a deadline. The reply is ready before you open the shop.",
         routes=(
             ("POST", "/api/run"), ("POST", "/api/emails/x/prepare"), ("POST", "/api/proposals/x/approve"),
         ),
@@ -61,14 +64,14 @@ AREAS: tuple[Item, ...] = (
     ),
     Item(
         "analytics", "Analytics", "works_now",
-        "Writes the morning report: what was done, what waits, what it cost.",
+        "Writes the daily report: what was done, what waits, what it cost.",
         "Two replies and one website fix wait for you. One email is severe.",
         routes=(("POST", "/api/run"), ("GET", "/api/desk")), job="report",
     ),
     Item(
         "code", "Code", "being_built",
         "Reviews changes to your code and explains why a build failed.",
-        "The build broke at night. The report names the step and the likely cause.",
+        "A build broke. The report names the step and the likely cause.",
         "Reviews and explanations run on our platform, not in this demo. Writing the fix comes next.",
     ),
     Item(
@@ -85,7 +88,7 @@ AREAS: tuple[Item, ...] = (
     Item(
         "tenders", "Tenders and quotations", "planned",
         "Puts a quotation together from your price list before the deadline.",
-        "200 bowls asked for at night, a complete quotation waiting at seven.",
+        "200 bowls asked for, a complete quotation waiting within the hour.",
     ),
     Item(
         "live_pricing", "Live pricing", "planned",
@@ -116,18 +119,76 @@ CONNECTIONS: tuple[Item, ...] = (
          (("POST", "/api/connections/price_list"), ("POST", "/api/files/sample"))),
     _ours("gmail", "Gmail", "Reads and answers a Gmail inbox.", "Your real inbox instead of the sample."),
     _ours("outlook", "Outlook", "Reads and answers an Outlook inbox.", "The same, for Microsoft mail."),
-    _ours("github", "GitHub", "Reads code, changes and builds.", "Why last night's build failed."),
+    _ours("github", "GitHub", "Reads code, changes and builds.", "Why the last build failed."),
     _ours("supabase", "Supabase", "Reads the health of an app's database.", "Is the database answering?"),
     _ours("stripe", "Stripe", "Reads payments and subscriptions.", "What came in this week."),
     _ours("paddle", "Paddle", "Reads payments and subscriptions.", "Who cancelled, and how many renewed."),
     _ours("uptime", "Uptime", "Asks your addresses whether they answer.", "The app was away for 4 minutes."),
     _ours("health_checks", "Health checks", "Notices when a job stops reporting.", "The backup did not run."),
     Item("vercel", "Vercel", "planned", "Reads deployments.", "Which release is live, and since when."),
-    Item("grafana", "Grafana", "planned", "Reads your dashboards.", "The one number that moved at night."),
+    Item("grafana", "Grafana", "planned", "Reads your dashboards.", "The one number that moved."),
     Item("social_media", "Social media", "planned", "Publishes approved posts.",
          "The news post on your channels."),
     Item("online_shops", "Online shops", "planned", "Reads orders and stock from a shop.",
          "Real orders instead of the sample."),
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Ability:
+    """One line under "What works today"."""
+
+    id: str
+    name: str
+    label: Label
+    what: str
+    routes: tuple[tuple[str, str], ...] = ()  # as for an :class:`Item`
+
+
+ABILITIES: tuple[Ability, ...] = (
+    Ability("board", "The Board's chat", "works_now",
+            "Ask about the business, or tell it what to do. It answers from the business's own facts.",
+            (("POST", "/api/desk/chat"),)),
+    Ability("agents", "Asking agents", "works_now",
+            "Set one agent to work, or all of them. You see each step and what it cost.",
+            (("POST", "/api/run"),)),
+    Ability("scout", "The scout", "works_now",
+            "Reads what the business wrote about itself and suggests which agents to start with.",
+            (("POST", "/api/setup/start"),)),
+    Ability("website", "Website check", "works_now",
+            "Reads every page and compares it with your price list. A fix goes on the page after your yes.",
+            (("POST", "/api/run"), ("GET", "/shop/"))),
+    Ability("posts", "Posts", "works_now",
+            "Writes a short post from your own facts. It goes on the news page after your yes.",
+            (("POST", "/api/run"), ("GET", "/shop/news"))),
+    Ability("inbox", "Inbox", "works_now",
+            "Sorts every email, looks the facts up and writes replies for your yes.",
+            (("POST", "/api/run"), ("POST", "/api/proposals/x/approve"))),
+    Ability("reports", "Reports", "works_now",
+            "Says what was done, what waits for you and what it cost.",
+            (("POST", "/api/run"), ("GET", "/api/desk"))),
+    Ability("lessons", "Lessons", "works_now",
+            "Your corrections become lessons. An agent uses one only after you accept it.",
+            (("POST", "/api/emails/x/not-important"), ("POST", "/api/lessons/x"))),
+    Ability("files", "Files", "works_now",
+            "Bring a file, such as a price list, and the agents work with it.",
+            (("POST", "/api/files/sample"),)),
+    Ability("gmail", "Gmail", "being_built", "Reads a Gmail inbox and prepares the replies."),
+    Ability("outlook", "Outlook", "being_built", "The same for an Outlook or Microsoft 365 mailbox."),
+    Ability("github", "GitHub", "being_built", "Reads code, changes and builds, and opens a pull request."),
+    Ability("supabase", "Supabase", "being_built", "Watches the health of an app's database."),
+    Ability("stripe", "Stripe", "being_built", "Reads payments, refunds and subscriptions."),
+    Ability("paddle", "Paddle", "being_built", "Reads payments, refunds and subscriptions."),
+    Ability("uptime", "Uptime", "being_built", "Asks your addresses if they answer, and tells you when not."),
+    Ability("health_checks", "Health checks", "being_built", "Notices when a regular job stops reporting."),
+    Ability("code_review", "Code review", "being_built",
+            "Reviews changes to your code and explains why a build failed."),
+    Ability("private_models", "Private AI models", "being_built",
+            "The same agents on a model on your own server, so your data stays with you."),
+    Ability("writing_code", "Writing code", "planned", "One agent writes the fix, another one reviews it."),
+    Ability("social", "Social media and ads", "planned", "Prepares posts and small campaigns for your yes."),
+    Ability("tenders", "Tenders", "planned", "Puts a quotation together from your price list, in time."),
+    Ability("live_pricing", "Live pricing", "planned", "Follows supplier prices and proposes your new ones."),
 )  # fmt: skip
 
 WORKING_AREAS = tuple(item.id for item in AREAS if item.label == "works_now")
@@ -147,4 +208,11 @@ def _shown(items: tuple[Item, ...]) -> list[dict[str, str | None]]:
 def shown() -> dict[str, object]:
     """The table as the page gets it."""
     labels = [{"id": label, "name": name} for label, name in LABELS]
-    return {"labels": labels, "areas": _shown(AREAS), "connections": _shown(CONNECTIONS)}
+    return {
+        "labels": labels,
+        "areas": _shown(AREAS),
+        "connections": _shown(CONNECTIONS),
+        "abilities": [
+            {"id": one.id, "name": one.name, "label": one.label, "what": one.what} for one in ABILITIES
+        ],
+    }

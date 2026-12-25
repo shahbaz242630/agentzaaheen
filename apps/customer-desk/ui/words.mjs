@@ -1,6 +1,14 @@
-// Sentences of the real page that would not be true in the demo, each with the one that is. The page's source
-// stays as it is; the build puts these in, and stops if a sentence is not there any more.
+// Sentences of the real page that would not be true in the demo, each with the one that is (and how often it is
+// there, when not once). The build puts them in and counts them, as with the other patches (build.mjs).
 export const WORDS = {
+  // The real chat starts with the private model on the owner's own server. In the demo that one is not connected,
+  // so the box starts with the first model that can answer: Claude, shown as the cloud model it is.
+  "components/ChatPanel.tsx": [
+    [
+      'const fallback = models.find((m) => m.default && m.where === "local");',
+      "const fallback = models.find((m) => m.available) ?? models.find((m) => m.default);",
+    ],
+  ],
   "components/AgentTasks.tsx": [
     [
       "A local model can take 10 to 20 minutes for a research task. You can leave this page.",
@@ -61,30 +69,3 @@ export const WORDS = {
     ],
   ],
 };
-
-// A vite plugin: the sentences above, in the dashboard's own files only.
-export function demoWords(folder) {
-  const left = new Set(Object.keys(WORDS));
-  return {
-    name: "demo-words",
-    enforce: "pre",
-    transform(code, id) {
-      const path = id.split("?")[0];
-      if (!path.startsWith(`${folder}/`)) return null;
-      const name = path.slice(folder.length + 1);
-      const pairs = WORDS[name];
-      if (pairs === undefined) return null;
-      left.delete(name);
-      let text = code.replaceAll("\r\n", "\n");
-      for (const [from, to, times = 1] of pairs) {
-        const found = text.split(from).length - 1;
-        if (found !== times) this.error(`${name}: found ${found} times, not ${times}: ${from}`);
-        text = text.replaceAll(from, () => to);
-      }
-      return { code: text, map: null };
-    },
-    buildEnd(problem) {
-      if (problem === undefined && left.size > 0) this.error(`Never seen: ${[...left].join(", ")}`);
-    },
-  };
-}

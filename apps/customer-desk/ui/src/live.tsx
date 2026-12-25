@@ -2,6 +2,8 @@
 // seconds, so the page listens to the demo's own events and is told when an agent got further.
 import { useSyncExternalStore } from "react";
 
+import { useSignedIn } from "./signedIn";
+
 const PULSE = "/api/workspaces/desert-rose/pulse";
 const QUIET_MS = 700; // several steps close together are one change
 
@@ -51,4 +53,14 @@ function subscribe(listener: () => void): () => void {
 // A number that goes up each time an agent got further.
 export function useRound(): number {
   return useSyncExternalStore(subscribe, () => round);
+}
+
+function Listening() {
+  useRound();
+  return null;
+}
+
+// Listens on every page while the demo is open, so Home and the bell follow too.
+export function Follow() {
+  return useSignedIn() ? <Listening /> : null;
 }

@@ -584,8 +584,9 @@ def _chat_choices(
     claude = model if settings.model == "claude" else None
     own = private if claude else model
     name = "Scripted answers, not a real AI" if fake else "Claude"
+    cloud = None if fake else "In the cloud, by Anthropic. Your question and the made-up facts go to it."
     return [
-        chat.Choice("claude", name, "works_now", None if claude else "Not used on this server.", claude),
+        chat.Choice("claude", name, "works_now", cloud if claude else "Not used on this server.", claude),
         chat.Choice("private", "Private AI on your own server", "works_now" if own else "being_built",
                     None if own else note, own),
         chat.Choice("other", "Other AI models", "planned", "More to choose from, by the same setting."),

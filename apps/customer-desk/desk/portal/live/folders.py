@@ -77,10 +77,9 @@ def mine_only(desk_id: str, wanted: str) -> None:
 
 
 def _close(tx: Tx, desk_id: str, now: datetime) -> None:
-    """The agents may not read the folder any more, so the price list goes too."""
+    """The agents may not read the folder any more, so every file in it goes: nothing of it is used again."""
     for row in files.all_of(tx, desk_id):
-        if row["source"] == "sample":
-            files.remove(tx, desk_id, row["id"], now)
+        files.remove(tx, desk_id, row["id"], now)
     state.keep(tx, desk_id, FOLDER, "off")
 
 

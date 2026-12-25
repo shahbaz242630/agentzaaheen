@@ -19,8 +19,8 @@ def folder_id(desk_id: str) -> str:
 
 
 def folder_on(tx: Tx, desk_id: str) -> bool:
-    """Whether the agents may read the folder."""
-    return bool(state.read(tx, desk_id, FOLDER) != "off")
+    """Whether the agents may read the folder. Bringing a file opens it again."""
+    return bool(state.read(tx, desk_id, FOLDER) != "off" or files.all_of(tx, desk_id))
 
 
 def fill_folder(tx: Tx, desk_id: str, now: datetime) -> None:
