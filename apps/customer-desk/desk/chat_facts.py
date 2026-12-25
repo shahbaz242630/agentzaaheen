@@ -11,19 +11,20 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 from agentzaaheen.core.llm_gateway.email_triage import fenced
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import files, seed, site
+from desk import board, files, seed, site
 from desk.actions import Order
 from desk.config import MICRO
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
 from desk.words import SHOP_ZONE, day_text
 
-MAX_EMAILS, MAX_BODY, MAX_HISTORY = 25, 600, 15
-_NIGHT, _DAY = 22, 7  # the hours nobody is at work
+MAX_EMAILS, MAX_BODY, MAX_HISTORY, MAX_BOARD = 25, 600, 15, 3
+_LATE, _EARLY = 22, 7  # the hours nobody is at work
 STATES = {
     "new": "not handled yet",
     "working": "being worked on",
@@ -114,7 +115,8 @@ def _counts(rows: Sequence[Row]) -> str:
         "; ".join(f"{number} {state}" for state, number in states.items()) or "none",
         "by level: " + (", ".join(f"{levels[name]} {name}" for name in sorted(levels)) or "none sorted yet"),
         f"{urgent} high or severe",
-        f"{sum(hour >= _NIGHT or hour < _DAY for hour in hours)} came at night, between 22:00 and 7:00",
+        f"{sum(hour >= _LATE or hour < _EARLY for hour in hours)} came between 22:00 and 7:00, "
+        "when nobody was at work",
         "more than one from the same sender: "
         + (", ".join(f"{number} from {name}" for name, number in senders.items() if number > 1) or "none"),
     ]
@@ -186,6 +188,19 @@ def _waiting(tx: Tx, desk_id: str) -> str:
     )
 
 
+def _board(read: list[dict[str, Any]]) -> str:
+    """How many drafts the Board read and sent back, and its last points."""
+    seen = [one for one in read if one["verdict"] != board.LEFT_OUT]
+    back = [one for one in seen if one["verdict"] == board.NEEDS_CHANGES]
+    if not seen:
+        return ""
+    last = [f'"{one["title"][:60]}": {" ".join(one["points"])}' for one in back[:MAX_BOARD]]
+    points = (
+        f" Its last points: {' | '.join(line for line in last if not injection_signs(line))}" if last else ""
+    )
+    return f"The Board, a second look before you, read {len(seen)} drafts and sent {len(back)} back.{points}"
+
+
 def _work(tx: Tx, desk_id: str) -> list[Known]:
     used = usage_of(tx, desk_id)
     cost = (
@@ -193,14 +208,14 @@ def _work(tx: Tx, desk_id: str) -> list[Known]:
         f"{used.calls} AI calls."
     )
     last = tx.one("SELECT * FROM last_run WHERE desk_id = ?", desk_id)
-    night = (
-        "The night's work is 4 jobs in this order: read and sort the inbox and write replies; check the "
+    work = (
+        "The work is 4 jobs in this order: read and sort the inbox and write replies; check the "
         "website; write 1 post; write the report. Replies, website fixes and the post then wait for your yes."
     )
     if last is None:
-        night += " It has not run yet on this desk, so no email is sorted and nothing is written."
+        work += " It has not run yet on this desk, so no email is sorted and nothing is written."
     else:
-        night += (
+        work += (
             f" The last run ({last['jobs']}) ended {_when(last['ended_at'])}. From start to end it took "
             f"{last['seconds']:.0f} seconds, cost {_money(last['cost_micro'])} and made "
             f"{last['calls']} AI calls."
@@ -211,18 +226,18 @@ def _work(tx: Tx, desk_id: str) -> list[Known]:
     )
     found = [
         Known("cost", cost, "What it cost", "usage"),
-        Known("night", night, "The night's work", "report"),
+        Known("work", work, "The work", "report"),
     ]
     found.append(Known("waiting", _waiting(tx, desk_id), "What waits for you", "report"))
+    if (read := board.reviews(tx, desk_id)) and (told := _board(read)):
+        found.append(Known("board", told, "What the Board said", "board", outside=True))
     if jobs:
         found.append(Known("jobs", f"Jobs done: {jobs}.", "The jobs", "report"))
     report = tx.one("SELECT data FROM reports WHERE desk_id = ?", desk_id)
     if report is not None:
         data = json.loads(report["data"])
         lines = " ".join(line["text"] for part in ("done", "waiting", "found") for line in data[part])
-        found.append(
-            Known("report", f"The last report: {lines}", "The morning report", "report", outside=True)
-        )
+        found.append(Known("report", f"The last report: {lines}", "The daily report", "report", outside=True))
     history = tx.all(
         "SELECT text, by FROM history WHERE desk_id = ? ORDER BY id DESC LIMIT ?", desk_id, MAX_HISTORY
     )

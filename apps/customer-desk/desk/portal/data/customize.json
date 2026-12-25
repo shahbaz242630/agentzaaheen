@@ -1,0 +1,676 @@
+{
+ "reads": {
+  "claude-key": {
+   "switches": true,
+   "vault": true,
+   "saved": true,
+   "saved_at": "ago:41d"
+  },
+  "openai-key": {
+   "switches": true,
+   "vault": true,
+   "saved": false,
+   "saved_at": null
+  },
+  "server-token": {
+   "switches": true,
+   "vault": true,
+   "saved": false,
+   "saved_at": null
+  },
+  "model-key": {
+   "switches": true,
+   "vault": true,
+   "saved": true,
+   "saved_at": "ago:33d"
+  },
+  "passkey": {
+   "enrolled": true,
+   "enrolment_open": false,
+   "first_run_open": false,
+   "set_up_at": "ago:41d",
+   "keeps_others": false
+  },
+  "alert-keys": {
+   "switches": true,
+   "vault": true,
+   "settings": [
+    {
+     "setting": "ntfy",
+     "saved": true,
+     "ends_with": null,
+     "saved_at": "ago:40d",
+     "from_credential": false,
+     "changed": false
+    },
+    {
+     "setting": "healthchecks",
+     "saved": true,
+     "ends_with": null,
+     "saved_at": "ago:40d",
+     "from_credential": false,
+     "changed": false
+    },
+    {
+     "setting": "checker",
+     "saved": false,
+     "ends_with": null,
+     "saved_at": null,
+     "from_credential": false,
+     "changed": false
+    }
+   ]
+  },
+  "service-keys": {
+   "switches": true,
+   "vault": true,
+   "settings": [
+    {
+     "setting": "exa",
+     "saved": true,
+     "ends_with": null,
+     "saved_at": "ago:38d",
+     "from_credential": false,
+     "changed": false,
+     "testable": false
+    },
+    {
+     "setting": "tavily",
+     "saved": false,
+     "ends_with": null,
+     "saved_at": null,
+     "from_credential": false,
+     "changed": false,
+     "testable": false
+    },
+    {
+     "setting": "healthchecks",
+     "saved": true,
+     "ends_with": null,
+     "saved_at": "ago:38d",
+     "from_credential": false,
+     "changed": false,
+     "testable": true
+    },
+    {
+     "setting": "traces",
+     "saved": false,
+     "ends_with": null,
+     "saved_at": null,
+     "from_credential": false,
+     "changed": false,
+     "testable": false
+    }
+   ]
+  },
+  "members": {
+   "switches": true,
+   "tenant_role": "owner",
+   "workspaces": [
+    {
+     "slug": "desert-rose",
+     "name": "Desert Rose Trading",
+     "role": "owner"
+    },
+    {
+     "slug": "palm-grove",
+     "name": "Palm Grove Pharmacies",
+     "role": "owner"
+    },
+    {
+     "slug": "trailmate",
+     "name": "Trailmate",
+     "role": "owner"
+    },
+    {
+     "slug": "clearwater",
+     "name": "Clearwater Accounting",
+     "role": "owner"
+    }
+   ],
+   "people": [
+    {
+     "ref": "00000000-0000-4000-8000-000000000001",
+     "name": "Owner",
+     "disabled": false,
+     "you": true,
+     "roles": [
+      {
+       "workspace": null,
+       "workspace_name": null,
+       "role": "owner"
+      }
+     ]
+    },
+    {
+     "ref": "00000000-0000-4000-8000-000000000002",
+     "name": "Mariam (operations)",
+     "disabled": false,
+     "you": false,
+     "roles": [
+      {
+       "workspace": null,
+       "workspace_name": null,
+       "role": "admin"
+      }
+     ]
+    },
+    {
+     "ref": "00000000-0000-4000-8000-000000000003",
+     "name": "Omar (shop floor)",
+     "disabled": false,
+     "you": false,
+     "roles": [
+      {
+       "workspace": "desert-rose",
+       "workspace_name": "Desert Rose Trading",
+       "role": "member"
+      }
+     ]
+    },
+    {
+     "ref": "00000000-0000-4000-8000-000000000004",
+     "name": "Leena (branch lead)",
+     "disabled": false,
+     "you": false,
+     "roles": [
+      {
+       "workspace": "palm-grove",
+       "workspace_name": "Palm Grove Pharmacies",
+       "role": "admin"
+      },
+      {
+       "workspace": "clearwater",
+       "workspace_name": "Clearwater Accounting",
+       "role": "viewer"
+      }
+     ]
+    },
+    {
+     "ref": "00000000-0000-4000-8000-000000000005",
+     "name": "Jonas (accountant)",
+     "disabled": false,
+     "you": false,
+     "roles": [
+      {
+       "workspace": "clearwater",
+       "workspace_name": "Clearwater Accounting",
+       "role": "member"
+      }
+     ]
+    },
+    {
+     "ref": "00000000-0000-4000-8000-000000000006",
+     "name": "Priya (left the team)",
+     "disabled": true,
+     "you": false,
+     "roles": []
+    }
+   ],
+   "invites": [
+    {
+     "ref": "00000000-0000-4000-8000-000000000007",
+     "role": "viewer",
+     "workspace": "palm-grove",
+     "workspace_name": "Palm Grove Pharmacies",
+     "created_by_name": "Mariam (operations)",
+     "created_at": "ago:6h",
+     "expires_at": "in:66h"
+    }
+   ]
+  },
+  "mcp": {
+   "available": true,
+   "servers": [
+    {
+     "name": "parcel-tracker",
+     "url": "https://mcp.parcels.example/mcp",
+     "status": "approved",
+     "added_at": "ago:21d",
+     "test": {
+      "at": "ago:3h",
+      "outcome": "mcp.listed",
+      "server_name": "Parcel tracker",
+      "tools": [
+       {
+        "name": "find_parcel",
+        "description": "Where a parcel is now, by its tracking number."
+       },
+       {
+        "name": "delivery_days",
+        "description": "How many days a delivery to a city takes."
+       },
+       {
+        "name": "book_pickup",
+        "description": "Asks the courier to collect a parcel."
+       }
+      ],
+      "skipped": 0,
+      "fingerprint": "hex:parcel"
+     },
+     "approval": {
+      "at": "ago:20d",
+      "fingerprint": "hex:parcel",
+      "read_only": [
+       "find_parcel",
+       "delivery_days"
+      ]
+     },
+     "key_saved_at": null
+    },
+    {
+     "name": "exchange-rates",
+     "url": "https://rates.example/mcp",
+     "status": "requested",
+     "added_at": "ago:26h",
+     "test": {
+      "at": "ago:25h",
+      "outcome": "mcp.listed",
+      "server_name": "Exchange rates",
+      "tools": [
+       {
+        "name": "todays_rate",
+        "description": "The rate between two currencies today."
+       },
+       {
+        "name": "past_rate",
+        "description": "The rate between two currencies on a past day."
+       }
+      ],
+      "skipped": 0,
+      "fingerprint": "hex:rates"
+     },
+     "approval": null,
+     "key_saved_at": null
+    }
+   ]
+  },
+  "plugins/custom": {
+   "available": true,
+   "max_bytes": 5242880,
+   "plugins": [
+    {
+     "name": "gulf-customer-care",
+     "description": "Wording for customers in the Gulf: replies in Arabic, and prices nobody misreads.",
+     "version": "0.3.0",
+     "layout": "claude",
+     "fingerprint": "hex:gulf-customer-care",
+     "size": 2140,
+     "status": "approved",
+     "added_at": "ago:17d",
+     "files": 3,
+     "skills": 2,
+     "mcp_web": 0,
+     "mcp_command": 0,
+     "hooks": false,
+     "scripts": 0,
+     "approved_skills": [
+      "arabic-replies",
+      "price-wording"
+     ],
+     "approved_at": "ago:16d"
+    }
+   ]
+  },
+  "model-hosts": {
+   "switches": true,
+   "hosts": [
+    {
+     "label": "claude",
+     "kind": "anthropic",
+     "host": "api.anthropic.com",
+     "trust": "cloud",
+     "uses": [
+      "chat"
+     ],
+     "jobs": [
+      "level3",
+      "level4"
+     ],
+     "context_tokens": 200000,
+     "embed_dims": null,
+     "verdict": "model_host.passed",
+     "tested_at": "ago:20h",
+     "warnings": [],
+     "data_allowed": false,
+     "known_cloud": true,
+     "imported": false
+    },
+    {
+     "label": "office-server",
+     "kind": "openai_compatible",
+     "host": "models.office.example",
+     "trust": "private",
+     "uses": [
+      "chat",
+      "embed"
+     ],
+     "jobs": [
+      "level2",
+      "level2b",
+      "embed"
+     ],
+     "context_tokens": 32768,
+     "embed_dims": 1024,
+     "verdict": "model_host.passed",
+     "tested_at": "ago:20h",
+     "warnings": [],
+     "data_allowed": true,
+     "known_cloud": false,
+     "imported": false
+    },
+    {
+     "label": "office-search",
+     "kind": "searxng",
+     "host": "search.office.example",
+     "trust": "private",
+     "uses": [
+      "search"
+     ],
+     "jobs": [
+      "search"
+     ],
+     "context_tokens": null,
+     "embed_dims": null,
+     "verdict": "model_host.passed",
+     "tested_at": "ago:20h",
+     "warnings": [],
+     "data_allowed": true,
+     "known_cloud": false,
+     "imported": false
+    }
+   ],
+   "rereading": null
+  },
+  "name-check": {
+   "switches": true,
+   "on": true,
+   "explains": "Agents' findings and reply drafts are checked for your customers' names. Names are turned into codes at once; this list never keeps the names themselves. A reply may still greet its own recipient by the name they gave in their email.",
+   "projects": [
+    {
+     "slug": "desert-rose",
+     "name": "Desert Rose Trading",
+     "prints": 14,
+     "refreshed_at": "ago:5h",
+     "sources": [],
+     "email_at": "ago:2h",
+     "typed_at": null
+    },
+    {
+     "slug": "palm-grove",
+     "name": "Palm Grove Pharmacies",
+     "prints": 2316,
+     "refreshed_at": "ago:5h",
+     "sources": [
+      {
+       "source": "stripe",
+       "label": "Stripe",
+       "ok": true,
+       "outcome": "names.read",
+       "said": "Read 2,298 names.",
+       "names": 2298,
+       "new": 11
+      }
+     ],
+     "email_at": "ago:3h",
+     "typed_at": null
+    },
+    {
+     "slug": "trailmate",
+     "name": "Trailmate",
+     "prints": 640,
+     "refreshed_at": "ago:5h",
+     "sources": [
+      {
+       "source": "revenuecat",
+       "label": "RevenueCat",
+       "ok": true,
+       "outcome": "names.none",
+       "said": "It holds no names.",
+       "names": 0,
+       "new": 0
+      }
+     ],
+     "email_at": null,
+     "typed_at": null
+    },
+    {
+     "slug": "clearwater",
+     "name": "Clearwater Accounting",
+     "prints": 187,
+     "refreshed_at": "ago:5h",
+     "sources": [],
+     "email_at": "ago:1h",
+     "typed_at": "ago:12d"
+    }
+   ],
+   "codes": 3157,
+   "replies_held": false,
+   "no_names_at": null
+  },
+  "assignments": {
+   "available": true,
+   "checked": true,
+   "count": 0,
+   "groups": [],
+   "projects": []
+  },
+  "connections/import": {
+   "available": true,
+   "ready": 0,
+   "offers": []
+  }
+ },
+ "reviews": {
+  "gulf-customer-care": {
+   "name": "gulf-customer-care",
+   "description": "Wording for customers in the Gulf: replies in Arabic, and prices nobody misreads.",
+   "version": "0.3.0",
+   "layout": "claude",
+   "fingerprint": "hex:gulf-customer-care",
+   "size": 2140,
+   "files": [
+    {
+     "path": ".claude-plugin/plugin.json",
+     "size": 51,
+     "sha256": "hex:.claude-plugin/plugin.json",
+     "kind": "manifest",
+     "text": "{\"name\": \"gulf-customer-care\", \"version\": \"0.3.0\"}\n"
+    },
+    {
+     "path": "skills/arabic-replies/SKILL.md",
+     "size": 206,
+     "sha256": "hex:skills/arabic-replies/SKILL.md",
+     "kind": "skill",
+     "text": "---\nname: arabic-replies\ndescription: How to greet, thank and close in Arabic when a customer writes in Arabic.\n---\nAnswer in the language the customer used. Greet by name. Keep prices and dates in digits.\n"
+    },
+    {
+     "path": "skills/price-wording/SKILL.md",
+     "size": 177,
+     "sha256": "hex:skills/price-wording/SKILL.md",
+     "kind": "skill",
+     "text": "---\nname: price-wording\ndescription: How to write prices, tax and delivery cost so nobody is surprised.\n---\nSay the price, then the tax, then the delivery. Never round a price.\n"
+    }
+   ],
+   "skills": [
+    {
+     "folder": "skills/arabic-replies",
+     "id": "arabic-replies",
+     "description": "How to greet, thank and close in Arabic when a customer writes in Arabic.",
+     "invocation": "auto",
+     "requires": [],
+     "fingerprint": "hex:arabic-replies",
+     "problem": null
+    },
+    {
+     "folder": "skills/price-wording",
+     "id": "price-wording",
+     "description": "How to write prices, tax and delivery cost so nobody is surprised.",
+     "invocation": "auto",
+     "requires": [],
+     "fingerprint": "hex:price-wording",
+     "problem": null
+    }
+   ],
+   "mcp_servers": [],
+   "hooks": false,
+   "scripts": 0
+  }
+ },
+ "services": {
+  "github": "probe",
+  "stripe": "probe",
+  "paddle": "probe",
+  "revenuecat": "unavailable",
+  "supabase": "unavailable",
+  "uptime": "none",
+  "healthchecks": "probe",
+  "gmail": "scopes",
+  "outlook": "scopes"
+ },
+ "connections": [
+  {
+   "slug": "desert-rose",
+   "name": "Desert Rose Trading",
+   "also": [],
+   "uses": [
+    {
+     "connector": "gmail",
+     "address": "hello@desert-rose.example.com",
+     "read": 10,
+     "classes": null
+    },
+    {
+     "connector": "uptime",
+     "settings": {
+      "urls": [
+       "https://www.desert-rose.example.com"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "slug": "palm-grove",
+   "name": "Palm Grove Pharmacies",
+   "also": [
+    "availability",
+    "expiry"
+   ],
+   "uses": [
+    {
+     "connector": "stripe",
+     "key_ends": "in:74d"
+    },
+    {
+     "connector": "uptime",
+     "settings": {
+      "urls": [
+       "https://www.palm-grove.example.com",
+       "https://book.palm-grove.example.com"
+      ]
+     }
+    },
+    {
+     "connector": "outlook",
+     "address": "care@palm-grove.example.com",
+     "read": 37,
+     "classes": {
+      "L0": 9,
+      "L1": 15,
+      "L2": 10,
+      "L3": 2,
+      "L4": 1
+     }
+    }
+   ]
+  },
+  {
+   "slug": "trailmate",
+   "name": "Trailmate",
+   "also": [
+    "availability",
+    "expiry"
+   ],
+   "uses": [
+    {
+     "connector": "revenuecat"
+    },
+    {
+     "connector": "github",
+     "key_ends": "in:12d",
+     "settings": {
+      "repo": "trailmate-example/app"
+     }
+    },
+    {
+     "connector": "supabase",
+     "key_ends": "in:51d"
+    },
+    {
+     "connector": "uptime",
+     "settings": {
+      "urls": [
+       "https://api.trailmate.example.com"
+      ]
+     }
+    },
+    {
+     "connector": "healthchecks"
+    }
+   ]
+  },
+  {
+   "slug": "clearwater",
+   "name": "Clearwater Accounting",
+   "also": [
+    "availability"
+   ],
+   "uses": [
+    {
+     "connector": "outlook",
+     "address": "office@clearwater.example.com",
+     "read": 22,
+     "classes": {
+      "L0": 4,
+      "L1": 11,
+      "L2": 6,
+      "L3": 1,
+      "L4": 0
+     }
+    },
+    {
+     "connector": "uptime",
+     "settings": {
+      "urls": [
+       "https://www.clearwater.example.com"
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "board": {
+  "palm-grove": {
+   "accepted_today": 4,
+   "by_board": 21,
+   "by_people": 5,
+   "waiting": 2,
+   "email_replies_by_people": 12
+  },
+  "trailmate": {
+   "accepted_today": 2,
+   "by_board": 9,
+   "by_people": 1,
+   "waiting": 0,
+   "email_replies_by_people": 0
+  },
+  "clearwater": {
+   "accepted_today": 3,
+   "by_board": 14,
+   "by_people": 4,
+   "waiting": 1,
+   "email_replies_by_people": 8
+  }
+ }
+}

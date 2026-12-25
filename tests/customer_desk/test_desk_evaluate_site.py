@@ -9,13 +9,24 @@ import pytest
 
 from desk import evaluate_site, site
 from desk.evaluate_site import main, report, run, table
-from tests.fixtures.customer_desk_sites.shape import Fault, SiteCase, link, page, product
+from tests.fixtures.customer_desk_sites.shape import Block, Fault, SiteCase, link, page, product
 from tests.fixtures.customer_desk_sites.shape import table as price_list
 
-LIST = (("list.csv", price_list("item,size,price_aed", "Brass bell,small,20", "Brass bell,large,30")),)
+LIST = (
+    (
+        "list.csv",
+        price_list("item,size,price_aed", "Brass bell,small,20", "Brass bell,large,30", "Tin drum,,9"),
+    ),
+)
 
 
-def shop(*faults: Fault, small: str = "20", to: str = "/shop/bells", down: bool = False) -> SiteCase:
+def shop(
+    *faults: Fault,
+    small: str = "20",
+    to: str = "/shop/bells",
+    down: bool = False,
+    extra: tuple[Block, ...] = (),
+) -> SiteCase:
     pages = (
         page("", "A shop", link("Bells", to)),
         page(
@@ -24,18 +35,20 @@ def shop(*faults: Fault, small: str = "20", to: str = "/shop/bells", down: bool 
             product("Brass bell", "small", small),
             product("Brass bell", "large", "30"),
             product("Tin drum", "", "9"),
+            *extra,
         ),
     )
     return SiteCase("a", "t", "w", pages, LIST, faults, {"/shop/bells": 503} if down else {})
 
 
-def test_a_found_price_with_its_right_fix_and_a_product_that_is_only_counted() -> None:
+def test_a_found_price_with_its_right_fix_and_a_product_in_no_list() -> None:
     wrong = Fault("price", "/shop/bells", "Brass bell", "small", "20.00")
-    unlisted = Fault("not_in_list", "/shop/bells", "Tin drum")
-    data = report(run([shop(wrong, unlisted, small="25")]), "x")
-    assert data["totals"] == {"planted": 2, "found": 1, "right_fix": 1, "only_counted": 1}
-    assert (data["false_alarms"], data["prices"], data["prices_compared"]) == (0, 3, 2)
-    assert "MISSED a: not_in_list, Tin drum" in table(data)
+    unlisted = Fault("not_in_list", "/shop/bells", "Steel drum")
+    data = report(run([shop(wrong, unlisted, small="25", extra=(product("Steel drum", "", "8"),))]), "x")
+    assert data["totals"] == {"planted": 2, "found": 2, "right_fix": 2, "only_counted": 0}
+    assert (data["false_alarms"], data["prices"], data["prices_compared"]) == (0, 4, 3)
+    nowhere = report(run([shop(Fault("link", "/shop/", "Bells"))]), "x")
+    assert "MISSED a: link, Bells" in table(nowhere)
 
 
 def test_what_nobody_planted_is_a_false_alarm_and_another_price_is_a_wrong_fix() -> None:

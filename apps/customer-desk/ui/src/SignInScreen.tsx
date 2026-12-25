@@ -1,9 +1,10 @@
 // The demo's sign-in: the user name and password a judge was given, instead of a passkey.
 import { TriangleAlert } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
-import { BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
+import { BUTTON_PRIMARY, FIELD } from "../../../dashboard/src/components/ui/controlStyles";
+import { setSignedIn } from "./signedIn";
 
 const PROBLEM: Record<string, string> = {
   "login.wrong": "That user name or password is not right. Please check both.",
@@ -11,8 +12,7 @@ const PROBLEM: Record<string, string> = {
   "login.many": "This network has opened many demos today. Please try again tomorrow.",
   "login.full": "The demo is full right now. Please try again in a few minutes.",
 };
-const FIELD =
-  "mt-1 block min-h-11 w-full rounded-md border border-line-strong bg-well px-3 text-[14px] text-ink focus-visible:outline-2 focus-visible:outline-brand";
+const BOX = `${FIELD} mt-1.5 min-h-11`;
 
 interface Props {
   ended: boolean;
@@ -25,6 +25,10 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setSignedIn(false);
+  }, []);
+
   async function signIn(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -36,6 +40,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         body: JSON.stringify({ username, password }),
       });
       if (response.ok) {
+        setSignedIn(true);
         onSignedIn();
         return;
       }
@@ -48,7 +53,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-canvas p-5">
+    <div className="flex min-h-full items-center justify-center bg-canvas p-5">
       <main className="w-full max-w-md rounded-lg border border-line bg-panel p-6 shadow-panel">
         <div className="flex items-center gap-2.5">
           <BrandMark />
@@ -57,7 +62,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         <p className="mt-2.5 text-[13.5px] text-body">
           {ended
             ? "Your demo has ended. Sign in again for a fresh one."
-            : "Use the user name and password you were given. You get your own fresh demo."}
+            : "See one Board lead many agents for four made-up businesses. Use the user name and password you were given: you get a fresh demo of your own."}
         </p>
         <form
           className="mt-4 space-y-3"
@@ -67,18 +72,18 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         >
           <label className="block text-[13px] font-medium text-ink">
             User name
-            <input className={FIELD} autoComplete="username" required value={username} onChange={(e) => { setUsername(e.target.value); }} />
+            <input className={BOX} autoComplete="username" required value={username} onChange={(e) => { setUsername(e.target.value); }} />
           </label>
           <label className="block text-[13px] font-medium text-ink">
             Password
-            <input className={FIELD} type="password" autoComplete="current-password" required value={password} onChange={(e) => { setPassword(e.target.value); }} />
+            <input className={BOX} type="password" autoComplete="current-password" required value={password} onChange={(e) => { setPassword(e.target.value); }} />
           </label>
-          <button type="submit" disabled={busy} className={`${BUTTON_PRIMARY} px-4 py-2`}>
+          <button type="submit" disabled={busy} className={`${BUTTON_PRIMARY} min-h-11 w-full`}>
             {busy ? "Opening your demo…" : "Sign in"}
           </button>
         </form>
         {error !== null && (
-          <p role="alert" className="mt-3 inline-flex items-start gap-1.5 text-[13px] text-alert">
+          <p role="alert" className="mt-3 flex items-start gap-1.5 text-[13px] text-alert">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {error}
           </p>

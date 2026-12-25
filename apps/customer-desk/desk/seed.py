@@ -165,12 +165,12 @@ Please send us a quotation and your delivery terms. This is urgent for us: our t
 time, and we can only choose among the answers we have by then.
 
 Purchasing team"""
-_BULK_HOUR, _BULK_MINUTE = 2, 40  # it came in the night, while the shop slept
+_BULK_HOUR, _BULK_MINUTE = 2, 40  # when nobody was at work
 _TENDER_HOURS = 10
 
 
 def _bulk_enquiry(now: datetime) -> Mail:
-    """The enquiry that came last night at 02:40, with a deadline about ten hours after the desk opened."""
+    """The enquiry that came at 02:40, with a deadline about ten hours after the desk opened."""
     here = now.astimezone(SHOP_ZONE)
     came = here.replace(hour=_BULK_HOUR, minute=_BULK_MINUTE, second=0, microsecond=0)
     if came > here:

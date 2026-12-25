@@ -16,7 +16,7 @@ from datetime import datetime
 from html import escape
 from uuid import uuid4
 
-from desk import site, site_reader
+from desk import advice, site, site_reader
 from desk.actions import Action, carry_out, dumped, loaded, order_of, problem, shop_today
 from desk.log import note
 from desk.store import Row, Tx, stamp
@@ -120,6 +120,7 @@ def edit(tx: Tx, desk_id: str, proposal_id: str, body: str, now: datetime) -> Ro
     row = _open_one(tx, desk_id, proposal_id)
     if row["kind"] == "site_change":
         raise ProposalError(FIXED)
+    advice.keep_first(tx, row)
     digest = digest_of(row["recipient"], row["subject"], body, row["action"])
     tx.run(
         "UPDATE proposals SET body = ?, digest = ? WHERE id = ? AND desk_id = ?",
@@ -156,6 +157,7 @@ def approve(tx: Tx, desk_id: str, proposal_id: str, digest: str, now: datetime) 
         _publish(tx, desk_id, row, exact, now)
     else:
         _send(tx, desk_id, row, action, now)
+    advice.from_edit(tx, row, now)
     note("proposal_carried_out", kind=row["kind"], with_action=action is not None)
 
 
@@ -216,3 +218,4 @@ def turn_down(tx: Tx, desk_id: str, proposal_id: str, reason: str | None, now: d
         site_reader.settle(tx, desk_id)
     elif row["kind"] == "post":
         tx.run("UPDATE jobs SET state = 'done' WHERE desk_id = ? AND job = 'content'", desk_id)
+    advice.from_refusal(tx, row, reason, now)
