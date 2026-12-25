@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import pytest
 
-from desk import chat, checks, files, prices, repository, rules, site_match, words
+from desk import chat, checks, columns, files, prices, repository, rules, site_match, words
 
 SECONDS = 1.5
 LENGTH = 40_000
@@ -62,7 +62,15 @@ READERS: dict[str, Callable[[str], object]] = {
     "thing_larger": site_match._LARGER.findall,
     "address_meant": lambda text: site_match.meant(text, text, {"/shop/a": text}, "/shop/"),
     "address_read": lambda text: site_match.resolved("/shop/", text),
-    "price_columns": lambda text: files._price_columns([f"{text[:300]} price"] * 50, []),
+    "columns": lambda text: columns.by_rules(
+        columns.table_of(
+            [(1, [f"{text[:300]} price"] * 90)] + [(n, [text[:300]] * 90) for n in range(60)], frozenset()
+        )
+    ),
+    "percent": prices.percent,
+    "currency": prices.currency_in,
+    "number_words": site_match._NUMBER_WORDS.findall,
+    "no_price": columns._NO_PRICE.search,
     "file_name": files._NAME.fullmatch,
     "address": repository._ADDRESS.fullmatch,
     "path": repository._PATH.fullmatch,

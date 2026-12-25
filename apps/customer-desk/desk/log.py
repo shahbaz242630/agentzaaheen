@@ -29,7 +29,7 @@ EVENTS: Mapping[str, tuple[str, str, str]] = {
     ),
     "job_stopped": (
         "warning",
-        "The agent stopped on the website, content or report job; the owner sees why on the page.",
+        "The agent had to stop or go on without the AI on one job; the owner sees why on the page.",
         "Look up the code. limit.* means a spending cap was reached.",
     ),
     "board_left_out": (

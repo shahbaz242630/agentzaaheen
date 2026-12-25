@@ -1,4 +1,6 @@
-"""The website job: read every page, follow every link, compare every price. Code only, no model.
+"""The website job: read every page, follow every link, compare every price. This part is code only.
+
+Before it, ``list_reader`` has the AI say what the columns of a price list mean, when that can be had.
 
 It reads the desk's own made-up website through ``site.answer``, starting at its front page
 and following only links that stay under ``/shop/``. A price is only judged against a price
@@ -95,7 +97,7 @@ class Compared:
 
 def compare_prices(seen: dict[str, Page], lists: Sequence[tuple[str, Sequence[files.Offer]]]) -> Compared:
     """Every price on the website against the owner's price lists."""
-    names = [name for name, priced in lists if priced]
+    names = [name for name, priced in lists if any(offer.price for offer in priced)]
     known = _Known([offer for _, priced in lists for offer in priced])
     products = [(page, product) for page in seen.values() for product in page.products if names]
     alone = Counter(thing(product.get("item", "")) for _, product in products)
@@ -194,7 +196,7 @@ def _judged(fits: Sequence[files.Offer], shown: prices.Amount, vat: str, *, sure
 def _listed(offer: files.Offer) -> prices.Listed:
     also = tuple(Decimal(value) for value in offer.also)
     sale = None if offer.sale is None else Decimal(offer.sale)
-    return prices.Listed(Decimal(offer.price), offer.vat, also, sale, offer.unsure)
+    return prices.Listed(Decimal(offer.price), offer.vat, also, sale, offer.no_sale, offer.unsure)
 
 
 def _other_currency(fits: Sequence[files.Offer], shown: prices.Amount) -> prices.Verdict:
@@ -228,7 +230,7 @@ def run(tx: Tx, desk_id: str, now: datetime) -> None:
         f"Followed every link: {_said(len(links), 'is', 'are')} broken.",
         by="code",
     )
-    compared = compare_prices(seen, files.listed(tx, desk_id))
+    compared, doubts = compare_prices(seen, files.listed(tx, desk_id)), files.doubts(tx, desk_id)
     if compared.names:
         wrong = sum(problem.after is not None for problem in compared.problems)
         result = f"{_said(wrong, 'does', 'do')} not match" if wrong else "all match"
@@ -237,13 +239,15 @@ def run(tx: Tx, desk_id: str, now: datetime) -> None:
             text += f" {compared.unknown} are in no list, so I did not judge them."
         if compared.unclear:
             text += f" {compared.unclear} are not clear, so I ask you."
+    elif doubts:
+        text = "I could not read a price in what you gave me, so I did not check any price. I do not guess."
     else:
         text = "You gave me no price list, so I did not check any price. I do not guess."
     tx.job_step(desk_id, JOB, now, "compare", text, by="code")
     tx.run("UPDATE desks SET price_list = ? WHERE id = ?", ", ".join(compared.names) or None, desk_id)
-    _keep(
-        tx, desk_id, [*links, *compared.problems], titles={p.path: p.title or p.path for p in seen.values()}
-    )
+    unread = [Problem("list", site.ROOT, "", text, name, None) for name, text in doubts]
+    titles = {p.path: p.title or p.path for p in seen.values()}
+    _keep(tx, desk_id, [*unread, *links, *compared.problems], titles)
     settle(tx, desk_id)
     waiting = count(tx, desk_id, "waiting")
     if waiting:
@@ -269,6 +273,7 @@ def _keep(tx: Tx, desk_id: str, problems: Sequence[Problem], titles: dict[str, s
         if before.pop(_same(problem.block, problem.before, problem.after, problem.text), None) is not None:
             continue
         proposal_id = None
+        title = "Your price list" if problem.kind == "list" else titles[problem.path]
         if problem.after is not None:
             proposal_id = approvals.propose_change(
                 tx, desk_id, block=problem.block, path=problem.path, title=titles[problem.path],
@@ -278,7 +283,7 @@ def _keep(tx: Tx, desk_id: str, problems: Sequence[Problem], titles: dict[str, s
             "INSERT INTO findings (id, desk_id, kind, path, page_title, block_id, text, before, "
             "after, state, "
             "proposal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            str(uuid4()), desk_id, problem.kind, problem.path, titles[problem.path], problem.block,
+            str(uuid4()), desk_id, problem.kind, problem.path, title, problem.block,
             problem.text, problem.before, problem.after, "waiting" if proposal_id else "owner", proposal_id,
         )  # fmt: skip
     for gone in before.values():

@@ -14,6 +14,7 @@ from desk.store import Row, Store
 from tests.customer_desk.world import running
 from tests.fixtures.customer_desk_sites import SITES
 from tests.fixtures.customer_desk_sites.shape import Block, SiteCase, link, page, product, text
+from tests.fixtures.customer_desk_sites_2 import SITES as MORE_SITES
 
 NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 
@@ -46,7 +47,7 @@ def found(case: SiteCase) -> list[Row]:
         store.close()
 
 
-@pytest.mark.parametrize("case", SITES, ids=lambda case: case.id)
+@pytest.mark.parametrize("case", [*SITES, *MORE_SITES], ids=lambda case: case.id)
 def test_every_approved_fix_changes_the_page_and_the_fault_is_gone(case: SiteCase) -> None:
     found(case)
 
@@ -165,6 +166,9 @@ def test_one_price_for_all_sizes_is_only_proposed_when_the_website_has_one_size(
         (("Shirt", "X-Large"), ("Shirts", "XL")),
         (("Shirt", "m"), ("Shirt Medium", "")),
         (("Lady's bag", "one size"), ("Ladys bag", "")),
+        (("Massage", "1 hour"), ("Massage 60 mins", "")),
+        (("Eggs", "two dozen"), ("Eggs", "24 pcs")),
+        (("Gray scarf", ""), ("Scarf, grey", "")),
     ],
 )
 def test_one_product_written_in_two_ways(one: tuple[str, str], other: tuple[str, str]) -> None:
@@ -197,6 +201,9 @@ PAGES = {
         ("/shop/blu-lamps", "Lamps", "/shop/blue-lamps"),
         ("/shop/glue-lamps", "Glue lamps", None),
         ("/shop/zebra", "Zebra", None),
+        ("/shop/shop/women", "Women", "/shop/women"),
+        ("/shop/old/sofa-beds", "Sofa beds", "/shop/sofa-beds"),
+        ("/shop/garden/sofa-beds", "Garden sofa beds", None),  # the words speak of what would be lost
     ],
 )
 def test_a_link_is_only_mended_when_one_page_was_surely_meant(to: str, words: str, page: str | None) -> None:
@@ -217,7 +224,7 @@ def test_an_address_is_read_as_a_browser_reads_it(to: str, path: str | None) -> 
 
 def test_links_that_lead_nowhere_are_told() -> None:
     links = (link("Old", "../old"), link("Half", "https:///shop/tea"), link("Tea", "tea#top"))
-    assert shop("item,price\nTea,1\n", *links) == [("link", None), ("link", None)]
+    assert shop("item,price\nTea,1\n", *links) == [("link", None), ("link", "/shop/tea")]
 
 
 def test_a_price_never_reads_as_something_it_is_not() -> None:

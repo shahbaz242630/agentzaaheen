@@ -276,3 +276,31 @@ def test_the_built_page_is_served_with_its_files() -> None:
         assert page.status_code == 200
         for link in re.findall(r'(?:src|href)="([^"]*)"', page.text):
             assert me.http.get(link).status_code == 200, link
+
+
+def test_the_guide_leads_to_places_and_calls_the_real_page_has() -> None:
+    steps = (APP / "ui" / "src" / "guideSteps.ts").read_text(encoding="utf-8")
+    source = ROOT / "apps" / "dashboard" / "src"
+    labels = (source / "components" / "WorkspaceView.tsx").read_text(encoding="utf-8")
+    tabs = re.findall(r'tab: "([^"]+)"', steps)
+    assert tabs
+    assert all(f'"{tab}"' in labels for tab in tabs)
+    with running() as world:
+        names = {one["id"]: one["name"] for one in world.visitor().get("workspaces")}
+    assert f'LIVE = "{names[LIVE]}"' in steps
+    assert f"/api/workspaces/{LIVE}/" in steps
+    calls = (source / "api.ts").read_text(encoding="utf-8")
+    for word in ("/ask`", "/run`", "/approve`", "/accept`", '"/api/chat"'):
+        assert word in calls, word
+    assert not re.search(r"\b(?:night|morning|sleep|small shop)\b", steps, re.IGNORECASE)
+
+
+def test_nobody_is_asked_for_windows_hello() -> None:
+    build = (APP / "ui" / "build.mjs").read_text(encoding="utf-8")
+    assert "NOT_SAID" in build[build.index("const NEVER") : build.index("function checkBuilt")]
+    built = APP / "web-dist"
+    if not built.is_dir():
+        pytest.skip("the page is not built here; ui/build.mjs checks its own output")
+    for script in built.rglob("*.js"):
+        named = re.findall(r".{0,26}Windows\s+Hello", script.read_text(encoding="utf-8"))
+        assert all(place.endswith("with a passkey, such as Windows Hello") for place in named), named

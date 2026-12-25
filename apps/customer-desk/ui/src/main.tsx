@@ -8,11 +8,14 @@ import { App } from "../../../dashboard/src/App";
 import { applyStoredTheme } from "../../../dashboard/src/theme";
 import { DemoBar } from "./DemoBar";
 import { Follow } from "./live";
+import { Guide } from "./Guide";
+import { watchSteps } from "./guideState";
 import { ConfirmHost, installStandIn } from "./passkeyStandIn";
 import { ReasonHost } from "./reason";
 
 applyStoredTheme();
 installStandIn();
+watchSteps();
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root element");
@@ -21,6 +24,7 @@ createRoot(root).render(
   <StrictMode>
     <div className="flex h-full flex-col">
       <DemoBar />
+      <Guide />
       <div className="min-h-0 flex-1 overflow-auto">
         <App />
       </div>

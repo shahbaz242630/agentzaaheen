@@ -48,6 +48,7 @@ _NOT = frozenset(("not", "no", "don", "doesn", "never", "غير", "لا"))
 _NEXT_IN, _NEXT_OUT = frozenset(("with",)), frozenset(("before", "without", "plus", "ex", "+", "بدون", "قبل"))
 _PRICE_WORDS = frozenset(("price", "prices", "السعر", "أسعار", "الأسعار", "اسعار", "الاسعار"))
 _TRADE = frozenset(("wholesale", "trade", "bulk", "reseller", "resellers"))
+_WAS = frozenset(("was", "rrp", "before", "كان"))
 _HARMLESS = frozenset(("only", "just", "now", "each", "price", "فقط"))
 
 
@@ -61,6 +62,7 @@ class Amount:
     plain: bool = False  # one number, and nothing beside it that changes its meaning
     blank: bool = False
     span: tuple[int, int] = (0, 0)  # where the number stands
+    former: Decimal | None = None  # "was 240" beside it, and nothing else
 
     @property
     def value(self) -> Decimal | None:
@@ -130,6 +132,28 @@ def vat_said_of_prices(text: str) -> str:
     return vat_of(text) if words & _PRICE_WORDS and not words & _TRADE else ""
 
 
+def currency_in(text: str) -> str | None:
+    """The one currency a text names."""
+    found = {
+        _CURRENCY[w] for w in _WORD.findall(plain_text(text[:MAX_CELL])) if w in _CURRENCY and len(w) > 1
+    }
+    found |= {_CURRENCY[sign] for sign in "$€£" if sign in text[:MAX_CELL]}
+    return found.pop() if len(found) == 1 else None
+
+
+def without_currency(text: str) -> str:
+    """The words of a heading without the currency in it."""
+    return " ".join(part for part in text.split() if plain_text(part).strip("().") not in _CURRENCY)
+
+
+def percent(cell: str) -> Decimal | None:
+    """A cell that is one percentage, such as ``25%``."""
+    if len(cell) > MAX_CELL:
+        return None
+    found = _PERCENT.fullmatch(cell.translate(_ONE_FOR_ONE).strip(" -"))
+    return Decimal(found[1].replace(",", ".")) if found else None
+
+
 def read(cell: str, *, commas: bool = False) -> Amount:
     """Read one price."""
     if len(cell) > MAX_CELL:
@@ -155,13 +179,17 @@ def read(cell: str, *, commas: bool = False) -> Amount:
         means = readings(found.group(), commas=commas)
     fair_rate = not rates or (bool(vat) and all(Decimal(r.replace(",", ".")) == 5 for r in rates))
     plain = not (former or spaced or other) and fair_rate
-    return Amount(means, currency, vat, plain, span=found.span())
+    was = None
+    if former and len(numbers) == 2 and not spaced and not rates and set(other) <= _WAS:
+        old = readings(next(m for m in numbers if m not in now).group(), commas=commas)
+        was = old[0] if len(old) == 1 else None
+    return Amount(means, currency, vat, plain, span=found.span(), former=was)
 
 
 def restyled(cell: str, value: Decimal) -> str | None:
     """The same price tag with another number, written the same way; ``None`` when that is not certain."""
     was = read(cell)
-    if was.blank:
+    if was.blank or (was.former is not None and not was.plain):  # "75 (was 110)" becomes "110"
         return spelled(value)
     start, end = was.span
     old = cell[start:end].translate(_ONE_FOR_ONE)
@@ -193,6 +221,7 @@ class Listed:
     vat: str = ""
     also: tuple[Decimal, ...] = ()  # other selling prices on the same line
     sale: Decimal | None = None
+    no_sale: bool = False  # the list has a place for a sale price, and it is empty here
     unsure: str = ""  # why this number may not be the selling price
 
 
@@ -212,6 +241,8 @@ def judge(shown: Amount, listed: Listed, site_vat: str) -> Verdict:
     elif listed.also:
         why = "your list has more than one price for it"
     why = listed.unsure or why
+    if not why and listed.no_sale and shown.former == wanted:  # the page still shows a sale that is over
+        return Verdict(price=wanted)
     if not why and not shown.plain and not shown.blank:
         why = "I cannot read one certain price there"
     if not why and len(shown.readings) > 1:

@@ -8,6 +8,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { WORDS } from "./words.mjs";
+import { NOT_SAID, sayYes } from "./yesWords.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboard = resolve(here, "../../dashboard");
@@ -40,6 +41,8 @@ const SWAPPED = new Map(
 // A few words inside a bigger file. The build stops when one is not there exactly so often, so none is lost unseen.
 const PATCHED = new Map(
   [
+    // Home opens on its projects, not on an empty page.
+    ["components/BoardView.tsx", [["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")']]],
     ["components/AppShell.tsx", [
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
@@ -111,12 +114,25 @@ const swaps = {
   },
 };
 
+// A judge has no Windows Hello: the owner's yes is a click here (yesWords.mjs).
+const ours = normalizePath(resolve(dashboard, "src"));
+const yesWords = {
+  name: "demo-yes-words",
+  enforce: "pre",
+  transform(code, id) {
+    if (!normalizePath(id).startsWith(`${ours}/`) || !/\.tsx?$/.test(id)) return null;
+    const said = sayYes(code);
+    return said === code ? null : { code: said, map: null };
+  },
+};
+
 // The built page, before anybody may use it: our CSP allows no inline script or style and no other address.
 const NEVER = [
   [/\.html$/, /<script(?![^>]*\ssrc="\/)|<style|\sstyle=|\son[a-z]+=|(?:src|href)="(?!\/)/, "something inline or from outside"],
   [/\.css$/, /url\(\s*["']?(?:https?:|\/\/|data:)|@import/, "an address outside"],
   [/\.js$/, /(?:fetch|EventSource|WebSocket|sendBeacon|import)\(\s*["'`](?:https?:|wss?:|\/\/)/, "a call to outside"],
   [/\.(?:html|css|js)$/, /sk-ant-[\w-]{16}|(?:sk|rk)_live_\w{8}|gh[pousr]_\w{20}|github_pat_\w{20}|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z ]*KEY-----/, "a key"],
+  [/\.js$/, NOT_SAID, "words for a passkey that no rule in yesWords.mjs covers"],
 ];
 
 function checkBuilt(folder) {
@@ -124,7 +140,9 @@ function checkBuilt(folder) {
     for (const [kind, never, what] of NEVER) {
       if (!kind.test(file)) continue;
       const found = never.exec(readFileSync(resolve(folder, file), "utf8"));
-      if (found !== null) throw new Error(`${file} holds ${what}: ${found[0].slice(0, 40)}`);
+      if (found === null) continue;
+      const around = what === "a key" ? "not shown" : found.input.slice(Math.max(0, found.index - 60), found.index + 60);
+      throw new Error(`${file} holds ${what}: ${around}`);
     }
   }
 }
@@ -134,7 +152,7 @@ const config = {
   configFile: false,
   root: here,
   publicDir: resolve(dashboard, "public"),
-  plugins: [swaps, react(), tailwind()],
+  plugins: [swaps, yesWords, react(), tailwind()],
   resolve: {
     alias: PACKAGES.map((name) => ({ find: new RegExp(`^${name}(?=/|$)`), replacement: normalizePath(resolve(packages, name)) })),
   },

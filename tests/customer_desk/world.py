@@ -19,6 +19,7 @@ from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from desk.api import create_app
 from desk.board import SYSTEM as BOARD_SYSTEM
 from desk.config import Settings
+from desk.list_reader import SYSTEM as LIST_SYSTEM
 from desk.store import Store
 
 SITE = "https://desk.test"
@@ -47,6 +48,16 @@ def sent_back(*points: str) -> dict[str, Any]:
     return {"verdict": "needs_changes", "points": list(points)}
 
 
+def columns(**said: Any) -> dict[str, Any]:
+    """What the model says about the columns of a price list; the sample's, but for ``said``."""
+    return {
+        "price_list": True, "first_line_is_headings": True, "item": [1], "size": [2], "price": 3,
+        "sale_price": None, "discount_percent": None, "sizes_across": [], "currency_column": None,
+        "not_for_shoppers": [], "vat": "not_said", "currency": "not_said", "unsure": False, **said,
+    }  # fmt: skip
+
+
+SAMPLE_COLUMNS = columns()
 READY = {"verdict": "ready", "points": []}
 OWNER = {"next": "owner", "reason": "a person must decide"}
 
@@ -61,7 +72,8 @@ def message(text: str, *, stop: str = "end_turn", usage: Mapping[str, int] | Non
 class Claude(httpx.AsyncBaseTransport):
     """Answers from a script: ``sort`` for the sorting, ``turns`` one by one for the rest (then the last).
 
-    ``board`` answers the Board's own calls the same way. They are kept apart, in ``reviewed``.
+    ``board`` answers the Board's own calls the same way. They are kept apart, in ``reviewed``. So are the
+    questions about the columns of a price list, in ``lists_read``; ``lists`` answers them.
     """
 
     def __init__(
@@ -70,7 +82,9 @@ class Claude(httpx.AsyncBaseTransport):
         turns: Sequence[Turn] = (OWNER,),
         wait: float = 0.0,
         board: Sequence[Turn] = (READY,),
+        lists: Sequence[Turn] = (SAMPLE_COLUMNS,),
     ) -> None:
+        self.lists, self.lists_read = list(lists), list[dict[str, Any]]()
         self.board, self.reviewed = list(board), list[dict[str, Any]]()
         self.sort: Turn = sort_as() if sort is None else sort
         self.turns, self.wait = list(turns), wait
@@ -86,7 +100,8 @@ class Claude(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(await request.aread())
         judging = body["system"][0]["text"] == BOARD_SYSTEM
-        (self.reviewed if judging else self.requests).append(body)
+        reading = body["system"][0]["text"] == LIST_SYSTEM
+        (self.reviewed if judging else self.lists_read if reading else self.requests).append(body)
         self.keys.append(request.headers["x-api-key"])
         if self.wait:
             await asyncio.sleep(self.wait)
@@ -94,6 +109,8 @@ class Claude(httpx.AsyncBaseTransport):
             turn = self.sort
         elif judging:
             turn = self.board[min(len(self.reviewed), len(self.board)) - 1]
+        elif reading:
+            turn = self.lists[min(len(self.lists_read), len(self.lists)) - 1]
         else:
             turn = self.turns[min(self.answered, len(self.turns) - 1)]
             self.answered += 1

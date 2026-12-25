@@ -45,6 +45,7 @@ from desk.limits import (
     Who,
     total_micro,
 )
+from desk.list_reader import ListReader
 from desk.log import note
 from desk.model import Model
 from desk.repository import Repositories
@@ -264,7 +265,7 @@ def start_run(world: World, desk_id: str, wish: RunBody) -> dict[str, Any]:
         jobs = (wish.job,)
     allowed(world, desk_id, jobs)
     ids = _emails_to_do(world, desk_id, wish.email_id) if "inbox" in jobs else []
-    if {"inbox", "content"} & set(jobs):  # the website and the report need no model
+    if {"inbox", "content"} & set(jobs):  # the website can do without a model, and the report needs none
         world.model.check(desk_id)
     if jobs == ("inbox",) and not ids:
         return {"emails": 0, "jobs": []}
@@ -277,7 +278,11 @@ def start_run(world: World, desk_id: str, wish: RunBody) -> dict[str, Any]:
 
 
 def _count_free_run(world: World, desk_id: str) -> None:
-    """Runs that cost no money are counted too, so nobody can fill the disk with them."""
+    """Runs that go on without money are counted too, so nobody can fill the disk with them.
+
+    A website run may ask the AI about a new price list. It counts all the same: when the money is gone
+    it still runs, on the rules, and nothing but this count would end that.
+    """
     with world.store.tx() as tx:
         counted = tx.run(
             "UPDATE desks SET free_runs = free_runs + 1 WHERE id = ? AND free_runs < ?",
@@ -747,7 +752,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
 
         shift = Shift(
             agent, Writer(store, model, settings, clock, board),
-            Scout(store, model, settings, clock, reading), store,
+            Scout(store, model, settings, clock, reading),
+            ListReader(store, model, settings, clock, reading), store,
             emails_at_once=settings.at_once(settings.emails_at_once), clock=clock, monotonic=monotonic,
         )  # fmt: skip
 
