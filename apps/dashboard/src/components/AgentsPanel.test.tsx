@@ -211,6 +211,7 @@ describe("the Agents tab", () => {
     });
     render(<AgentsPanel slug="eva" name="Eva" pollMs={20} />);
     expect(await screen.findByText("Could not finish")).toBeInTheDocument();
+    await screen.findByText(/Last run: running/); // the page has seen it running, so it keeps looking
     status = "finished"; // the chain's last step finished while the page stayed open
     chains = { ...chains, chains: [{ ...chain, last_run: { ...chain.last_run, state: "finished" } }] };
     expect(await screen.findByText("Finished")).toBeInTheDocument();
