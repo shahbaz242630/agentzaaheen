@@ -19,7 +19,7 @@ from desk.content import Writer
 from desk.limits import usage_of
 from desk.list_reader import ListReader
 from desk.log import note
-from desk.scout import Scout
+from desk.scout import Keep, Scout
 from desk.store import Store, stamp
 
 type RunJob = Literal["inbox", "website", "content", "report"]
@@ -35,6 +35,7 @@ class Plan:
     emails: Sequence[str] = ()
     prepare: bool = False  # the owner asked for a reply to these emails
     topic: str | None = None
+    advise: Keep | None = None  # the scout only advises: this keeps what it found
 
 
 class Shift:
@@ -106,7 +107,7 @@ class Shift:
             if job == "content":
                 state, micro = await self._content(desk_id, plan)
             elif job == "scout":
-                state, micro = await self._scout.look(desk_id)
+                state, micro = await self._scout.look(desk_id, plan.advise)
             else:
                 if job == "website":  # without money or a model the rules read the lists
                     micro = await self._read_lists(desk_id)

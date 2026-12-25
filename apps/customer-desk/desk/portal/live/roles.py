@@ -23,7 +23,7 @@ class Worker:
     area: str
     starts_at: str  # its usual time, HH:MM in the shop's zone
     task: str  # its standing task
-    uses_ai: bool
+    uses_ai: bool  # its job cannot be done without one
 
 
 WORKERS: tuple[Worker, ...] = (

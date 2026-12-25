@@ -19,7 +19,7 @@ from desk.words import SHOP_ZONE
 
 ZONE = "Asia/Dubai"
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-AGENTS, SCHEDULES = "live:agents", "live:schedules"
+AGENTS, SCHEDULES, TOLD = "live:agents", "live:schedules", "live:told"
 PROJECT_CAP, AGENT_CAP = 300, 150  # US cents, until the owner says otherwise
 MICRO_PER_CENT = MICRO // 100
 
@@ -89,35 +89,49 @@ def spent(tx: Tx, desk_id: str, worker: Worker | None = None) -> int:
     """What one agent, or everything on the desk, cost so far, in cents."""
     if worker is None:
         return cents(usage_of(tx, desk_id).micro)
+    told = int((state.read(tx, desk_id, TOLD) or {}).get(worker.role, 0))
     if worker.job == "inbox":
-        return cents(tx.number("SELECT SUM(cost_micro) FROM emails WHERE desk_id = ?", desk_id))
+        return cents(told + tx.number("SELECT SUM(cost_micro) FROM emails WHERE desk_id = ?", desk_id))
     job = "SELECT cost_micro FROM jobs WHERE desk_id = ? AND job = ?"
-    return cents(tx.number(job, desk_id, worker.job))
+    return cents(told + tx.number(job, desk_id, worker.job))
+
+
+def add_told(tx: Tx, desk_id: str, worker: Worker, micro: int) -> None:
+    """Count what this agent's answer to a typed task cost; its job counts its own."""
+    kept = state.read(tx, desk_id, TOLD) or {}
+    state.keep(tx, desk_id, TOLD, {**kept, worker.role: int(kept.get(worker.role, 0)) + micro})
+
+
+def over_cap(tx: Tx, desk_id: str, worker: Worker | None = None) -> str | None:
+    """The page's code when no money may be spent now by the project, or by this agent."""
+    caps = [(project_cap(tx, desk_id), spent(tx, desk_id), "run.no_workspace_cap", "run.workspace_cap_used")]
+    if worker is not None:
+        mine = agent_cap(tx, desk_id, worker), spent(tx, desk_id, worker)
+        caps.append((*mine, "run.no_agent_cap", "run.agent_cap_used"))
+    for cap, used, none, over in caps:
+        if cap is None or used >= cap:
+            return none if cap is None else over
+    return None
 
 
 def refusal(tx: Tx, desk_id: str, worker: Worker) -> str | None:
-    """Why this agent may not start now, as the page's own code, or ``None``."""
-    caps = (
-        (project_cap(tx, desk_id), spent(tx, desk_id), "run.no_workspace_cap", "run.workspace_cap_used"),
-        (agent_cap(tx, desk_id, worker), spent(tx, desk_id, worker), "run.no_agent_cap",
-         "run.agent_cap_used"),
-    )  # fmt: skip
+    """Why this agent may not start now, as the page's own code, or ``None``.
+
+    The report costs nothing, so no cap stops it. The website check may ask the AI about a new price list, so
+    the owner's caps count for it too.
+    """
     if paused(tx, desk_id):
         return "run.workspace_off"
     if not is_on(tx, desk_id, worker):
         return "run.agent_off"
-    for cap, used, none, over in caps if worker.uses_ai else ():
-        if cap is None:
-            return none
-        if used >= cap:
-            return over
-    return None
+    return None if worker.job == "report" else over_cap(tx, desk_id, worker)
 
 
 def _model(worker: Worker, model: str) -> str:
-    if worker.job == "website":
-        return f"Fixed rules; for a new price list {model}"
-    return model if worker.uses_ai else "No AI: fixed rules do it"
+    if worker.uses_ai:
+        return model
+    needs = "a new price list and your own questions" if worker.job == "website" else "your own questions"
+    return f"Fixed rules do the job; {needs}: {model}"
 
 
 def page(tx: Tx, desk_id: str, model: str) -> dict[str, Any]:

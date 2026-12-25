@@ -191,6 +191,15 @@ class Place:
 HERE = Place()
 
 
+@dataclass(frozen=True)
+class Told:
+    """An answer outside every conversation: ``None`` without a good one, and what asking cost."""
+
+    text: str | None
+    sources: list[dict[str, object]]
+    micro: int
+
+
 def asks_for_work(message: str) -> bool:
     """Whether the person's own words ask for work now, not only about it."""
     plain = words.plain_text(message)
@@ -355,12 +364,11 @@ class Chat:
             )  # fmt: skip
             tx.touch(desk_id)
 
-    async def tell(
-        self, desk_id: str, message: str, model: Model, place: Place
-    ) -> tuple[str, list[dict[str, object]]] | None:
-        """One checked answer outside every conversation, starting nothing; ``None`` without a good one."""
-        text, sources, action, _ = await self._answer(desk_id, "", message, model, place)
-        return None if text == CANNOT_CHECK or action is not None else (text, sources)
+    async def tell(self, desk_id: str, message: str, model: Model, place: Place) -> Told:
+        """One checked answer outside every conversation, which starts nothing."""
+        text, sources, action, micro = await self._answer(desk_id, "", message, model, place)
+        good = text != CANNOT_CHECK and action is None
+        return Told(text if good else None, sources if good else [], micro)
 
     async def _answer(
         self, desk_id: str, answer_id: str, message: str, model: Model, place: Place

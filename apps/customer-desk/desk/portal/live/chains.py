@@ -16,7 +16,7 @@ from desk.portal.live.roles import BY_ROLE, WORKERS
 from desk.store import Tx, stamp
 
 CHAINS, RESULTS = "live:chains", "live:result:"
-MOST_CHAINS, MOST_RESULTS = 8, 15
+MOST_CHAINS, MOST_RESULTS = 6, 15
 FULL_ROUND = "The full round"
 NOT_REVIEWED = (
     "The Board does not read this one: fixed rules put it together from the records. What the agents wrote "

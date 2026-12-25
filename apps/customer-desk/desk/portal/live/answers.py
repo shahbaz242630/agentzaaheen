@@ -8,9 +8,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from desk import files, site
+from desk.portal import state
 from desk.portal.live.roles import Worker
 from desk.store import Row, Tx, strings
 
+MOST_BYTES = 45_000  # beside them stands the task itself, 8,000 at most
 MAX_SOURCES, MAX_SOURCE, MAX_LISTED, MAX_BODY = 15, 160, 12, 6_000
 STOPPED = "Stopped before the end"
 
@@ -32,6 +34,18 @@ def answer(title: str, body: str, sources: Sequence[str] = (), *, untrusted: boo
         "sources": kept[:MAX_SOURCES],
         "untrusted": untrusted,
     }
+
+
+def fitting(found: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The answers, their texts cut shorter until all of them fit in what one task may keep."""
+    kept, most = [dict(one) for one in found], MAX_BODY
+    while kept and state.size(kept) > MOST_BYTES and most > 100:
+        most //= 2
+        for one in kept:
+            if len(one["body"]) > most:
+                one["body"] = one["body"][: most - 1] + "…"
+            one["sources"] = one["sources"][: max(3, len(one["sources"]) // 2)]
+    return kept
 
 
 def stopped(why: str) -> Outcome:

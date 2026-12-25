@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import Field, StringConstraints, model_validator
 
 from desk import api
+from desk.portal import state
 from desk.portal.live import chains, team
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options, signed
 from desk.portal.live.crew import MAX_TASK, Task, crew_of, seen, settle, tasks
@@ -387,7 +388,7 @@ def _chain_routes(app: FastAPI) -> None:
         wanted, now = _checked(mine, body), world.clock()
         with world.store.tx() as tx:
             if len(chains.all_of(tx, mine)) >= chains.MOST_CHAINS:
-                raise HTTPException(409, "chain.not_allowed")
+                raise HTTPException(409, state.FULL)
             _sign(tx, mine, now, "create", None, wanted, body)
             chains.keep(
                 tx, mine, {"id": str(uuid4()), **wanted, "state": "on", "last_run": None, "schedule": None}

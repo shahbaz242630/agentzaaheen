@@ -202,6 +202,8 @@ class Crew:
         except LimitError:
             raise NotNow("scout.limit", 429) from None
         with self._world.store.tx() as tx:
+            if team.over_cap(tx, desk_id) is not None:
+                raise NotNow("scout.cap")
             if any(t["role"] == SCOUT and t["state"] in {"queued", "running"} for t in tasks(tx, desk_id)):
                 raise NotNow("scout.busy")
             self._queue(tx, desk_id, SCOUT, "Look at the business.", by="you")
@@ -269,7 +271,8 @@ class Crew:
             if tx.one("SELECT id FROM desks WHERE id = ?", desk_id) is None:
                 return
             ended = {
-                **task, "state": "finished" if outcome.done else "failed", "answers": outcome.answers,
+                **task, "state": "finished" if outcome.done else "failed",
+                "answers": answers.fitting(outcome.answers),
                 "finished_at": stamp(self._world.clock()), "outcome": "done" if outcome.done else "failed",
                 "code": code, "seen": task["role"] == SCOUT,
             }  # fmt: skip
@@ -304,16 +307,11 @@ class Crew:
             chains.ran(tx, desk_id, run["id"], said, at, self._world.clock())
 
     async def _scout(self, desk_id: str) -> Outcome:
-        """The engine's own scout; what it found is taken out as advice, so it changes nothing."""
+        """The engine's own scout. What it finds is kept as advice, so it changes nothing."""
         with self._world.store.tx() as tx:
             fill_folder(tx, desk_id, self._world.clock())
-            looks.before(tx, desk_id)
-        try:
-            self._world.runner.start(desk_id, Plan(("scout",)))
-            await self._world.runner.wait(desk_id)
-        finally:
-            with self._world.store.tx() as tx:
-                looks.after(tx, desk_id, self._world.clock())
+        self._world.runner.start(desk_id, Plan(("scout",), advise=looks.keep))
+        await self._world.runner.wait(desk_id)
         with self._world.store.tx() as tx:
             job = tx.one("SELECT state FROM jobs WHERE desk_id = ? AND job = 'scout'", desk_id)
         return Outcome(done=job is not None and job["state"] == "done")
@@ -346,6 +344,16 @@ class Crew:
                     )
         if task["by"] != "you" or (done is not None and not done.done):
             return done or Outcome()
+        return await self._answered(desk_id, worker, task, done)
+
+    async def _answered(self, desk_id: str, worker: Worker, task: Task, done: Outcome | None) -> Outcome:
+        """What a person's own task gets: the agent's answer in words, then what the work came to."""
+        with self._world.store.tx() as tx:
+            over = team.over_cap(tx, desk_id, worker)
+        if (
+            over is not None
+        ):  # the work itself may have used the cap up: what it came to is told without the AI
+            return done or answers.stopped(OFF_WORDS[over])
         said = await self._tell(desk_id, worker, task["text"], done)
         if said is None:
             return done or answers.stopped(
@@ -365,10 +373,19 @@ class Crew:
             told = await self._world.chat.tell(desk_id, text[:1_000], model, place)
         except (LimitError, ModelError) as exc:
             note("chat_stopped", code=exc.code)
+            self._spent(desk_id, worker, exc.micro if isinstance(exc, ModelError) else 0)
             return None
-        if told is None:
+        self._spent(desk_id, worker, told.micro)
+        if told.text is None:
             return None
-        return answers.answer("Answer", told[0], [str(one["text"]) for one in told[1]], untrusted=True)
+        sources = [str(one["text"]) for one in told.sources]
+        return answers.answer("Answer", told.text, sources, untrusted=True)
+
+    def _spent(self, desk_id: str, worker: Worker, micro: int) -> None:
+        """Count what an agent's own answer cost to that agent."""
+        with self._world.store.tx() as tx:
+            if tx.one("SELECT id FROM desks WHERE id = ?", desk_id) is not None:
+                team.add_told(tx, desk_id, worker, micro)
 
     # ---- the agents' own times
 
@@ -381,20 +398,35 @@ class Crew:
         while True:
             await asyncio.sleep(CLOCK_SECONDS)
             try:
-                self.start_due()
+                for desk_id in self._desks_in_use():
+                    self._start_due_on(desk_id)
+                    await asyncio.sleep(0)  # the visitors' requests go first
             except Exception as exc:  # noqa: BLE001 - tried again at the next look; logged
                 note("job_crashed", job="clock", error=type(exc).__name__)
 
     def start_due(self) -> int:
-        """Start whatever came due on a desk somebody uses; how much that was."""
-        now, started = self._world.clock(), 0
+        """Start whatever came due on the desks somebody uses; how much that was."""
+        return sum(self._start_due_on(desk_id) for desk_id in self._desks_in_use())
+
+    def _desks_in_use(self) -> list[str]:
+        now = self._world.clock()
         with self._world.store.tx() as tx:
-            here = tx.all(
+            rows = tx.all(
                 "SELECT id FROM desks WHERE ends_at > ? AND used_at >= ?",
                 stamp(now),
                 stamp(now - SOMEBODY_HERE),
             )
-            due = [start for row in here for start in _due(tx, row["id"], now)]
+        return [str(row["id"]) for row in rows]
+
+    def _start_due_on(self, desk_id: str) -> int:
+        """One desk alone: whatever goes wrong on it, the others have their turn."""
+        started = 0
+        try:
+            with self._world.store.tx() as tx:
+                due = _due(tx, desk_id, self._world.clock())
+        except Exception as exc:  # noqa: BLE001 - one desk's fault must not stop the others; it is logged
+            note("job_crashed", job="clock", error=type(exc).__name__)
+            return 0
         for start in due:
             try:
                 start(self)
@@ -404,6 +436,8 @@ class Crew:
                 LimitError,
             ):  # off, paused or over a cap: it does not run, as the page says
                 note("job_stopped", code="schedule.not_now")
+            except Exception as exc:  # noqa: BLE001 - the same for one start; it is logged
+                note("job_crashed", job="clock", error=type(exc).__name__)
         return started
 
 
@@ -461,7 +495,8 @@ def _due(tx: Tx, desk_id: str, now: datetime) -> list[Callable[[Crew], object]]:
     opened = tx.one("SELECT MIN(at) AS at FROM history WHERE desk_id = ?", desk_id)
     if opened is None or opened["at"] is None:
         return []
-    kept: dict[str, str] = state.read(tx, desk_id, STARTED) or {}
+    known = {*BY_ROLE, *(chain["id"] for chain in chains.all_of(tx, desk_id))}  # a removed chain is forgotten
+    kept = {name: at for name, at in (state.read(tx, desk_id, STARTED) or {}).items() if name in known}
     found: list[Callable[[Crew], object]] = []
 
     def is_due(name: str, schedule: dict[str, Any]) -> bool:
@@ -512,7 +547,6 @@ def settle(tx: Tx, desk_id: str, world: World) -> None:
     """Close what a restart left half done, so nothing waits for ever."""
     if crew_of(world).busy(desk_id):
         return
-    looks.after(tx, desk_id, world.clock())
     for task in tasks(tx, desk_id):
         if task["state"] in {"queued", "running"}:
             at = stamp(world.clock())

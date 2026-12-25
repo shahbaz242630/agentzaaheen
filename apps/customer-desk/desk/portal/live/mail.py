@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 
 from desk import approvals, lessons
 from desk.portal import state, yes
@@ -47,20 +47,20 @@ class MarkBody(Body):
 class UnmarkBody(Body):
     """Which click to take back; none named: whatever mark the email has."""
 
-    marked_at: datetime | None = None
+    marked_at: AwareDatetime | None = None
 
 
 class UndoAll(Body):
     """The moment of the press to take back."""
 
-    marked_at: datetime
+    marked_at: AwareDatetime
 
 
 class AllBody(Body):
     """Mark every waiting email that came up to this moment."""
 
     mark: Literal["not_important"]
-    before: datetime
+    before: AwareDatetime
 
 
 class SignedAll(Signed, AllBody):
@@ -352,7 +352,7 @@ def _up_to(tx: Tx, desk_id: str, before: datetime) -> list[Row]:
         row
         for row in _all(tx, desk_id)
         if _needs(row) is not None
-        and datetime.fromisoformat(row["received_at"]) <= before + timedelta(seconds=1)
+        and datetime.fromisoformat(row["received_at"]) - timedelta(seconds=1) <= before
     ]
 
 

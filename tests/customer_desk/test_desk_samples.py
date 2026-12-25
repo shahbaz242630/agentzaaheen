@@ -420,7 +420,7 @@ def test_the_owner_teaches_an_agent(me: Visitor) -> None:
     assert str(made.id) in export.text
     assert me.post(path("clearwater", f"lessons/{made.id}/delete")).json() == {"deleted": True}
     refused = 0
-    for _ in range(60):
+    for _ in range(120):
         refused += me.post(at, {"applies_to": role, "text": "ي" * 300}).status_code == 409
     assert refused, "a desk keeps only so much"
 

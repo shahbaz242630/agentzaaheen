@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
+from functools import cache
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -594,13 +595,19 @@ def listing(one: Folder, where: str) -> Json | None:
     return {"folder": where, "entries": ordered, "cut": False}
 
 
+@cache
+def _lines(text: str) -> tuple[tuple[str, str], ...]:
+    """A sample's lines, each also in small letters. The samples are ours and few, so this is kept."""
+    return tuple((line, line.lower()) for line in text.splitlines())
+
+
 def search(one: Folder, words: Sequence[str]) -> Json:
     """Every line that holds all the words."""
     hits = [
         {"name": path, "line": n, "text": line.strip()}
         for path, text in one.files.items()
-        for n, line in enumerate(text.splitlines(), 1)
-        if all(word in line.lower() for word in words)
+        for n, (line, plain) in enumerate(_lines(text), 1)
+        if all(word in plain for word in words)
     ]
     return {"hits": hits[:50], "cut": len(hits) > 50}
 

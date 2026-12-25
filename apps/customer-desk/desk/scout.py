@@ -46,6 +46,8 @@ NO_WORKING_AREA = (
 )
 _SHORT = 240
 
+# How findings are kept: the desk, the result, the areas and the connections, in one transaction.
+type Keep = Callable[[Tx, str, dict[str, Any], list[dict[str, str]], list[dict[str, str]]], None]
 type Words = Annotated[str, Field(max_length=8_000)]
 
 ABOUT = """# Desert Rose Trading (made up for this demo)
@@ -331,15 +333,18 @@ class Scout:
                 tx.job_step(desk_id, JOB, self._clock(), "read", text, by="code", detail=hidden)
         return documents
 
-    async def look(self, desk_id: str) -> tuple[str, int]:
-        """Read, ask, check, and keep what stands; the job's state, and what it cost."""
+    async def look(self, desk_id: str, advise: Keep | None = None) -> tuple[str, int]:
+        """Read, ask, check, and keep what stands; the job's state, and what it cost.
+
+        ``advise``: keeps it as advice only; without it, it becomes the next step of the journey.
+        """
         documents = await self._documents(desk_id)
         filled = [doc for doc in documents if doc.text.strip()]
         if not filled:  # nothing left to ask about, so nothing is asked
             empty = Look(
                 clear=False, business=None, runs_on=[], needs=[], areas=[], connections=[], missing=[]
             )
-            self._keep(desk_id, checked(empty, documents))
+            self._keep(desk_id, checked(empty, documents), advise)
             return "done", 0
         shown = "\n\n".join(
             f"Document {doc.id} ({doc.name}):\n{fenced('document', uuid4(), doc.text)}" for doc in filled
@@ -369,12 +374,12 @@ class Scout:
                     {"role": "user", "content": refused},
                 ]
                 continue
-            self._keep(desk_id, checked(look, documents))
+            self._keep(desk_id, checked(look, documents), advise)
             return "done", micro
         self._step(desk_id, "stop", "The second try had no usable shape either.", "code")
         return "failed", micro
 
-    def _keep(self, desk_id: str, found: Findings) -> None:
+    def _keep(self, desk_id: str, found: Findings, advise: Keep | None) -> None:
         clear, dropped, now = found.result["clear"], found.result["dropped"], self._clock()
         with self._store.tx() as tx:
             for row in files.all_of(tx, desk_id):  # a price list is seen by code, whatever the model said
@@ -393,6 +398,6 @@ class Scout:
                 if found.suggested:
                     text += f" Areas that fit but do not work in this demo yet: {len(found.suggested)}."
             tx.job_step(desk_id, JOB, now, "decide", text, by="agent")
-            setup.scouted(
+            (advise or setup.scouted)(
                 tx, desk_id, {**found.result, "suggested": found.suggested}, found.areas, found.connections
             )

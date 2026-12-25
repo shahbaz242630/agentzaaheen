@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Collection, Mapping
 from datetime import datetime
 
 from fastapi import FastAPI, HTTPException
@@ -15,9 +18,11 @@ from desk.portal.live.office import FOLDER, documents, fill_folder, folder_id, f
 from desk.portal.live.roles import BY_ROLE
 from desk.store import Tx, stamp
 from desk.words import item_words, plain_text
-from desk.world import Mine, W
+from desk.world import Mine, W, who_is
 
 MOST_HITS = 20
+SEARCHES_WAITING = 6  # of one login; the next one is asked to come again
+TOGETHER, PAUSE = 20_000, 0.001  # characters looked at between two pauses, and seconds
 
 
 class SettingBody(Body):
@@ -68,6 +73,24 @@ def _left(tx: Tx, desk_id: str) -> list[Json]:
         for task in tasks(tx, desk_id)
         if task["role"] in BY_ROLE and BY_ROLE[task["role"]].job != "report" and task["started_at"]
     ][:20]  # fmt: skip
+
+
+def _search(found: Mapping[str, str], wanted: Collection[str]) -> list[Json]:
+    """The first lines that hold every word, one more than is shown. Slow: call it on a thread."""
+    hits: list[Json] = []
+    read = 0
+    for name, text in found.items():
+        for number, line in enumerate(text.split("\n"), start=1):
+            read += len(line)
+            if read >= TOGETHER:
+                read = 0
+                time.sleep(PAUSE)  # the app beside this thread gets the processor
+            plain = plain_text(line)
+            if all(word in plain for word in wanted):
+                hits.append({"name": name, "line": number, "text": line.strip()[:300]})
+                if len(hits) > MOST_HITS:
+                    return hits
+    return hits
 
 
 def mine_only(desk_id: str, wanted: str) -> None:
@@ -159,14 +182,13 @@ def _reading_routes(app: FastAPI) -> None:
         wanted = item_words(q[:420])
         if not 1 <= len(wanted) <= 10:
             raise HTTPException(422, "bridge.bad_query")
-        with world.store.tx() as tx:
-            found = documents(tx, mine) if folder_on(tx, mine) else {}
-        hits = [
-            {"name": name, "line": number, "text": line.strip()[:300]}
-            for name, text in found.items()
-            for number, line in enumerate(text.split("\n"), start=1)
-            if all(word in plain_text(line) for word in wanted)
-        ]
+        who = who_is(world, mine)
+        if world.reading.waiting(who.role) >= SEARCHES_WAITING:
+            raise HTTPException(503, "demo.busy", headers={"Retry-After": "2"})
+        async with world.reading.turn(who, mine):  # one long text at a time, as for an upload
+            with world.store.tx() as tx:
+                found = documents(tx, mine) if folder_on(tx, mine) else {}
+            hits = await asyncio.to_thread(_search, found, wanted)
         return {"hits": hits[:MOST_HITS], "cut": len(hits) > MOST_HITS}
 
     @app.get(f"{HERE}/left-laptop")

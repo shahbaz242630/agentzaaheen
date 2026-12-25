@@ -6,7 +6,6 @@ really has are ever kept, and what a visitor writes is bounded here as well as i
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field, fields
 from typing import Any
 
@@ -15,7 +14,7 @@ from desk.store import Tx
 
 type Json = dict[str, Any]
 
-MOST_CHARS = 18_000  # of one kind, as JSON; ``state`` refuses more than 20,000
+MOST_BYTES = 55_000  # of one kind; ``state`` refuses more than 60,000
 
 
 @dataclass
@@ -48,7 +47,7 @@ def read(tx: Tx, desk_id: str, slug: str) -> Marks:
 
 def fits(value: object) -> bool:
     """Whether a kind's changes still fit in its room."""
-    return len(json.dumps(value)) <= MOST_CHARS
+    return state.size(value) <= MOST_BYTES
 
 
 def keep(tx: Tx, desk_id: str, slug: str, kind: str, marks: Marks) -> None:
