@@ -20,6 +20,7 @@ from desk.store import Row, Tx
 
 ROOT = "/shop/"
 NEWS = "/shop/news"
+AFTER_PRICE = " dirhams"  # what the page writes after every price
 STYLE_PATH = "/shop/style.css"
 BROKEN_LINK = "/shop/gift-boxs"
 WRONG_PRICE = ("Brass table lamp", "102")  # the price list says 120
@@ -150,7 +151,7 @@ def _block(row: Row) -> str:
         size, price = escape(row["size"]), escape(row["price"])
         return (
             f'<article class="product" data-block="{block}"><h2 class="item">{text}</h2>'
-            f'<p class="size">{size}</p><p class="price">{price} dirhams</p></article>'
+            f'<p class="size">{size}</p><p class="price">{price}{AFTER_PRICE}</p></article>'
         )
     return f'<p class="lead">{text}</p>'
 

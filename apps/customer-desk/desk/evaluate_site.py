@@ -4,6 +4,7 @@ Run from the repository root (never part of the demo's image)::
 
     uv run python apps/customer-desk/desk/evaluate_site.py --out out/sites
 
+Another set of websites is named with ``--set package.module`` (it holds ``SITES``, in the same shape).
 It prints a small table and writes ``<out>.json``. **No AI model takes part in this job**: it is code
 only, so a run costs nothing and gives the same answer every time.
 
@@ -18,6 +19,7 @@ import argparse
 import importlib
 import json
 import math
+import re
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -179,7 +181,9 @@ def _is_at(fault: PlantedFault, finding: Row, blocks: Mapping[str, tuple[str, An
     """Whether a finding is about this fault, as the test set's own rules say."""
     if fault.kind == "page_down":
         return fault.path in (finding["path"], finding["before"])
-    path, block = blocks[finding["block_id"]]
+    path, block = blocks.get(finding["block_id"], ("", None))
+    if block is None:  # a finding about a whole page
+        return False
     kind = "link" if fault.kind == "link" else "product"
     return (path, block.kind, block.text, block.size) == (fault.path, kind, fault.text, fault.size)
 
@@ -188,9 +192,16 @@ def _same(proposed: str | None, fix: str | None) -> bool:
     if proposed is None or fix is None:
         return proposed is fix
     try:
-        return Decimal(proposed) == Decimal(fix)
+        return Decimal(_number(proposed)) == Decimal(fix)
     except InvalidOperation:
         return proposed == fix
+
+
+def _number(price: str) -> str:
+    """The number in a proposed price tag: a proposal keeps the way the website writes it."""
+    without_rate = re.sub(r"\d{1,3} ?%", "", price.replace("\u066c", ",").replace("\u066b", "."))
+    numbers = re.findall(r"\d+(?:[.,]\d+)*", re.sub(r",(?=\d{3}(?!\d))", "", without_rate))
+    return numbers[0] if len(numbers) == 1 else price
 
 
 def check_one(store: Store, case: LabelledSite, *, clock: Callable[[], float] = time.perf_counter) -> Outcome:
@@ -205,7 +216,7 @@ def check_one(store: Store, case: LabelledSite, *, clock: Callable[[], float] = 
         site_check.run(tx, case.id, now)
         seconds = reading + clock() - began
         findings = tx.all("SELECT * FROM findings WHERE desk_id = ? ORDER BY rowid", case.id)
-        seen, priced = site_check.read_all(tx, case.id), files.price_lists(tx, case.id)
+        seen, priced = site_check.read_all(tx, case.id), files.listed(tx, case.id)
         compared = site_check.compare_prices(seen, priced)
         uncompared = {
             product["block"]
