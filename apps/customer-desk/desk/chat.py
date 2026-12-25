@@ -179,6 +179,18 @@ class Choice:
     model: Model | None = None
 
 
+@dataclass(frozen=True)
+class Place:
+    """Where a question is asked: its own conversation, what it may know, and what it may set going."""
+
+    scope: str = ""
+    facts: Callable[[Tx, str, str], Facts] = gather
+    doors: Doors | None = None  # ``None``: the desk's own two
+
+
+HERE = Place()
+
+
 def asks_for_work(message: str) -> bool:
     """Whether the person's own words ask for work now, not only about it."""
     plain = words.plain_text(message)
@@ -244,6 +256,7 @@ class Chat:
         self.choices = tuple(choices)
         self._clock, self._monotonic = clock, monotonic
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._scopes: dict[str, str] = {}  # the conversation the answer under way belongs to
 
     def busy(self, desk_id: str) -> bool:
         """Whether an answer is being written."""
@@ -254,22 +267,35 @@ class Chat:
         able = [one for one in self.choices if one.model is not None]
         return next((one.model for one in able if wanted in {None, one.id}), None)
 
-    def ask(self, desk_id: str, message: str, model: Model) -> str:
+    def busy_in(self, desk_id: str, scope: str) -> bool:
+        """Whether an answer is being written in this conversation."""
+        return self.busy(desk_id) and self._scopes.get(desk_id) == scope
+
+    async def wait(self, desk_id: str, seconds: float) -> bool:
+        """Wait at most so long for the answer under way; whether there is none any more."""
+        task = self._tasks.get(desk_id)
+        if task is not None:
+            await asyncio.wait([task], timeout=seconds)
+        return task is None or task.done()
+
+    def ask(self, desk_id: str, message: str, model: Model, place: Place = HERE) -> str:
         """Keep the question, begin the answer, and return the answer's id at once."""
         answer_id = str(uuid4())
         with self._store.tx() as tx:
             now = stamp(self._clock())
             tx.run(
-                "INSERT INTO chat (id, desk_id, at, by, text, state) VALUES (?, ?, ?, 'you', ?, 'done')",
-                str(uuid4()), desk_id, now, message,
+                "INSERT INTO chat (id, desk_id, at, by, text, state, scope) "
+                "VALUES (?, ?, ?, 'you', ?, 'done', ?)",
+                str(uuid4()), desk_id, now, message, place.scope,
             )  # fmt: skip
             tx.run(
-                "INSERT INTO chat (id, desk_id, at, by, text, state, model) "
-                "VALUES (?, ?, ?, 'agent', '', 'thinking', ?)",
-                answer_id, desk_id, now, model.label,
+                "INSERT INTO chat (id, desk_id, at, by, text, state, model, scope) "
+                "VALUES (?, ?, ?, 'agent', '', 'thinking', ?, ?)",
+                answer_id, desk_id, now, model.label, place.scope,
             )  # fmt: skip
             tx.touch(desk_id)
-        self._tasks[desk_id] = asyncio.create_task(self._run(desk_id, answer_id, message, model))
+        self._scopes[desk_id] = place.scope
+        self._tasks[desk_id] = asyncio.create_task(self._run(desk_id, answer_id, message, model, place))
         return answer_id
 
     async def stop(self, desk_id: str) -> None:
@@ -285,11 +311,12 @@ class Chat:
         if self._tasks.get(desk_id) is task:
             self._tasks.pop(desk_id, None)
 
-    async def clear(self, desk_id: str) -> None:
-        """Empty the conversation. What it cost stays counted."""
-        await self.stop(desk_id)
+    async def clear(self, desk_id: str, scope: str = "") -> None:
+        """Empty one conversation. What it cost stays counted."""
+        if self.busy_in(desk_id, scope):
+            await self.stop(desk_id)
         with self._store.tx() as tx:
-            tx.run("DELETE FROM chat WHERE desk_id = ?", desk_id)
+            tx.run("DELETE FROM chat WHERE desk_id = ? AND scope = ?", desk_id, scope)
             tx.touch(desk_id)
 
     async def aclose(self) -> None:
@@ -299,7 +326,7 @@ class Chat:
 
     # ---- one answer
 
-    async def _run(self, desk_id: str, answer_id: str, message: str, model: Model) -> None:
+    async def _run(self, desk_id: str, answer_id: str, message: str, model: Model, place: Place) -> None:
         started, micro = self._monotonic(), 0
         sources: list[dict[str, object]] = []
         action: dict[str, object] | None = None
@@ -307,7 +334,7 @@ class Chat:
         try:
             try:
                 state = "done"
-                text, sources, action, micro = await self._answer(desk_id, answer_id, message, model)
+                text, sources, action, micro = await self._answer(desk_id, answer_id, message, model, place)
             except LimitError as exc:
                 state, text = "failed", "The demo's spending limit is reached, so I cannot answer now."
                 action = {"kind": "refused", "code": exc.code}
@@ -328,12 +355,19 @@ class Chat:
             )  # fmt: skip
             tx.touch(desk_id)
 
+    async def tell(
+        self, desk_id: str, message: str, model: Model, place: Place
+    ) -> tuple[str, list[dict[str, object]]] | None:
+        """One checked answer outside every conversation, starting nothing; ``None`` without a good one."""
+        text, sources, action, _ = await self._answer(desk_id, "", message, model, place)
+        return None if text == CANNOT_CHECK or action is not None else (text, sources)
+
     async def _answer(
-        self, desk_id: str, answer_id: str, message: str, model: Model
+        self, desk_id: str, answer_id: str, message: str, model: Model, place: Place
     ) -> tuple[str, list[dict[str, object]], dict[str, object] | None, int]:
         with self._store.tx() as tx:
-            facts = gather(tx, desk_id, message)
-            earlier = self._earlier(tx, desk_id, answer_id)
+            facts = place.facts(tx, desk_id, message)
+            earlier = self._earlier(tx, desk_id, answer_id, place.scope)
         today = words.day_text(shop_today(self._clock()))
         asked = f"Today is {today}.\n\nFacts of the desk:\n{facts.shown()}\n\n{earlier}"
         asked += f"The owner says now:\n{message}"
@@ -360,7 +394,8 @@ class Chat:
                 )
                 if refused is None:
                     sources = [one.source for name in dict.fromkeys(said.used) if (one := facts.one(name))]
-                    return text, sources[:MAX_SOURCES], self._act(desk_id, said, facts, message), micro
+                    action = self._act(desk_id, said, facts, message, place.doors or self._doors)
+                    return text, sources[:MAX_SOURCES], action, micro
             held.append(str(refused))
             self._hold(desk_id, answer_id, held)
             talk += [
@@ -381,9 +416,9 @@ class Chat:
             )  # fmt: skip
 
     @staticmethod
-    def _earlier(tx: Tx, desk_id: str, answer_id: str) -> str:
+    def _earlier(tx: Tx, desk_id: str, answer_id: str, scope: str) -> str:
         """The last questions with their answers. One without a good answer is left out, question and all."""
-        rows = tx.all("SELECT * FROM chat WHERE desk_id = ? ORDER BY place", desk_id)
+        rows = tx.all("SELECT * FROM chat WHERE desk_id = ? AND scope = ? ORDER BY place", desk_id, scope)
         lines: list[str] = []
         for question, answer in zip(rows[::2], rows[1::2], strict=False):
             if answer["state"] == "done" and answer["text"] != CANNOT_CHECK and answer["id"] != answer_id:
@@ -392,7 +427,7 @@ class Chat:
         return "Earlier in this chat:\n" + "\n".join(shown) + "\n\n" if shown else ""
 
     def _act(  # noqa: PLR0911  # one return per kind
-        self, desk_id: str, said: Said, facts: Facts, message: str
+        self, desk_id: str, said: Said, facts: Facts, message: str, doors: Doors
     ) -> dict[str, object] | None:
         """Do the one thing that was asked for, through the desk's own two doors, or offer it."""
         if isinstance(said, Answer):
@@ -408,13 +443,13 @@ class Chat:
                     return {"kind": "refused", "code": "email.unknown"}
                 if not wanted:
                     return _offer(email_id=email.row)
-                self._doors.prepare(desk_id, email.row)
+                doors.prepare(desk_id, email.row)
                 return {"kind": "preparing", "email_id": email.row}
             job = "content" if isinstance(said, WritePost) else said.job
             topic = _topic(said.topic, message) if isinstance(said, WritePost) else None
             if not wanted:
                 return _offer(job=job, topic=topic)
-            jobs = self._doors.start(desk_id, None if job == "everything" else job, topic)
+            jobs = doors.start(desk_id, None if job == "everything" else job, topic)
         except Refused as exc:
             return {"kind": "refused", "code": exc.code}
         return {"kind": "started", "jobs": jobs}
@@ -468,7 +503,9 @@ def starters(tx: Tx, desk_id: str) -> tuple[str, ...]:
 
 def shown(tx: Tx, desk_id: str, chat: Chat) -> dict[str, Any]:
     """The conversation as the page reads it."""
-    rows = tx.all("SELECT * FROM chat WHERE desk_id = ? ORDER BY place DESC LIMIT ?", desk_id, MAX_SHOWN)
+    rows = tx.all(
+        "SELECT * FROM chat WHERE desk_id = ? AND scope = '' ORDER BY place DESC LIMIT ?", desk_id, MAX_SHOWN
+    )
     first = next((one.id for one in chat.choices if one.model is not None), None)
     return {
         "messages": [_message(row) for row in reversed(rows)],

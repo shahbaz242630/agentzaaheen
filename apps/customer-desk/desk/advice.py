@@ -60,7 +60,7 @@ def _sentences(text: str) -> list[str]:
     return [found for part in _BETWEEN.split(text) if _flat(found := " ".join(part.split()))]
 
 
-def _own_words(sentence: str, about: About, outside: str, now: datetime) -> bool:
+def own_words(sentence: str, about: About, outside: str, now: datetime) -> bool:
     """Whether this is the owner's own sentence, and one a draft may hold without any fact behind it."""
     if len(sentence) > MAX_QUOTE or len(sentence.split()) < 3 or _flat(sentence) in _flat(outside):
         return False
@@ -99,7 +99,7 @@ def from_edit(tx: Tx, row: Row, now: datetime) -> None:
         if f" {name} " in first_new and f" {name} " not in first_old:
             seen["by_name"] = "You greeted the customer by name"
     for sentence in _added(before, after)[:MAX_SENTENCES]:
-        if _own_words(sentence, about, outside, now):
+        if own_words(sentence, about, outside, now):
             seen[_quoted("said", sentence)] = f'You added "{sentence}"'
     for kind, evidence in seen.items():
         quote = evidence.partition('"')[2].rstrip('"') if kind.startswith("said:") else ""
@@ -128,7 +128,7 @@ def from_refusal(tx: Tx, row: Row, reason: str | None, now: datetime) -> None:
             row["email_id"] or "", row["desk_id"],
         )  # fmt: skip
         outside = "" if email is None else f"{email['subject']}\n{email['body']}"
-        if not _own_words(said, about, outside, now):
+        if not own_words(said, about, outside, now):
             return
         kind = _quoted("no", said)
     evidence = f'You turned it down, "{said[:MAX_QUOTE]}": {row["subject"][:80]}'

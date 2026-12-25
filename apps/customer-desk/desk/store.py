@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS chat (
     CHECK (state IN ('thinking', 'done', 'failed')),
     held_back TEXT NOT NULL DEFAULT '[]', model TEXT,
     sources TEXT NOT NULL DEFAULT '[]', action TEXT, seconds REAL,
-    cost_micro INTEGER NOT NULL DEFAULT 0
+    cost_micro INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS chat_desk ON chat (desk_id, place);
 CREATE TABLE IF NOT EXISTS brought (
@@ -366,6 +366,8 @@ class Store:
             self._connection.execute(f"PRAGMA {pragma}")
         self._connection.executescript(_SCHEMA)
         with self.tx() as tx:
+            if not any(row["name"] == "scope" for row in tx.all("PRAGMA table_info(chat)")):  # an older file
+                tx.run("ALTER TABLE chat ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
             if tx.one("SELECT value FROM salt") is None:
                 tx.run("INSERT INTO salt (value) VALUES (?)", secrets.token_hex(32))
             row = tx.one("SELECT value FROM salt")

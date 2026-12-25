@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections import Counter as Counts
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
@@ -49,6 +49,22 @@ class Streams:
         return leave
 
 
+class Helper(Protocol):
+    """Something that works on desks beside the runner and the chat, and has to stop with them."""
+
+    def busy(self, desk_id: str) -> bool:
+        """Whether it is at work on a desk."""
+        ...
+
+    async def stop(self, desk_id: str) -> None:
+        """Stop its work on a desk and wait until it no longer writes."""
+        ...
+
+    async def aclose(self) -> None:
+        """Stop everything."""
+        ...
+
+
 @dataclass(frozen=True)
 class World:
     """Everything a route needs, made once per app."""
@@ -68,6 +84,7 @@ class World:
     asked: Counter  # how often an address brought a repository
     files: Counter  # how often an address sent a file
     reading: Turns  # long texts, one at a time for the whole app
+    helpers: list[Helper] = field(default_factory=list)
 
 
 def of_app(app: FastAPI) -> World:
@@ -103,7 +120,13 @@ def who_is(world: World, desk_id: str) -> Who:
 
 async def quiet(world: World, desk_id: str) -> None:
     """Stop all work on a desk, also what another request starts while this one waits."""
-    while world.chat.busy(desk_id) or world.runner.running(desk_id):
+    while (
+        any(one.busy(desk_id) for one in world.helpers)
+        or world.chat.busy(desk_id)
+        or world.runner.running(desk_id)
+    ):
+        for one in world.helpers:  # first: they may start a run
+            await one.stop(desk_id)
         await world.chat.stop(desk_id)
         await world.runner.stop(desk_id)
 

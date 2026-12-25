@@ -15,9 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from desk.portal import live
 from desk.portal.data import empty
+from desk.portal.live.roles import ROLES
 from desk.portal.samples import LIVE, SAMPLES, daily, steps, story_of, views
 from desk.portal.samples.parts import Folder
-from desk.portal.samples.roles import ROLES
 from desk.portal.samples.steps import Step
 from desk.portal.samples.story import Story
 from desk.store import Tx

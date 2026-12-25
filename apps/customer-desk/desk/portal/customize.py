@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from desk.portal import state, yes
 from desk.portal.data import customize, empty, registry
+from desk.portal.live import notes
 from desk.portal.samples import LIVE, SAMPLES, story_of, views
 from desk.portal.samples.shapes import ago
 from desk.sessions import COOKIE
@@ -277,8 +278,12 @@ def board_rules(tx: Tx, desk_id: str, slug: str) -> Json:
 
 def _board(tx: Tx, desk_id: str, slug: str, now: datetime) -> Json:
     rules = board_rules(tx, desk_id, slug)
-    # The live business has no made-up counts: nothing here may look like measured work.
-    told = views.board_week(story_of(tx, desk_id, slug, now)) if slug in SAMPLES else {}
+    # The live business has its own, real counts; the samples' are made up.
+    told = (
+        views.board_week(story_of(tx, desk_id, slug, now))
+        if slug in SAMPLES
+        else notes.week(tx, desk_id, now)
+    )
     return {
         **rules,
         "kinds": [{"kind": kind, "on": rules["kinds"][kind]} for kind in KINDS],
