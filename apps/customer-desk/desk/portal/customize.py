@@ -435,7 +435,7 @@ def _read_routes(app: FastAPI) -> None:
         now = world.clock()
         site_name = world.settings.site.partition("://")[2].partition(":")[0]
         kept = [
-            ("demo-laptop", "Windows Hello on the office laptop", 41, 1),
+            ("demo-laptop", "Office laptop", 41, 1),
             ("demo-phone", "My phone", 40, 9),
         ]
         return {

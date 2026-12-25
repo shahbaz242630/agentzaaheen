@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useState } from "react";
 
 import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
 import { BUTTON_PRIMARY, FIELD } from "../../../dashboard/src/components/ui/controlStyles";
+import { restartGuide } from "./guideState";
 import { setSignedIn } from "./signedIn";
 
 const PROBLEM: Record<string, string> = {
@@ -40,6 +41,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         body: JSON.stringify({ username, password }),
       });
       if (response.ok) {
+        restartGuide(); // a fresh demo
         setSignedIn(true);
         onSignedIn();
         return;

@@ -36,6 +36,7 @@ from tools import path_guard
         "apps/customer-desk/desk/portal/data/customize.json",
         "apps/customer-desk/ui/index.html",
         "apps/customer-desk/ui/build.mjs",
+        "apps/customer-desk/ui/yesWords.mjs",
         "apps/customer-desk/ui/src/DemoBar.tsx",
         "deploy/Dockerfile",
         "deploy/compose.yaml",
