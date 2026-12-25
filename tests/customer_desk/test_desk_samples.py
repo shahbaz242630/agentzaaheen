@@ -719,3 +719,42 @@ def test_the_live_share_is_used_when_there_is_one(me: Visitor, monkeypatch: pyte
     assert me.get("logs?days=1")["kept"] is True
     monkeypatch.setattr(live, "home_items", lambda tx, desk_id, now: None, raising=False)
     assert LIVE in me.get("summaries")["workspaces"]
+
+
+def test_making_the_summaries_now_waits_for_their_time_and_then_counts_every_business() -> None:
+    clock = Clock()
+    with running(clock=clock) as world:
+        clock.now = datetime(2026, 12, 23, 20, 30, tzinfo=UTC)  # half past midnight in Dubai: none is due yet
+        me = world.visitor()
+        early = me.post("summaries/make")
+        assert (early.status_code, early.json()) == (409, {"detail": "demo.not_yet"})
+        clock.now = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+        made = me.post("summaries/make")
+        assert (made.status_code, made.json()) == (200, {"made": len(SLUGS) + 1, "failed": 0})
+        assert set(me.get("summaries")["workspaces"]) == {LIVE, *SLUGS}
+        assert me.post("summaries/make", {"day": "2026-12-01"}).status_code == 422
+        # An older day has a line for the samples, but none for the desk that was opened today.
+        assert set(me.get("summaries/day/2026-12-23")["workspaces"]) == set(SLUGS)
+
+
+def test_no_project_can_be_added_here(me: Visitor) -> None:
+    before = me.get("workspaces")
+    answer = me.post("workspaces", {"name": "Mine", "repo": "someone/something"})
+    assert (answer.status_code, answer.json()) == (403, {"detail": "demo.no_new_projects"})
+    assert me.get("workspaces") == before
+
+
+def test_a_business_or_folder_that_is_not_there_is_not_found(me: Visitor) -> None:
+    slug = SLUGS[0]
+    for wrong in ("workspaces/nobody", "workspaces/nobody/agents", "workspaces/nobody/activity"):
+        assert me.get(wrong) == {"detail": "workspace.unknown"}, wrong
+    assert me.get(path(slug, "folders/nothing/list")) == {"detail": "folders.no_such_folder"}
+
+
+@pytest.mark.parametrize("change", ["create", "edit", "remove", "schedule", "resume"])
+def test_a_samples_chain_can_only_go_on(me: Visitor, change: str) -> None:
+    slug = SLUGS[0]
+    before = me.get(path(slug, "chains"))
+    answer = me.post(path(slug, "chains/options"), {"change": change})  # "resume" names no chain
+    assert (answer.status_code, answer.json()) == (403, {"detail": "demo.sample_only"})
+    assert me.get(path(slug, "chains")) == before

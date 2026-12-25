@@ -463,13 +463,16 @@ def _host(parser: argparse.ArgumentParser, ns: argparse.Namespace) -> ModelHost 
     if ns.max_usd is None or not (math.isfinite(ns.max_usd) and ns.max_usd > 0):
         parser.error("--model claude needs --max-usd above 0")
     settings = Settings(key_file=ns.key_file)
-    key = SecretStr(sys.stdin.readline().strip()) if ns.key_stdin else None  # kept in memory only
-    try:
-        if not (key or read_key(settings)).get_secret_value():
+    if ns.key_stdin:
+        key = SecretStr(sys.stdin.readline().strip())  # kept in memory only
+        if not key.get_secret_value():  # and never the file's instead
             parser.error("there is no key on the standard input")
+        return ClaudeHost(lambda: key, settings.call_timeout_seconds)
+    try:
+        read_key(settings)
     except SecretMissingError:
         parser.error("the key file is missing or empty")
-    return ClaudeHost(lambda: key or read_key(settings), settings.call_timeout_seconds)
+    return ClaudeHost(lambda: read_key(settings), settings.call_timeout_seconds)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
