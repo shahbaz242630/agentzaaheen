@@ -14,7 +14,7 @@ from pydantic import Field
 
 from desk.limits import usage_of
 from desk.portal import state
-from desk.portal.live import mail, team
+from desk.portal.live import mail, notes, team
 from desk.portal.live.agents import notifications
 from desk.portal.live.answers import many, plain
 from desk.portal.live.common import HERE, Body, Id, Json
@@ -251,6 +251,12 @@ def _day_routes(app: FastAPI) -> None:
             "changed_at": None, "checked_at": None, "reason": None,
         }  # fmt: skip
 
+    @app.post(f"{HERE}/archive")
+    @app.post(f"{HERE}/archive/options")
+    async def remove(mine: Mine) -> None:
+        del mine
+        raise HTTPException(409, "demo.not_here")  # the page has words for it (ui/src/demoWords.ts)
+
     @app.get(f"{HERE}/pulse")
     async def pulse(mine: Mine, world: W) -> dict[str, str]:
         """A mark that moves only when an agent got further, so the page knows when to read again."""
@@ -296,7 +302,7 @@ def _said(desk_id: str, task: Json, word: str, *, answers: bool) -> Json:
 
 
 def messages(tx: Tx, desk_id: str) -> list[Json]:
-    """The board (``BoardMessage``), newest first: each task's notes, and what the owner wrote."""
+    """The board (``BoardMessage``), newest first: tasks, the Board's talks, the owner's own words."""
     found: list[Json] = list(state.read(tx, desk_id, POSTS) or [])
     for task in tasks(tx, desk_id):
         if task["role"] not in BY_ROLE or task["started_at"] is None:
@@ -305,7 +311,9 @@ def messages(tx: Tx, desk_id: str) -> list[Json]:
         if task["finished_at"] is not None:
             word = "Finished" if task["state"] == "finished" else "Blocked"
             found.append(_said(desk_id, task, word, answers=True))
-    return sorted(found, key=lambda one: (one["posted_at"], one["answers"]), reverse=True)
+    found += notes.messages(tx, desk_id)
+    order = {one["id"]: place for place, one in enumerate(found)}
+    return sorted(found, key=lambda one: (one["posted_at"], order[one["id"]]), reverse=True)
 
 
 def _board_routes(app: FastAPI) -> None:

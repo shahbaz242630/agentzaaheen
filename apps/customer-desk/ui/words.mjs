@@ -9,6 +9,25 @@ export const WORDS = {
       "const fallback = models.find((m) => m.available) ?? models.find((m) => m.default);",
     ],
   ],
+  // A no asks why, so the agents can learn from it (ui/src/reason.tsx).
+  "components/EmailDraftsPanel.tsx": [
+    ['import { notDone } from "../outerSignIn";', 'import { rejectDraft } from "../../../customer-desk/ui/src/reason";\nimport { notDone } from "../outerSignIn";'],
+    ["Leak check passed", "Code check passed"],
+    ["api.rejectEmailDraft(slug, draft.id)", "rejectDraft(slug, draft.id)"],
+    ["Windows Hello was closed, so nothing changed.", "You closed it, so nothing changed."],
+  ],
+  "components/ProposalsPanel.tsx": [
+    ['import { notDone } from "../outerSignIn";', 'import { rejectProposal } from "../../../customer-desk/ui/src/reason";\nimport { notDone } from "../outerSignIn";'],
+    ["api.rejectProposal(slug, p.id)", "rejectProposal(slug, p.id)"],
+    ["Windows Hello was closed, so nothing was sent.", "You closed it, so nothing was sent."],
+  ],
+  // The Board reads replies and posts before the owner: accepting one is the owner's yes to its proposal, not here.
+  "components/ChainResultsPanel.tsx": [
+    [
+      "{decided === null ? (",
+      '{decided === null && review.board_reason !== null ? (\n        <p className="text-[13px] text-muted">{review.board_reason}</p>\n      ) : decided === null ? (',
+    ],
+  ],
   "components/AgentTasks.tsx": [
     [
       "A local model can take 10 to 20 minutes for a research task. You can leave this page.",

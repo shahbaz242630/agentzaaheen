@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from desk.portal import state, yes
 from desk.portal.data import customize, empty, registry
+from desk.portal.live import notes
 from desk.portal.samples import LIVE, SAMPLES
 from desk.portal.samples.shapes import ago
 from desk.sessions import COOKIE
@@ -277,8 +278,8 @@ def board_rules(tx: Tx, desk_id: str, slug: str) -> Json:
 
 def _board(tx: Tx, desk_id: str, slug: str, now: datetime) -> Json:
     rules = board_rules(tx, desk_id, slug)
-    # The live business has no made-up counts: nothing here may look like measured work.
-    week = customize(now)["board"].get(slug, {})
+    # The live business has its own, real counts; the samples' are made up.
+    week = notes.week(tx, desk_id, now) if slug == LIVE else customize(now)["board"].get(slug, {})
     by_board, by_people = week.get("by_board", 0), week.get("by_people", 0)
     closed = by_board + by_people
     return {
@@ -289,7 +290,7 @@ def _board(tx: Tx, desk_id: str, slug: str, now: datetime) -> Json:
         "may_switch_on": True, "may_switch_off": True, "may_raise_cap": True, "may_lower_cap": True,
         "may_put_kind_back": True, "may_take_kind_off": True,
         "week": {
-            "since": now.date().isoformat(), "by_board": by_board, "by_people": by_people,
+            "since": week.get("since", now.date().isoformat()), "by_board": by_board, "by_people": by_people,
             "waiting": week.get("waiting", 0),
             "share_without_person": by_board / closed if closed else None,
             "email_replies_by_people": week.get("email_replies_by_people", 0),

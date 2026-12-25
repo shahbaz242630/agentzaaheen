@@ -11,14 +11,17 @@ from typing import Any
 from uuid import uuid4
 
 from desk.portal import state
-from desk.portal.live import team
+from desk.portal.live import notes, team
 from desk.portal.live.roles import BY_ROLE, WORKERS
 from desk.store import Tx, stamp
 
 CHAINS, RESULTS = "live:chains", "live:result:"
 MOST_CHAINS, MOST_RESULTS = 8, 15
 FULL_ROUND = "The full round"
-NOT_REVIEWED = "No Board review yet for this one: it waits for your own decision."
+NOT_REVIEWED = (
+    "The Board does not read this one: fixed rules put it together from the records. What the agents wrote "
+    "has its own note."
+)
 
 type Chain = dict[str, Any]
 
@@ -121,7 +124,7 @@ def keep_result(tx: Tx, desk_id: str, task: dict[str, Any], chain: Chain | None,
 
 
 def review(result: dict[str, Any]) -> dict[str, Any]:
-    """The Board's note on a result (``ReviewOut``). The engine has no review step yet, and this says so."""
+    """The Board's note on a result (``ReviewOut``): the Board reads drafts, not reports, and this says so."""
     return {
         "verdict": None, "summary": None, "points": [], "skipped": "review.none", "reason": NOT_REVIEWED,
         "model": None, "cost_usd": "0", "at": result["at"], "decision": result["decision"],
@@ -137,8 +140,11 @@ def results_page(tx: Tx, desk_id: str) -> dict[str, Any]:
         "connected": True,
         "undecided": sum(result["decision"] is None for result in kept),
         "results": [
-            {**{key: result[key] for key in fields}, "tainted": False, "review": review(result)}
-            for result in kept
+            *(
+                {**{key: result[key] for key in fields}, "tainted": False, "review": review(result)}
+                for result in kept
+            ),
+            *notes.results(tx, desk_id),  # the owner's yes to these is a proposal's own
         ],
     }
 

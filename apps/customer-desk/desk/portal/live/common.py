@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from desk.portal import yes
 from desk.portal.samples import LIVE
 from desk.store import Tx
+from desk.words import cleaned
 
 HERE = f"/api/workspaces/{LIVE}"
 type Json = dict[str, Any]
@@ -25,6 +26,17 @@ class Body(BaseModel):
 
 class Empty(Body):
     """A body with nothing in it."""
+
+
+class No(Body):
+    """A no, and why, if the owner wants to say: the agents learn from it."""
+
+    reason: str | None = Field(default=None, max_length=500)
+
+    @property
+    def why(self) -> str | None:
+        """The reason in plain characters, or ``None``."""
+        return cleaned(self.reason or "").strip() or None
 
 
 class Credential(Body):

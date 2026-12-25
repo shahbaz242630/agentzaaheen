@@ -28,7 +28,7 @@ from desk.limits import LimitError
 from desk.log import note
 from desk.model import ModelError
 from desk.portal import state
-from desk.portal.live import answers, chains, looks, team
+from desk.portal.live import answers, chains, looks, notes, team
 from desk.portal.live.answers import Outcome
 from desk.portal.live.office import fill_folder
 from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
@@ -339,6 +339,11 @@ class Crew:
                 return answers.stopped(OFF_WORDS.get(str(exc.detail), LIMIT_WORDS))
             with world.store.tx() as tx:
                 done = answers.of(tx, desk_id, worker, given)
+                if (told := notes.said(tx, desk_id, worker.area, task["started_at"])) is not None:
+                    done = Outcome(
+                        [*done.answers, answers.answer("What the Board said", told, untrusted=True)],
+                        done.done,
+                    )
         if task["by"] != "you" or (done is not None and not done.done):
             return done or Outcome()
         said = await self._tell(desk_id, worker, task["text"], done)

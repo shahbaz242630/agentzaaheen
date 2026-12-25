@@ -17,7 +17,7 @@ from pydantic import Field
 from desk import approvals, lessons
 from desk.portal import state, yes
 from desk.portal.live.answers import report_words
-from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options, signed
+from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, options, signed
 from desk.portal.live.team import made_id
 from desk.rules import SHOP_ADDRESS
 from desk.store import Row, Tx, stamp, strings
@@ -230,7 +230,7 @@ def _mark(tx: Tx, desk_id: str, row: Row, how: str, now: datetime) -> None:
 def _close(tx: Tx, desk_id: str, row: Row, now: datetime) -> None:
     """The owner looks after an email themselves; a reply that waited for it is turned down."""
     for offer in tx.all(f"{_REPLY} AND email_id = ? AND state = 'open'", desk_id, row["id"]):
-        approvals.turn_down(tx, desk_id, offer["id"], "You looked after the email yourself.", now)
+        approvals.turn_down(tx, desk_id, offer["id"], None, now)
     tx.run("UPDATE emails SET state = 'handled' WHERE id = ? AND desk_id = ?", row["id"], desk_id)
     tx.step(
         desk_id, row["id"], now, "decide", "You look after this one yourself. Nothing was sent.", by="you"
@@ -459,11 +459,10 @@ def _draft_routes(app: FastAPI) -> None:
             return _stepped(tx, mine, "email_draft.edited")
 
     @app.post(HERE + "/email-drafts/{proposal_id}/reject")
-    async def reject(proposal_id: str, body: Empty, mine: Mine, world: W) -> Json:
-        del body
+    async def reject(proposal_id: str, body: No, mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:
             _reply(tx, mine, proposal_id)
-            approvals.turn_down(tx, mine, proposal_id, None, world.clock())
+            approvals.turn_down(tx, mine, proposal_id, body.why, world.clock())
             return _stepped(tx, mine, "email_draft.rejected")
 
     @app.post(HERE + "/email-drafts/{proposal_id}/copied")
