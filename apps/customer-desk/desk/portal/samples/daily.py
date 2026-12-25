@@ -11,7 +11,7 @@ from typing import Any
 
 from desk.portal.samples import views
 from desk.portal.samples.shapes import metric
-from desk.portal.samples.story import Story, day_of, days_with_summaries, made_at, sent_at, today
+from desk.portal.samples.story import Clockwork, Story
 
 type Json = dict[str, Any]
 
@@ -37,8 +37,8 @@ def _changes(story: Story, days: int) -> list[Json]:
 
 def facts(story: Story, day: date) -> Json:
     """One day's summary (``DailySummary``)."""
-    at = made_at(day)
-    since, days = at - WINDOW, max(0, (today(story.now) - day).days)
+    at = story.clock.made_at(day)
+    since, days = at - WINDOW, max(0, (story.clock.day(story.now) - day).days)
     flags = story.flags(at)
     sources = [
         {
@@ -63,7 +63,7 @@ def facts(story: Story, day: date) -> Json:
     advised = [a.role for a in story.about.scout.advice if a.yes]
     scouted = story.at(story.about.scout.at, 14)
     on = sum(1 for agent in story.about.agents if agent.on)
-    weekly = views.week_on_board(story, at) if at == views.meeting(story) else None
+    weekly = views.week_on_board(story, at) if at == story.clock.last_meeting(story.opened) else None
     return {
         "version": 1, "workspace": story.about.id, "name": story.about.name, "day": day.isoformat(),
         "made_at": at.isoformat(), "window_start": since.isoformat(), "health": story.health(at),
@@ -123,24 +123,27 @@ def _shown(story: Story, day: date) -> Json:
 
 def summaries(story: Story) -> Json:
     """A project's newest summaries."""
-    return {"connected": True, "days": [_shown(story, day) for day in days_with_summaries(story.now)[:SHOWN]]}
+    return {
+        "connected": True,
+        "days": [_shown(story, day) for day in story.clock.summary_days(story.now)[:SHOWN]],
+    }
 
 
-def days(now: datetime) -> Json:
+def days(clock: Clockwork, now: datetime) -> Json:
     """The days the date picker offers."""
-    found = [day.isoformat() for day in days_with_summaries(now)]
-    return {"connected": True, "today": today(now).isoformat(), "days": found}
+    found = [day.isoformat() for day in clock.summary_days(now)]
+    return {"connected": True, "today": clock.day(now).isoformat(), "days": found}
 
 
 def summary_on(story: Story, day: date) -> Json:
     """One chosen day."""
-    known = day in days_with_summaries(story.now)
+    known = day in story.clock.summary_days(story.now)
     return {"connected": True, "day": day.isoformat(), "summary": _shown(story, day) if known else None}
 
 
 def line(story: Story, day: date) -> Json | None:
     """One project's line on Home for one day (``SummaryLine``)."""
-    if day not in days_with_summaries(story.now):
+    if day not in story.clock.summary_days(story.now):
         return None
     summary = facts(story, day)
     return {
@@ -161,11 +164,13 @@ def activity(story: Story, day: date) -> list[Json]:
         found.append((at, "health.changed", before, after, f"Health is now {words[after]}. {why}"))
     return [
         {"at": at.isoformat(), "kind": kind, "from_state": before, "to_state": after, "line": told}
-        for at, kind, before, after, told in sorted(found) if day_of(at) == day
+        for at, kind, before, after, told in sorted(found) if story.clock.day(at) == day
     ]  # fmt: skip
 
 
-def briefing(lines: Sequence[tuple[str, Json, tuple[int, int]]], day: date, now: datetime) -> Json:
+def briefing(
+    lines: Sequence[tuple[str, Json, tuple[int, int]]], day: date, now: datetime, clock: Clockwork
+) -> Json:
     """The Board's message of one day. ``lines``: each project's name, its line, what the Board did."""
     order = {"alert": 0, "warn": 1, "unknown": 2, "ok": 3}
     look = sum(1 for _, one, _ in lines if one["health"] in {"warn", "alert"})
@@ -177,10 +182,10 @@ def briefing(lines: Sequence[tuple[str, Json, tuple[int, int]]], day: date, now:
             did += [f"{back} sent back for a better try"] if back else []
             told.append(f"{name}, Board approvals: {', '.join(did)}.")
     told.append("Details on the dashboard.")
-    sent = now >= sent_at(day)
+    sent = now >= clock.sent_at(day)
     return {
-        "day": day.isoformat(), "made_at": made_at(day).isoformat(),
+        "day": day.isoformat(), "made_at": clock.made_at(day).isoformat(),
         "title": f"Agent Zaaheen briefing, {day:%a} {day.day} {day:%b}", "message": "\n".join(told),
-        "state": "sent" if sent else "waiting", "sent_at": sent_at(day).isoformat() if sent else None,
+        "state": "sent" if sent else "waiting", "sent_at": clock.sent_at(day).isoformat() if sent else None,
         "reason": None,
     }  # fmt: skip

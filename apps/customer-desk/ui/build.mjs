@@ -1,9 +1,10 @@
-// Builds the demo's page: the real dashboard's own source (apps/dashboard/src), with only the sign-in screen
-// changed and a demo bar around it. It uses the dashboard's installed packages, so there is no second
+// Builds the demo's page: the real dashboard's own source (apps/dashboard/src) inside a demo bar, with only the
+// files and words named below changed. It uses the dashboard's installed packages, so there is no second
 // package.json to keep in step.   node build.mjs          -> ../web-dist
 //                                 node build.mjs --dev    -> http://localhost:5173, the API at :8770
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -15,23 +16,108 @@ const { build, createServer, normalizePath } = await load("vite");
 const react = (await load("@vitejs/plugin-react")).default;
 const tailwind = (await load("@tailwindcss/vite")).default;
 
-const SWAPPED = new Map([
-  [normalizePath(resolve(dashboard, "src/components/SignInScreen.tsx")), resolve(here, "src/SignInScreen.tsx")],
-  [normalizePath(resolve(dashboard, "src/outerSignIn.ts")), resolve(here, "src/notDone.ts")],
-]);
-const OURS = new Set([...SWAPPED.values()].map(normalizePath)); // a swap may use the file it stands in for
+// The dashboard's file, and the demo's own that answers for it. A file here may still import the one it replaces.
+const SWAPPED = new Map(
+  [
+    ["components/SignInScreen.tsx", "SignInScreen.tsx"],
+    ["components/ui/LiveBadge.tsx", "DemoBadge.tsx"], // nothing here claims to be live
+    ["components/connectHelpers.ts", "demoConnect.ts"], // nor does a connection
+    ["outerSignIn.ts", "demoWords.ts"], // the words for "not available in this demo"
+    ["components/ConnectWizard.tsx", "NoKeys.tsx"],
+    ["components/ChatCloudSetup.tsx", "NoKeys.tsx"],
+    ["components/ConnectionDetail.tsx", "demoConnection.tsx"],
+    ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
+  ].map(([theirs, ours]) => [
+    normalizePath(resolve(dashboard, "src", theirs)),
+    normalizePath(resolve(here, "src", ours)),
+  ]),
+);
 
-// The dashboard's imports stay as they are; these files are answered with the demo's own.
+// A few words inside a bigger file. The build stops when one is not there exactly so often, so none is lost unseen.
+const PATCHED = new Map(
+  [
+    ["components/AppShell.tsx", [
+      ["Signed in with Windows Hello", "Signed in to the demo"],
+      ["signed in with Windows Hello", "signed in to the demo"],
+    ]],
+    ["components/SettingsPanel.tsx", [["confirmed with Windows Hello.", "after your yes."]]],
+    // The forms that take a key inside these two never open.
+    ["components/ModelHostsPanel.tsx", [
+      ["found.switches && !adding ? (", "false ? ("],
+      ["{adding && (", "{false && ("],
+    ]],
+    ["components/PublishingSetup.tsx", [
+      ["{page.may_connect && !replacing && (", "{false && ("],
+      ["{page.may_connect ? (", "{false ? ("],
+    ]],
+  ].map(([file, changes]) => [normalizePath(resolve(dashboard, "src", file)), changes]),
+);
+
+// Every dashboard file with a box for a key, and what closes it here. A new one stops the build until it is closed.
+const KEY_BOXES = {
+  "components/AlertKeysPanel.tsx": "demoKeyDetail",
+  "components/ClaudeKeyPanel.tsx": "demoKeyDetail",
+  "components/McpPanel.tsx": "demoKeyDetail",
+  "components/ModelKeyPanel.tsx": "demoKeyDetail",
+  "components/ServerTokenPanel.tsx": "demoKeyDetail",
+  "components/ServiceKeysPanel.tsx": "demoKeyDetail",
+  "components/ChatCloudSetup.tsx": "swapped",
+  "components/ConnectWizard.tsx": "swapped",
+  "components/ConnectionDetail.tsx": "swapped",
+  "components/ModelHostsPanel.tsx": "patched",
+  "components/PublishingSetup.tsx": "patched",
+};
+
+function checkKeyBoxes() {
+  const source = resolve(dashboard, "src");
+  const found = readdirSync(source, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && file.name.endsWith(".tsx") && !file.name.endsWith(".test.tsx"))
+    .map((file) => resolve(file.parentPath, file.name))
+    .filter((file) => /type=(?:"password"|\{)/.test(readFileSync(file, "utf8")))
+    .map((file) => normalizePath(relative(source, file)));
+  const open = found.filter((file) => !Object.hasOwn(KEY_BOXES, file));
+  if (open.length > 0) throw new Error(`A box for a key is not closed in the demo: ${open.join(", ")}`);
+}
+
 const swaps = {
   name: "demo-swaps",
   enforce: "pre",
+  buildStart: checkKeyBoxes,
   async resolveId(source, importer, options) {
-    if (!source.startsWith(".") || (importer && OURS.has(normalizePath(importer)))) return null;
+    if (!source.startsWith(".")) return null;
     const found = await this.resolve(source, importer, { ...options, skipSelf: true });
     const swap = found && SWAPPED.get(normalizePath(found.id));
-    return swap ? normalizePath(swap) : null;
+    return swap && swap !== normalizePath(importer ?? "") ? swap : null;
+  },
+  transform(code, id) {
+    const changes = PATCHED.get(normalizePath(id));
+    if (changes === undefined) return null;
+    let text = code;
+    for (const [from, to] of changes) {
+      if (text.split(from).length !== 2) throw new Error(`"${from}" is not once in ${id}`);
+      text = text.replace(from, () => to);
+    }
+    return { code: text, map: null };
   },
 };
+
+// The built page, before anybody may use it: our CSP allows no inline script or style and no other address.
+const NEVER = [
+  [/\.html$/, /<script(?![^>]*\ssrc="\/)|<style|\sstyle=|\son[a-z]+=|(?:src|href)="(?!\/)/, "something inline or from outside"],
+  [/\.css$/, /url\(\s*["']?(?:https?:|\/\/|data:)|@import/, "an address outside"],
+  [/\.js$/, /(?:fetch|EventSource|WebSocket|sendBeacon|import)\(\s*["'`](?:https?:|wss?:|\/\/)/, "a call to outside"],
+  [/\.(?:html|css|js)$/, /sk-ant-[\w-]{16}|(?:sk|rk)_live_\w{8}|gh[pousr]_\w{20}|github_pat_\w{20}|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z ]*KEY-----/, "a key"],
+];
+
+function checkBuilt(folder) {
+  for (const file of readdirSync(folder, { recursive: true }).map(String)) {
+    for (const [kind, never, what] of NEVER) {
+      if (!kind.test(file)) continue;
+      const found = never.exec(readFileSync(resolve(folder, file), "utf8"));
+      if (found !== null) throw new Error(`${file} holds ${what}: ${found[0].slice(0, 40)}`);
+    }
+  }
+}
 
 const PACKAGES = ["react", "react-dom", "lucide-react", "zod", "tailwindcss", "@fontsource"];
 const config = {
@@ -62,4 +148,5 @@ if (process.argv.includes("--dev")) {
   server.printUrls();
 } else {
   await build(config);
+  checkBuilt(config.build.outDir);
 }

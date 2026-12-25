@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from desk.portal.samples.daily import line
-from desk.portal.samples.story import NOTHING_NEW, Result, Story, Task, days_with_summaries, made_at, sent_at
+from desk.portal.samples.story import NOTHING_NEW, Clockwork, Result, Story, Task
 
 type Json = dict[str, Any]
 
@@ -191,25 +191,27 @@ def lines(story: Story) -> list[Json]:
         *(one for result in story.results for one in _decided(story, result)),
         *_proposals(story), *_checks(story), *_lessons(story),
     ]  # fmt: skip
-    for day in days_with_summaries(story.now)[:7]:
+    for day in story.clock.summary_days(story.now)[:7]:
         told = line(story, day)
         if told is not None:
             found.append(written(
-                made_at(day), "summary_saved", "summaries", f"Saved the daily summary of {story.about.name}.",
+                story.clock.made_at(day), "summary_saved", "summaries",
+                f"Saved the daily summary of {story.about.name}.",
                 f"{told['line']} It was written by code from the checks and the agents' work.",
                 fields={"project": story.about.id},
             ))  # fmt: skip
     return found
 
 
-def briefings(now: datetime) -> list[Json]:
+def briefings(clock: Clockwork, now: datetime) -> list[Json]:
     """The lines about the briefing, which is for all projects together."""
     return [
         written(
-            sent_at(day), "briefing_sent", "summaries", "Sent the morning briefing to the owner's phone.",
+            clock.sent_at(day), "briefing_sent", "summaries",
+            "Sent the morning briefing to the owner's phone.",
             "It was time for it, and today's had not gone yet.",
         )
-        for day in days_with_summaries(now) if sent_at(day) <= now
+        for day in clock.summary_days(now) if clock.sent_at(day) <= now
     ]  # fmt: skip
 
 

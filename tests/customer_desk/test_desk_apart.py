@@ -60,11 +60,21 @@ def test_the_demo_image_holds_only_what_it_needs() -> None:
     assert rules[0] == "*"
     assert [r for r in rules if r.startswith("!")] == [
         "!pyproject.toml", "!uv.lock", "!.python-version", "!src/", "!apps/customer-desk/desk/",
-        "!apps/customer-desk/web/",
+        "!apps/customer-desk/ui/", "!apps/dashboard/package.json", "!apps/dashboard/package-lock.json",
+        "!apps/dashboard/.npmrc", "!apps/dashboard/tsconfig.json", "!apps/dashboard/public/",
+        "!apps/dashboard/src/",
     ]  # fmt: skip
     assert "apps/customer-desk/desk/evaluate.py" in rules
     dockerfile = (APP / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER 10002:10002" in dockerfile
+    assert "npm ci --ignore-scripts" in dockerfile
+    ours = re.findall(r"^FROM .*node:\S+", dockerfile, re.MULTILINE)
+    assert len(ours) == 1
+    assert ours[0] in (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")  # the same pinned node
+    final = dockerfile[dockerfile.index(" AS app") :]
+    assert re.findall(r"^COPY (?:--from=\w+ )?(\S+)", final, re.MULTILINE) == [
+        "/app/.venv", "/app/src", "apps/customer-desk/desk/", "/ui/apps/customer-desk/web-dist",
+    ]  # fmt: skip
     for line in dockerfile.splitlines():
         if line.startswith("FROM"):
             assert re.search(r"@sha256:[0-9a-f]{64} AS", line)
@@ -121,7 +131,7 @@ def test_every_log_line_has_its_sentences() -> None:
 
 
 @pytest.mark.parametrize("hours", [0, 5, 13, 17, 23])
-def test_the_night_enquiry_is_high_by_the_real_rules_and_its_days_fit(hours: int) -> None:
+def test_the_urgent_enquiry_is_high_by_the_real_rules_and_its_days_fit(hours: int) -> None:
     now = NOON + timedelta(hours=hours)
     mail = seed._bulk_enquiry(now)
     came = (now - timedelta(hours=mail.hours)).astimezone(SHOP_ZONE)

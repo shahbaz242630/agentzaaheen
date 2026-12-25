@@ -1,9 +1,10 @@
 // In the real app a risky step is signed with a passkey (Windows Hello, a fingerprint, a phone). Judges share one
 // login and have no passkey, so here a dialog asks instead. The rest is the real path: the server first makes
 // options for exactly one action, and accepts only an answer to those options, once.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
+import { BUTTON, BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
+import { Modal } from "./Modal";
 
 interface DemoOptions {
   challenge: string;
@@ -52,46 +53,43 @@ export function installStandIn(): void {
 
 export function ConfirmHost() {
   const [asked, setAsked] = useState<Asked | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    show = setAsked;
+    show = (next) => {
+      setAsked((before) => {
+        before?.answer(false); // one question at a time: an older one that is still open gets a no
+        return next;
+      });
+    };
     return () => {
       show = null;
     };
   }, []);
-  useEffect(() => {
-    if (asked !== null) dialog.current?.showModal();
-  }, [asked]);
-
-  function answer(yes: boolean) {
-    dialog.current?.close();
-    asked?.answer(yes);
-    setAsked(null);
-  }
 
   if (asked === null) return null;
+  const answer = (yes: boolean) => {
+    asked.answer(yes);
+    setAsked(null);
+  };
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="demo-confirm-title"
-      onCancel={(event) => {
-        event.preventDefault();
+    <Modal
+      key={asked.challenge}
+      title="Your yes, please"
+      onClose={() => {
         answer(false);
       }}
-      className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-lg border border-line bg-panel p-5 text-ink shadow-panel backdrop:bg-black/40"
     >
-      <h2 id="demo-confirm-title" className="text-[17px] font-semibold">
-        Your yes, please
-      </h2>
-      <p className="mt-2 text-[13.5px] text-body">{asked.says ?? "This step needs the owner's yes."}</p>
-      <p className="mt-2 text-[12.5px] text-muted">
-        In a customer&apos;s own install this is signed with a passkey: a fingerprint, a face or a PIN.
+      <p className="mt-2 text-[13.5px] wrap-anywhere whitespace-pre-line text-ink">
+        {asked.says ?? "This step needs the owner's yes."}
       </p>
-      <div className="mt-4 flex justify-end gap-2">
+      <p className="mt-2 text-[12.5px] text-muted">
+        In your own install you sign this with a passkey, such as Windows Hello, a fingerprint or your phone. Here a
+        click is enough.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
-          className="min-h-10 rounded-md px-3.5 text-[13.5px] text-body hover:text-ink"
+          className={`${BUTTON} min-h-10`}
           onClick={() => {
             answer(false);
           }}
@@ -100,7 +98,7 @@ export function ConfirmHost() {
         </button>
         <button
           type="button"
-          className={`${BUTTON_PRIMARY} px-4 py-2`}
+          className={`${BUTTON_PRIMARY} min-h-10`}
           onClick={() => {
             answer(true);
           }}
@@ -108,6 +106,6 @@ export function ConfirmHost() {
           Yes, do it
         </button>
       </div>
-    </dialog>
+    </Modal>
   );
 }

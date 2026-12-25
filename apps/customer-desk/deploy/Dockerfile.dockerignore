@@ -5,10 +5,19 @@
 !.python-version
 !src/
 !apps/customer-desk/desk/
-!apps/customer-desk/web/
+!apps/customer-desk/ui/
+!apps/dashboard/package.json
+!apps/dashboard/package-lock.json
+!apps/dashboard/.npmrc
+!apps/dashboard/tsconfig.json
+!apps/dashboard/public/
+!apps/dashboard/src/
 # ... and within those, never these. The measuring tool is not part of the demo.
 apps/customer-desk/desk/evaluate.py
 **/__pycache__
+**/node_modules
+**/*.test.ts
+**/*.test.tsx
 **/*.py[cod]
 **/.env
 **/.env.*

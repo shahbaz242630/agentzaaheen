@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from desk.portal import live
 from desk.portal.data import empty
-from desk.portal.samples import SAMPLES, daily, logs, story_of, views
-from desk.portal.samples.story import Story, days_with_summaries, made_at, today
+from desk.portal.samples import SAMPLES, clock_of, daily, logs, story_of, views
+from desk.portal.samples.story import Story
 from desk.store import Tx
 from desk.world import Mine, W, World
 
@@ -55,7 +55,7 @@ class Everything:
     """All businesses of one desk at one moment."""
 
     def __init__(self, tx: Tx, desk_id: str, now: datetime) -> None:
-        self.now = now
+        self.now, self.clock = now, clock_of(tx, desk_id)
         self.stories: list[Story] = [story_of(tx, desk_id, slug, now) for slug in SAMPLES]
         self.live = live.project(tx, desk_id, now)
         self.live_flags = [
@@ -72,7 +72,7 @@ class Everything:
 
     def live_line(self, day: date) -> Json | None:
         """Its line on Home. Its desk is new, so there is one for the newest day only."""
-        if day != days_with_summaries(self.now)[0]:
+        if day != self.clock.summary_days(self.now)[0]:
             return None
         given = self.told.get("summary")
         if isinstance(given, dict) and {"day", "made_at", "health", "line"} == given.keys():
@@ -81,7 +81,8 @@ class Everything:
         if self.live_flags:
             line += f"; {views.plural(len(self.live_flags), 'thing to look at', 'things to look at')}"
         return {
-            "day": day.isoformat(), "made_at": made_at(day).isoformat(), "health": self.live["health"],
+            "day": day.isoformat(), "made_at": self.clock.made_at(day).isoformat(),
+            "health": self.live["health"],
             "line": f"{line}.",
         }  # fmt: skip
 
@@ -93,13 +94,13 @@ class Everything:
 
     def briefing(self, day: date) -> Json:
         """The message of one morning, from the same lines."""
-        at, lines = made_at(day), self.lines(day)
+        at, lines = self.clock.made_at(day), self.lines(day)
         told = [
             (t.about.name, lines[t.about.id], t.board_did(at - timedelta(days=1), at)) for t in self.stories
         ]  # fmt: skip
         if self.live["id"] in lines:
             told.insert(0, (self.live["name"], lines[self.live["id"]], (0, 0)))
-        return daily.briefing(told, day, self.now)
+        return daily.briefing(told, day, self.now, self.clock)
 
 
 def _all(world: World, mine: str) -> Everything:
@@ -122,9 +123,9 @@ def register(app: FastAPI) -> None:
     @app.get("/api/activity")
     async def activity(mine: Mine, world: W, day: date | None = None) -> Json:
         every = _all(world, mine)
-        chosen = day or today(every.now)
+        chosen = day or every.clock.day(every.now)
         found = {told.about.id: daily.activity(told, chosen) for told in every.stories}
-        if chosen == today(every.now):
+        if chosen == every.clock.day(every.now):
             found[every.live["id"]] = every.share("activity")
         changed = {slug: changes for slug, changes in found.items() if changes}
         return {"connected": True, "day": chosen.isoformat(), "workspaces": changed}
@@ -140,8 +141,8 @@ def register(app: FastAPI) -> None:
         if asked.project in {None, every.live["id"]}:
             found += every.share("logs")
         if asked.project is None:
-            found += logs.briefings(every.now)
-        midnight = made_at(today(every.now)).replace(hour=0)
+            found += logs.briefings(every.clock, every.now)
+        midnight = every.clock.at(every.clock.day(every.now), "00:00")
         since = midnight - timedelta(days=asked.days - 1)
         return logs.page(found, level=asked.level, since=since, trace=asked.trace, limit=LINES)
 
@@ -164,12 +165,12 @@ def _summaries(app: FastAPI) -> None:
     @app.get("/api/summaries")
     async def newest(mine: Mine, world: W) -> Json:
         every = _all(world, mine)
-        return {"connected": True, "workspaces": every.lines(days_with_summaries(every.now)[0])}
+        return {"connected": True, "workspaces": every.lines(every.clock.summary_days(every.now)[0])}
 
     @app.get("/api/summaries/days")
     async def days(mine: Mine, world: W) -> Json:
-        del mine
-        return daily.days(world.clock())
+        with world.store.tx() as tx:
+            return daily.days(clock_of(tx, mine), world.clock())
 
     @app.get("/api/summaries/day/{day}")
     async def on(day: date, mine: Mine, world: W) -> Json:
@@ -180,24 +181,24 @@ def _summaries(app: FastAPI) -> None:
         """The page's "make them now": they are always worked out afresh, so there is nothing to change."""
         del body
         every = _all(world, mine)
-        day = today(every.now)
-        if day not in days_with_summaries(every.now):
+        day = every.clock.day(every.now)
+        if day not in every.clock.summary_days(every.now):
             raise HTTPException(409, "demo.not_yet")
         return {"made": len(every.lines(day)), "failed": 0}
 
     @app.get("/api/briefings")
     async def briefings(mine: Mine, world: W) -> Json:
         every = _all(world, mine)
-        shown = days_with_summaries(every.now)[: daily.SHOWN]
+        shown = every.clock.summary_days(every.now)[: daily.SHOWN]
         return {"connected": True, "briefings": [every.briefing(day) for day in shown]}
 
     @app.get("/api/briefings/days")
     async def briefing_days(mine: Mine, world: W) -> Json:
-        del mine
-        return daily.days(world.clock())
+        with world.store.tx() as tx:
+            return daily.days(clock_of(tx, mine), world.clock())
 
     @app.get("/api/briefings/day/{day}")
     async def briefing_on(day: date, mine: Mine, world: W) -> Json:
         every = _all(world, mine)
-        known = day in days_with_summaries(every.now)
+        known = day in every.clock.summary_days(every.now)
         return {"connected": True, "day": day.isoformat(), "briefing": every.briefing(day) if known else None}

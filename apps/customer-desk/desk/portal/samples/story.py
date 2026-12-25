@@ -34,9 +34,6 @@ from desk.portal.samples.parts import (
     Work,
 )  # fmt: skip
 
-ZONE = ZoneInfo("Asia/Dubai")
-GATHER = time(5, 0)  # when the daily summaries are made
-SEND = time(7, 0)  # when the briefing goes
 REVIEW_MINUTES = 2
 DAYS_KEPT = 28  # of daily summaries
 QUIET_RUNS = 4  # how many runs that found nothing new are listed
@@ -106,13 +103,50 @@ class Result:
     earlier: tuple[Looked, ...]  # newest first
 
 
-def _day(at: datetime) -> date:
-    return at.astimezone(ZONE).date()
+_DUBAI = ZoneInfo("Asia/Dubai")
 
 
-def _local(day: date, clock: str | time) -> datetime:
-    clock = time.fromisoformat(clock) if isinstance(clock, str) else clock
-    return datetime.combine(day, clock, ZONE)
+@dataclass(frozen=True)
+class Clockwork:
+    """The desk's own settings: its time zone, and when summaries, briefing and weekly meeting are."""
+
+    zone: ZoneInfo = _DUBAI
+    gather: time = time(5, 0)
+    send: time = time(7, 0)
+    meeting: str = "monday"
+
+    def day(self, at: datetime) -> date:
+        """The owner's date at a moment."""
+        return at.astimezone(self.zone).date()
+
+    def at(self, day: date, clock: str | time) -> datetime:
+        """A local time on a day."""
+        clock = time.fromisoformat(clock) if isinstance(clock, str) else clock
+        return datetime.combine(day, clock, self.zone)
+
+    def made_at(self, day: date) -> datetime:
+        """When that day's summary was made."""
+        return self.at(day, self.gather)
+
+    def sent_at(self, day: date) -> datetime:
+        """When that day's briefing went."""
+        return self.at(day, self.send)
+
+    def summary_days(self, now: datetime) -> list[date]:
+        """The days that have a daily summary, the newest first."""
+        today = self.day(now)
+        first = today if now >= self.made_at(today) else today - timedelta(days=1)
+        return [first - timedelta(days=n) for n in range(DAYS_KEPT)]
+
+    def last_meeting(self, until: datetime) -> datetime:
+        """The last weekly meeting: that day, when the summaries were made."""
+        day = self.day(until)
+        while WEEK[day.weekday()] != self.meeting or self.made_at(day) > until:
+            day -= timedelta(days=1)
+        return self.made_at(day)
+
+
+DUBAI = Clockwork()
 
 
 def _tone(flags: Sequence[Flag]) -> str:
@@ -122,9 +156,16 @@ def _tone(flags: Sequence[Flag]) -> str:
 class Story:
     """A business, the moment its desk was opened, now, and what the visitor changed."""
 
-    def __init__(
-        self, business: Business, opened: datetime, now: datetime, marks: Marks | None = None
+    def __init__(  # what a story is made of
+        self,
+        business: Business,
+        opened: datetime,
+        now: datetime,
+        marks: Marks | None = None,
+        *,
+        clock: Clockwork = DUBAI,
     ) -> None:
+        self.clock = clock
         self.about, self.opened, self.now = business, opened, max(now, opened)
         self.marks = marks or Marks()
         self.agent = {agent.role: agent for agent in business.agents}
@@ -138,21 +179,17 @@ class Story:
 
     def at(self, when: When, took: float = 0) -> datetime:
         """When it began: the last such time that was over (with what it took) when the desk was opened."""
-        day = _day(self.opened)
-        while _local(day, when.time) + timedelta(minutes=took) > self.opened:
+        day = self.clock.day(self.opened)
+        while self.clock.at(day, when.time) + timedelta(minutes=took) > self.opened:
             day -= timedelta(days=1)
-        return _local(day - timedelta(days=when.days), when.time)
-
-    def at_gather(self, at: datetime) -> datetime:
-        """When the summaries were made on the day of ``at``."""
-        return _local(_day(at), GATHER)
+        return self.clock.at(day - timedelta(days=when.days), when.time)
 
     def runs(self, every: Every, took: float, until: datetime | None = None) -> Iterator[datetime]:
         """The starts of a schedule that were over by ``until``, the newest first, without end."""
         until = until or self.opened
-        day = _day(until)
+        day = self.clock.day(until)
         while True:
-            start = _local(day, every.time)
+            start = self.clock.at(day, every.time)
             if WEEK[day.weekday()] in every.days and start + timedelta(minutes=took) <= until:
                 yield start
             day -= timedelta(days=1)
@@ -316,7 +353,7 @@ class Story:
     def spent(self, role: str, until: datetime | None = None) -> int:
         """What an agent spent this month, in US cents: its runs times what one costs."""
         until = until or self.opened
-        month = _local(_day(until).replace(day=1), "00:00")
+        month = self.clock.at(self.clock.day(until).replace(day=1), "00:00")
         asked = sum(1 for one in self.agent[role].asked if month <= self.at(one.at) <= until)
         return (self.times_run(role, month, until) + asked) * self.agent[role].cost // 10
 
@@ -418,30 +455,3 @@ class Story:
             if before != after:
                 found.append((at, before, after, moments[at]))
         return found
-
-
-def days_with_summaries(now: datetime) -> list[date]:
-    """The days that have a daily summary, the newest first."""
-    today = _day(now)
-    first = today if now >= _local(today, GATHER) else today - timedelta(days=1)
-    return [first - timedelta(days=n) for n in range(DAYS_KEPT)]
-
-
-def made_at(day: date) -> datetime:
-    """When that day's summary was made."""
-    return _local(day, GATHER)
-
-
-def sent_at(day: date) -> datetime:
-    """When that day's briefing went."""
-    return _local(day, SEND)
-
-
-def today(now: datetime) -> date:
-    """The owner's date."""
-    return _day(now)
-
-
-def day_of(at: datetime) -> date:
-    """The owner's date at a moment."""
-    return _day(at)

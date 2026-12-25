@@ -539,7 +539,7 @@ def test_logs_follow_their_filters(me: Visitor) -> None:
 def test_what_a_sample_cannot_do_is_refused_in_words(me: Visitor) -> None:
     agent = me.get(path("trailmate", "agents"))["agents"][0]["id"]
     chain = me.get(path("trailmate", "chains"))["chains"][0]["id"]
-    words = Path("apps/customer-desk/ui/src/notDone.ts").read_text(encoding="utf-8")
+    words = Path("apps/customer-desk/ui/src/demoWords.ts").read_text(encoding="utf-8")
     http = me.http
     base = "/api/workspaces/trailmate"
     tries = [
@@ -619,6 +619,50 @@ def test_quiet_runs_say_so() -> None:
     assert all(not task.failed and not task.answers for task in quiet)
     per_role = Counter(task.role for task in quiet)
     assert max(per_role.values()) < QUIET_RUNS
+
+
+def test_the_owners_settings_move_the_clock(me: Visitor) -> None:
+    kept = me.get("settings")
+    names = (
+        "time_zone",
+        "briefing_gather_time",
+        "briefing_send_time",
+        "weekly_meeting_day",
+        "owner_display_name",
+        "product_name",
+    )
+    wish = {name: kept[name] for name in names}
+    wish |= {"time_zone": "Asia/Karachi", "briefing_gather_time": "06:30", "weekly_meeting_day": "sunday"}
+    assert signed(me, "settings/options", "settings", wish).status_code == 200
+    made = datetime.fromisoformat(me.get("briefings")["briefings"][0]["made_at"])
+    assert f"{made:%H:%M %z}" == "06:30 +0500"
+    assert me.get(path("trailmate", "agent-schedules"))["zone"] == "Asia/Karachi"
+    minutes = next(m for m in me.get(path("trailmate", "board"))["messages"] if m["author"] == "secretary")
+    assert datetime.fromisoformat(minutes["posted_at"]).strftime("%A") == "Sunday"
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_customize_tells_the_same_story(me: Visitor, slug: str) -> None:
+    def approvals() -> dict[str, Any]:
+        week: dict[str, Any] = me.post(path(slug, "board-approvals/read")).json()["week"]
+        return week
+
+    card = next(c for c in me.get(f"workspaces/{slug}")["cards"] if c["id"] == "board")
+    before = approvals()
+    assert before["by_board"] == card["metrics"][0]["value"]["value"] > 0
+    assert before["waiting"] == me.get(path(slug, "chain-results"))["undecided"]
+    one = next(r for r in me.get(path(slug, "chain-results"))["results"] if r["review"]["decision"] is None)
+    me.post(path(slug, f"chain-results/{one['id']}/decide"), {"decision": "accepted"})
+    after = approvals()
+    assert (after["by_people"], after["waiting"]) == (before["by_people"] + 1, before["waiting"] - 1)
+
+    built = me.get(path(slug, "profile"))
+    mine = next(p for p in me.get("connections")["projects"] if p["slug"] == slug)
+    services = {s["connector"]: s for s in mine["services"] if s["status"] == "live"}
+    offered = {s["connector"] for s in mine["services"]}
+    assert services["github"]["settings"]["repo"] == built["repo"]
+    assert {p["id"] for p in built["providers"]} & offered == set(services) - {"uptime"}
+    assert not any(s.get("mailbox") for s in services.values()), "no Email tab without emails"
 
 
 def test_the_live_share_is_used_when_there_is_one(me: Visitor, monkeypatch: pytest.MonkeyPatch) -> None:

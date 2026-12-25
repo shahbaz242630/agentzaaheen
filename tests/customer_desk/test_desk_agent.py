@@ -34,7 +34,17 @@ def test_a_good_draft_waits_with_its_steps_action_facts_and_digest() -> None:
         me.run(LAYLA)
         email = me.email(LAYLA)
         assert email["state"] == "needs_approval"
-        assert kinds(email) == ["read", "sort", "lookup", "lookup", "decide", "draft", "check", "wait"]
+        assert kinds(email) == [
+            "read",
+            "sort",
+            "lookup",
+            "lookup",
+            "decide",
+            "draft",
+            "check",
+            "review",
+            "wait",
+        ]
         offer = email["proposal"]
         assert offer["to"] == "layla.h@example.com"
         assert offer["action"]["label"] == (

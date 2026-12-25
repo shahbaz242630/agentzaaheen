@@ -19,7 +19,7 @@ from desk.portal.samples import LIVE, SAMPLES, daily, steps, story_of, views
 from desk.portal.samples.parts import Folder
 from desk.portal.samples.roles import ROLES
 from desk.portal.samples.steps import Step
-from desk.portal.samples.story import Story, today
+from desk.portal.samples.story import Story
 from desk.store import Tx
 from desk.world import Mine, W, World
 
@@ -40,19 +40,21 @@ READS: dict[str, Callable[[Story], Json]] = {
     "left-laptop": views.left_laptop,
     "board": lambda told: {"messages": views.board(told)},
     "summaries": daily.summaries,
-    "summaries/days": lambda told: daily.days(told.now),
+    "summaries/days": lambda told: daily.days(told.clock, told.now),
 }
-# What the page reads with a POST, because in the real app it names people. A sample has no mailbox and
-# publishes nothing.
+# What the page reads with a POST, because in the real app it names people. A sample has no mailbox.
 POST_READS: dict[str, Callable[[Story], Json]] = {
     "lessons": views.lessons,
-    "publishing": lambda _: dict(empty("P/publishing/read")),
     "emails/recent": lambda _: {
         "may_read": True, "may_write": False, "window_days": 7, "total": 0, "rows": [],
     },
     "board/email-reports": lambda _: {"messages": []},
 }  # fmt: skip
-SAMPLE_ONLY = "demo.sample_only"  # the page's words for it: ``ui/src/notDone.ts``
+SAMPLE_ONLY = "demo.sample_only"  # the page's words for it: ``ui/src/demoWords.ts``
+REFUSED = (
+    "agents", "agents/{rest:path}", "chains", "chains/{rest:path}", "setup", "setup/options", "archive",
+    "archive/options", "folders", "folders/{rest:path}", "scout",
+)  # fmt: skip
 Id = Annotated[str, Field(min_length=1, max_length=64)]
 
 
@@ -174,6 +176,7 @@ def register(app: FastAPI) -> None:
     _proposals(app)
     _lessons(app)
     _folders(app)
+    _refusals(app)
 
 
 def _overview(app: FastAPI) -> None:
@@ -232,7 +235,7 @@ def _reads(app: FastAPI) -> None:
         if known(slug) == LIVE:
             return dict(empty("W/activity"))
         told = _told(world, mine, slug)
-        chosen = day or today(told.now)
+        chosen = day or told.clock.day(told.now)
         return {"connected": True, "day": chosen.isoformat(), "changes": daily.activity(told, chosen)}
 
     @app.get("/api/workspaces/{slug}/agent-tools")
@@ -344,7 +347,7 @@ def _lessons(app: FastAPI) -> None:
     async def export(slug: str, body: Nothing, mine: Mine, world: W, response: Response) -> Json:
         del body
         told = _told(world, mine, slug)
-        name = f"lessons-{slug}-{today(told.now).isoformat()}.json"
+        name = f"lessons-{slug}-{told.clock.day(told.now).isoformat()}.json"
         response.headers["Content-Disposition"] = f'attachment; filename="{name}"'
         return {"project": slug, "sample": True, "lessons": views.lessons(told)["lessons"]}
 
@@ -409,11 +412,15 @@ def _folders(app: FastAPI) -> None:
         return views.search(inside(world, mine, slug, folder_id), words)
 
 
-def register_last(app: FastAPI) -> None:
-    """Every other change of a sample is refused, in words. After all other routes, so none is hidden."""
+def _refusals(app: FastAPI) -> None:
+    """Every other change of a sample is refused, in words, before its body is read."""
 
-    @app.api_route("/api/workspaces/{slug}/{rest:path}", methods=["POST", "PUT", "PATCH", "DELETE"])
-    async def refuse(slug: str, rest: str, mine: Mine) -> None:
-        del mine, rest
+    async def refuse(slug: str, mine: Mine) -> None:
+        del mine
         sample(slug)
         raise HTTPException(403, SAMPLE_ONLY)
+
+    for path in REFUSED:
+        app.api_route(
+            f"/api/workspaces/{{slug}}/{path}", methods=["POST", "PUT", "PATCH", "DELETE"], name=f"no: {path}"
+        )(refuse)

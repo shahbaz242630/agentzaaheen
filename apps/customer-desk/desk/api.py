@@ -30,6 +30,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import approvals, chat, files, lessons, platform, portal, repository, rules, seed, setup, site, view
 from desk.agent import Agent
+from desk.board import Board
 from desk.checks import MAX_REPLY
 from desk.config import SecretMissingError, Settings, read_logins
 from desk.content import Writer
@@ -735,10 +736,11 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
             settings, budget, host or host_for(settings, key=key, transport=transport), organisers=two
         )
         reading = Turns(1)
-        agent = Agent(store, model, settings, clock, monotonic)
+        board = Board(store, model, settings, clock, monotonic)
+        agent = Agent(store, model, settings, clock, monotonic, board)
 
         shift = Shift(
-            agent, Writer(store, model, settings, clock),
+            agent, Writer(store, model, settings, clock, board),
             Scout(store, model, settings, clock, reading), store,
             emails_at_once=settings.at_once(settings.emails_at_once), clock=clock, monotonic=monotonic,
         )  # fmt: skip

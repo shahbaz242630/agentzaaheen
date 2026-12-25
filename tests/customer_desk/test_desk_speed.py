@@ -12,7 +12,7 @@ from datetime import date
 
 import pytest
 
-from desk import chat, checks, content, files, repository, rules, words
+from desk import chat, checks, files, repository, rules, words
 
 SECONDS = 1.5
 LENGTH = 40_000
@@ -41,7 +41,7 @@ READERS: dict[str, Callable[[str], object]] = {
     "said_done": checks._SAID_DONE.search,
     "pays": checks._PAYS.search,
     "markup": checks._MARKUP.search,
-    "boast": content._BOAST.search,
+    "boast": checks.BOAST.search,
     "serious": rules._SERIOUS.search,
     "wish": chat.asks_for_work,
     "claims": chat._CLAIMS.search,

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Any
 
-from desk.portal.samples.parts import WEEK, Answer, Chain, Correction, Folder, Lesson, Number, Review
+from desk.portal.samples.parts import Answer, Chain, Correction, Folder, Lesson, Number, Review
 from desk.portal.samples.shapes import count, entry, metric, money, percent, project
 from desk.portal.samples.story import Looked, Result, Story, Task
 
@@ -58,7 +58,7 @@ def _card(told: tuple[str, str, str], checked: datetime, metrics: list[Json], en
     key, title, source = told
     return {
         "id": key, "title": title, "source": source, "freshness": "fresh", "last_success_at": _iso(checked),
-        "sample": True, "connected": True, "metrics": metrics, "entries": entries,
+        "sample": False, "connected": True, "metrics": metrics, "entries": entries,
     }  # fmt: skip
 
 
@@ -166,7 +166,7 @@ def notifications(story: Story) -> list[Json]:
 
 def schedules(story: Story) -> Json:
     """When agents start by themselves."""
-    return {"connected": True, "zone": "Asia/Dubai", "may_change": True, "schedules": [
+    return {"connected": True, "zone": story.clock.zone.key, "may_change": True, "schedules": [
         {"agent_id": story.agent_id(a.role), "time": a.every.time, "days": list(a.every.days), "task": a.task,
          "on": True}
         for a in story.about.agents if a.every is not None
@@ -241,20 +241,26 @@ def chains(story: Story) -> Json:
         }  # fmt: skip
 
     return {
-        "connected": True, "chains": [one(chain) for chain in story.about.chains], "zone": "Asia/Dubai",
+        "connected": True, "chains": [one(chain) for chain in story.about.chains],
+        "zone": story.clock.zone.key,
         "may_run": True, "may_pause": True, "may_change": True,
     }  # fmt: skip
 
 
 def board_week(story: Story) -> Json:
-    """The Board's last 7 days in numbers, as "Board approvals" shows them."""
-    since = story.now - timedelta(days=7)
-    accepted, _ = story.board_did(since, story.now)
-    people, waiting = story.people_did(since, story.now), story.undecided()
+    """The Board's numbers for "Board approvals": ``today``, how often it decided, and the last 7 days."""
+    now = story.now
+    since = now - timedelta(days=7)
+    accepted, _ = story.board_did(since, now)
+    people = story.people_did(since, now)
     closed = accepted + people
     return {
-        "since": since.date().isoformat(), "by_board": accepted, "by_people": people, "waiting": waiting,
-        "share_without_person": accepted / closed if closed else None, "email_replies_by_people": 0,
+        "today": sum(story.board_did(story.clock.at(story.clock.day(now), "00:00"), now)),
+        "week": {
+            "since": story.clock.day(since).isoformat(), "by_board": accepted, "by_people": people,
+            "waiting": story.undecided(), "share_without_person": accepted / closed if closed else None,
+            "email_replies_by_people": 0,
+        },
     }  # fmt: skip
 
 
@@ -419,19 +425,9 @@ def plural(n: int, one: str, more: str | None = None) -> str:
     return f"{n} {one if n == 1 else more or one + 's'}"
 
 
-def meeting(story: Story) -> datetime:
-    """The last weekly meeting: Monday, when the summaries are made."""
-    day = story.opened
-    while True:
-        at = story.at_gather(day)
-        if at <= story.opened and WEEK[at.weekday()] == "monday":
-            return at
-        day -= timedelta(days=1)
-
-
 def _minutes(story: Story) -> Json:
     """The Board Secretary's weekly minutes: counts, written by code."""
-    at = meeting(story)
+    at = story.clock.last_meeting(story.opened)
     week = week_on_board(story, at)
     accepted, back = story.board_did(at - timedelta(days=7), at)
     lines = [
@@ -531,7 +527,8 @@ def setup(story: Story) -> Json:
     """The setup the owner approved after the scout's report."""
     one = story.about.scout
     return {
-        "connected": True, "may_approve": True, "may_board": True, "claude_key": True, "zone": "Asia/Dubai",
+        "connected": True, "may_approve": True, "may_board": True, "claude_key": True,
+        "zone": story.clock.zone.key,
         "approved": {
             "brief": one.brief, "documents": list(one.documents),
             "set_at": _iso(story.at(one.at, 14) + timedelta(minutes=9)),

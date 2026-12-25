@@ -96,6 +96,10 @@ jobs:
             echo "dist/index.html has inline script or style, which the CSP blocks"
             exit 1
           fi
+      - name: The judges' demo page (types, then its build, which checks its own output)
+        run: |
+          npx tsc --noEmit -p ../customer-desk/ui/tsconfig.json
+          node ../customer-desk/ui/build.mjs
       - name: Known vulnerabilities in dependencies
         run: npm audit --audit-level=low
 
