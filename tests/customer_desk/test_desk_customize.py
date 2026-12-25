@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from desk import platform
+from desk import abilities
 from desk.guard import HEADERS as DOOR_HEADERS
 from desk.portal import customize
 from desk.portal.samples import LIVE, SAMPLES
@@ -204,14 +204,14 @@ def test_what_works_is_said_with_the_exact_words_and_can_be_pressed() -> None:
         ]
         by_label = {
             label: {a["id"] for a in shown["abilities"] if a["label"] == label}
-            for label, _ in platform.LABELS
+            for label, _ in abilities.LABELS
         }
         assert by_label["being_built"] == {
             "gmail", "outlook", "github", "supabase", "stripe", "paddle", "uptime", "health_checks",
             "code_review", "private_models",
         }  # fmt: skip
         assert by_label["planned"] == {"writing_code", "social", "tenders", "live_pricing"}
-        for one in platform.ABILITIES:
+        for one in abilities.ABILITIES:
             assert bool(one.routes) == (one.label == "works_now"), one.id
             for method, path in one.routes:
                 answer = me.http.get(path) if method == "GET" else me.http.post(path, json={})

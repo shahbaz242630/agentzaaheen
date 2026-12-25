@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -43,6 +44,13 @@ def test_the_platform_never_imports_the_demo(folder: str) -> None:
 def test_the_demo_never_imports_tests_or_tools() -> None:
     for file in (APP / "desk").glob("*.py"):
         assert not imports(file) & {"tests", "tools"}, file
+
+
+def test_no_file_of_the_demo_is_named_like_a_part_of_python() -> None:
+    # A tool started as a file has its own folder first on the path, so such a file would stand in for
+    # Python's own. "site" is loaded before any of that.
+    names = {file.stem for file in (APP / "desk").glob("*.py")}
+    assert names & set(sys.stdlib_module_names) == {"site"}
 
 
 def test_the_customers_image_never_holds_the_demo() -> None:

@@ -25,11 +25,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agentzaaheen.core.llm_gateway.email_triage import fenced
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import files, repository, seed, setup
+from desk.abilities import LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.config import Settings
 from desk.limits import LimitError, who_of
 from desk.log import note
 from desk.model import Model, ModelError
-from desk.platform import LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.store import Store, Tx
 from desk.turns import Turns
 from desk.words import cleaned, last_object, links_named, numbers_named, plain_text

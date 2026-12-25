@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from desk import platform, scout, setup, site
+from desk import abilities, scout, setup, site
 from tests.customer_desk.world import Claude, Visitor, look_up, reply, running
 
 ABOUT = "about-the-business.md"
@@ -263,7 +263,7 @@ def test_wrong_steps_are_refused() -> None:
         for wrong in ({"source": "repository"}, {"source": "sample", "repository": "a/b"}, {"source": "x"}):
             assert me.post("setup/start", wrong).status_code == 422
         assert code(me.post("connections/nope", {"on": True})) == (404, "connection.unknown")
-        for item in platform.CONNECTIONS:
+        for item in abilities.CONNECTIONS:
             if item.label != "works_now":
                 assert code(me.post(f"connections/{item.id}", {"on": True})) == (409, "connection.not_here")
         assert (
@@ -330,7 +330,7 @@ def test_an_area_that_does_not_work_here_yet_is_suggested_beside_the_team() -> N
                 "quote": "new prices every Sunday", "file": "notes.txt",
             },
         ]  # fmt: skip
-        assert [one["area"] for one in now["team"]] == list(platform.WORKING_AREAS)
+        assert [one["area"] for one in now["team"]] == list(abilities.WORKING_AREAS)
         assert on(now["team"], "area") == []
         result = now["scout"]["result"]
         assert (result["no_working_area"], result["dropped"]) == (scout.NO_WORKING_AREA, 0)
@@ -346,8 +346,8 @@ def test_a_suggested_area_can_never_be_switched_on_or_run() -> None:
             assert code(me.post("setup/team", {"areas": areas})) == (422, "request.invalid")
         assert me.desk()["setup"]["stage"] == "team"
         assert go(me, "skip")["stage"] == "workspace"  # on with the sample business
-        assert on(me.desk()["setup"]["team"], "area") == list(platform.WORKING_AREAS)
-        for job in platform.LATER_AREAS:
+        assert on(me.desk()["setup"]["team"], "area") == list(abilities.WORKING_AREAS)
+        for job in abilities.LATER_AREAS:
             assert me.post("run", {"job": job}).status_code == 422
 
 
@@ -387,9 +387,9 @@ def test_nothing_is_suggested_when_the_business_is_not_clear_and_a_new_start_for
 
 def test_the_scout_is_told_every_area_the_working_ones_first() -> None:
     told = scout.SYSTEM[scout.SYSTEM.index("\nAreas.") :]
-    places = [told.index(f'"{item.id}"') for item in platform.AREAS]
+    places = [told.index(f'"{item.id}"') for item in abilities.AREAS]
     assert places == sorted(places)
-    assert [item.id for item in platform.AREAS][:4] == list(platform.WORKING_AREAS)
+    assert [item.id for item in abilities.AREAS][:4] == list(abilities.WORKING_AREAS)
     assert places[3] < told.index("the ones that come later") < places[4]
     assert 'always "customers"' in told
     assert f"at most {scout.MAX_MISSING}" in told
@@ -483,7 +483,7 @@ def test_nothing_is_called_working_without_a_route_that_answers() -> None:
     unknown = (404, {"detail": "request.unknown"})
     with running(first_page=False) as world:
         me = world.visitor()
-        for item in (*platform.AREAS, *platform.CONNECTIONS):
+        for item in (*abilities.AREAS, *abilities.CONNECTIONS):
             assert bool(item.routes) == (item.label == "works_now"), item.id
             assert item.job is None or item.label == "works_now"
             for method, path in item.routes:
@@ -498,11 +498,11 @@ def test_nothing_is_called_working_without_a_route_that_answers() -> None:
 def test_every_working_area_really_runs_its_job() -> None:
     with running(Claude(turns=[reply("Thank you for writing to us.")])) as world:
         me = world.visitor()
-        for item in platform.AREAS:
+        for item in abilities.AREAS:
             if item.label == "works_now":
                 assert me.post("run", {"job": item.job}).status_code == 202, item.id
                 me.finish()
-        assert set(platform.AREA_OF_JOB) == {"inbox", "website", "content", "report"}
+        assert set(abilities.AREA_OF_JOB) == {"inbox", "website", "content", "report"}
 
 
 def test_the_scouts_sample_is_the_real_website() -> None:

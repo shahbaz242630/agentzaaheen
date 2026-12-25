@@ -12,9 +12,9 @@ from datetime import datetime
 from typing import Any
 
 from desk import files
+from desk.abilities import AREA_OF_JOB, CONNECTIONS, LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
-from desk.platform import AREA_OF_JOB, CONNECTIONS, LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.store import Row, Tx, stamp
 
 PRICE_LIST = "price_list"  # on exactly when a file with prices is on the desk

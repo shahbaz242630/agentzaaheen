@@ -28,7 +28,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import approvals, chat, files, lessons, platform, portal, repository, rules, seed, setup, site, view
+from desk import (
+    abilities,
+    approvals,
+    chat,
+    files,
+    lessons,
+    portal,
+    repository,
+    rules,
+    seed,
+    setup,
+    site,
+    view,
+)
 from desk.agent import Agent
 from desk.board import Board
 from desk.checks import MAX_REPLY
@@ -339,7 +352,7 @@ def _platform_routes(app: FastAPI) -> None:
     @app.get("/api/platform")
     async def whole(mine: Mine, world: W) -> dict[str, object]:
         del mine
-        return {**platform.shown(), "repository": world.repositories is not None}
+        return {**abilities.shown(), "repository": world.repositories is not None}
 
 
 def _setup_routes(app: FastAPI) -> None:

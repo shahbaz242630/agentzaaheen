@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import Field
 
-from desk.platform import LATER_AREAS
+from desk.abilities import LATER_AREAS
 from desk.portal import state
 from desk.portal.live import looks, team
 from desk.portal.live.agents import MAX_CAP, Schedule

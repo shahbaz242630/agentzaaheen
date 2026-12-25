@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 if __name__ == "__main__":  # run as a file from the repository root: make "desk" and the test set importable
-    # ... and take this folder itself out: its "platform.py" would stand in for Python's own.
+    # ... and take this folder itself out: a module here could stand in for one of Python's own.
     sys.path[:1] = [str(Path(__file__).resolve().parent.parent), str(Path.cwd())]
 
 from agentzaaheen.core.net.errors import NetError

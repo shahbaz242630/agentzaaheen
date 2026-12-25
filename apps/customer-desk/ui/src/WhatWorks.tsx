@@ -1,4 +1,4 @@
-// The whole platform with an honest tag on every part. The words come from the server (desk/platform.py).
+// The whole platform with an honest tag on every part. The words come from the server (desk/abilities.py).
 import { ArrowRight, CircleCheck, CircleDashed, type LucideIcon, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { z } from "zod";
