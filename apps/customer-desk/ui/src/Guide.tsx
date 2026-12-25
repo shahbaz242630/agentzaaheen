@@ -58,7 +58,7 @@ export function Guide() {
       <div className="flex shrink-0 gap-2 max-[859.98px]:ml-auto">
         <button
           type="button"
-          className={`${next ? BUTTON : BUTTON_PRIMARY} min-h-9 whitespace-nowrap`}
+          className={`${next ? `${BUTTON} max-[859.98px]:hidden` : BUTTON_PRIMARY} min-h-9 whitespace-nowrap`}
           onClick={() => {
             void openStep(at).then((found) => {
               setLost(!found);

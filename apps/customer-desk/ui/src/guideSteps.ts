@@ -27,7 +27,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     title: "Say yes to a website fix",
-    text: "Read what the page says now and what it would say after. Nothing changes until you approve it.",
+    text: "Find a change to the website, such as a price. Read it before and after, then approve it.",
     go: { project: LIVE, tab: "Proposals" },
     done: at("proposals/[^/]+/approve"),
   },
