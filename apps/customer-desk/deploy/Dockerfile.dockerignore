@@ -14,6 +14,7 @@
 !apps/dashboard/src/
 # ... and within those, never these. The measuring tool is not part of the demo.
 apps/customer-desk/desk/evaluate.py
+apps/customer-desk/desk/evaluate_site.py
 **/__pycache__
 **/node_modules
 **/*.test.ts

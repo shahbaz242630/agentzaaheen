@@ -20,12 +20,14 @@ import re
 import time
 import unicodedata
 from collections.abc import Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from functools import cache
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.injection import MAX_SCANNED, injection_signs
+from desk import prices
+from desk.site_match import thing
 from desk.store import Row, Tx, stamp
 from desk.words import amount, item_words, plain_text
 
@@ -84,6 +86,12 @@ class Offer:
     currency: str
     wholesale: str | None = None
     wholesale_from: int | None = None
+    vat: str = ""  # whether the price is with or before VAT, when the list says so
+    also: Sequence[str] = ()  # other prices for shoppers on the line; without ``price``: what it may mean
+    sale: str | None = None
+    unsure: str = ""  # why the price may not be the one for shoppers
+    named: str = ""  # the item in one spelling, and with its size: worked out once, when the file comes
+    named_with_size: str = ""
 
     @property
     def text(self) -> str:
@@ -164,9 +172,12 @@ def parsed(name: str, raw: bytes) -> Parsed:
     name, kind = checked_name(name)
     text = checked_text(raw, kind)
     signed = lines_with_signs(text.split("\n"))
-    usable = _usable(name, kind, text, signed)
+    offers = _offers(name, kind, text)
+    usable = _usable(name, text, signed, [offer for offer in offers if offer.price])
     words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in _gently(usable))
     rows = [(place, line, None if offer is None else asdict(offer)) for place, line, offer in _gently(usable)]
+    if any(offer.price for offer in offers):
+        rows += [(offer.line, "", asdict(offer)) for offer in _gently(offers) if not offer.price]
     return Parsed(name, kind, text, len(raw), usable, len(signed), json.dumps(rows), words)
 
 
@@ -250,6 +261,10 @@ def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
 
 def usable_lines(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
     """The lines of one file the model may be shown, as worked out when it came."""
+    return [(place, text, offer) for place, text, offer in _kept(tx, desk_id, file_id) if text]
+
+
+def _kept(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
     row = tx.one("SELECT usable FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id)
     found = [] if row is None else json.loads(row["usable"])
     return [(place, text, None if offer is None else Offer(**offer)) for place, text, offer in found]
@@ -257,8 +272,13 @@ def usable_lines(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Off
 
 def price_lists(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
     """Each file with prices, by name, with its price lines."""
+    return [(name, [offer for offer in offers if offer.price]) for name, offers in listed(tx, desk_id)]
+
+
+def listed(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
+    """The same with the lines whose price could not be used (it is empty): only to tell the owner so."""
     return [
-        (row["name"], [offer for _, _, offer in usable_lines(tx, desk_id, row["id"]) if offer is not None])
+        (row["name"], [offer for _, _, offer in _kept(tx, desk_id, row["id"]) if offer is not None])
         for row in all_of(tx, desk_id)
         if row["prices"]
     ]
@@ -304,38 +324,130 @@ def _currency(*texts: str) -> str:
 
 
 def _offers(name: str, kind: str, text: str) -> list[Offer]:
-    """The price lines of a file; none if it is not a table with an item and a price column."""
+    """The price lines of a file; none if it is not a table with an item and a price column.
+
+    A line whose price cannot be used has an empty ``price``: it is never shown to the model.
+    """
     if kind != "csv":
         return []
     table = _table(text)
     names = [plain_text(cell).replace("_", " ") for cell in table[0][1]]
-    item = _column(names, "item", "product", "name", "article")
-    price = _column(names, "price", "cost", without="wholesale")
-    if item is None or price is None or item == price:
+    named = ["" if _NOT_A_NAME.search(name) else name for name in names]
+    item = _column(named, "item", "product", "name", "article", "المنتج", "الصنف", "الاسم")
+    item = item if item is not None else _column(names, "item", "product", "name", "article")
+    chosen = _price_columns(names, [cells for _, cells in table[1:]])
+    price = None if chosen is None else chosen.main
+    if item is None or chosen is None or price is None or item == price:
         return []
-    size, wholesale = _column(names, "size"), _column(names, "wholesale price")
+    size = _column(names, "size", "variant", "volume", "weight", "المقاس", "الحجم")
+    wholesale = _column(names, "wholesale price")
     least = _column(names, "wholesale from", "minimum")
     found = []
     rows = [" ".join(cells) for _, cells in table[1:]]
     hidden = lines_with_signs(rows)
     for place, (line, cells) in enumerate(_gently(table[1:])):
-        one_price, bulk = amount(_cell(cells, price)), amount(_cell(cells, wholesale))
-        start = amount(_cell(cells, least)) or ""
-        if not _cell(cells, item) or one_price is None or place in hidden:
+        if not _cell(cells, item):
             continue
+        bulk = amount(_cell(cells, wholesale))
+        start = amount(_cell(cells, least)) or ""
         both = bulk is not None and start.isdigit()
-        found.append(
-            Offer(
-                name, line, _cell(cells, item)[:80], plain_text(_cell(cells, size))[:20], one_price,
-                _currency(_cell(cells, price), names[price]), bulk if both else None,
-                int(start) if both else None,
-            )
+        offer = Offer(
+            name, line, _cell(cells, item)[:80], plain_text(_cell(cells, size))[:20], "",
+            _currency(_cell(cells, price), names[price]), bulk if both else None,
+            int(start) if both else None,
         )  # fmt: skip
+        offer = replace(offer, named=thing(offer.item), named_with_size=thing(offer.item, offer.size))
+        found.append(offer if place in hidden else _priced(offer, chosen, cells))
     return found
 
 
-def _usable(name: str, kind: str, text: str, signed: set[int]) -> list[tuple[int, str, Offer | None]]:
-    if priced := _offers(name, kind, text):
+_MAX_COLUMNS = 40  # how far right a price column is looked for
+_NOT_A_NAME = re.compile(r"\b(?:code|sku|id|no|number|barcode|category|type|group)\b")
+_A_PRICE = re.compile(r"\b(?:costs?|rrp|السعر)\b")
+_FOR_THE_SHOP = re.compile(r"\b(?:cost|purchase|buying|supplier|trade|dealer|reseller|bulk|margin)\b")
+_NO_PRICE = re.compile(r"\b(?:wholesale|old|previous|last|former|was|date|code|group|change|changed)\b")
+_SALE = re.compile(r"\b(?:sale|offer|promo|promotion|special|discount|discounted)\b")
+
+
+@dataclass(frozen=True)
+class _Columns:
+    """Which columns hold the price for shoppers, and which other prices they may see."""
+
+    main: int
+    sale: int | None
+    also: tuple[int, ...]
+    vat: str
+    unsure: str
+    commas: frozenset[int]  # the columns that write 349,50
+
+
+def _price_columns(names: Sequence[str], rows: Sequence[Sequence[str]]) -> _Columns | None:
+    """The price for shoppers: never what the shop itself pays, and with VAT rather than before it."""
+    unsure = ""
+    every = [
+        place
+        for place, name in enumerate(names[:_MAX_COLUMNS])
+        if ("price" in name or _A_PRICE.search(name)) and not _NO_PRICE.search(name)
+    ]
+    open_to_all = [place for place in every if not _FOR_THE_SHOP.search(names[place])]
+    if not open_to_all:
+        open_to_all = every[:1]
+        unsure = "the only price in your list may be what you pay yourself"
+    if not open_to_all:
+        return None
+
+    def vat(place: int) -> str:
+        said = prices.vat_of(names[place])
+        net = {"net": prices.BEFORE, "gross": prices.INCLUDED}
+        return said or next((basis for word, basis in net.items() if word in names[place].split()), "")
+
+    sale = next((place for place in open_to_all if _SALE.search(names[place])), None)
+    if sale is not None and len(open_to_all) > 1:
+        open_to_all.remove(sale)
+    else:
+        sale = None
+    main = min(open_to_all, key=lambda p: (_currency(names[p]) != SHOP_CURRENCY, vat(p) == prices.BEFORE, p))
+    also = tuple(
+        place
+        for place in open_to_all
+        if place != main and (_currency(names[place]), vat(place)) == (_currency(names[main]), vat(main))
+    )
+    commas = frozenset(
+        place
+        for place in {main, *also, *({sale} - {None})}
+        if place is not None and prices.decimal_commas([_cell(cells, place) for cells in rows])
+    )
+    return _Columns(main, sale, also, vat(main), unsure, commas)
+
+
+def _priced(offer: Offer, chosen: _Columns, cells: Sequence[str]) -> Offer:
+    """The line with its price, or with all its price may mean when that is not certain."""
+
+    def read(place: int) -> prices.Amount:
+        return prices.read(_cell(cells, place), commas=place in chosen.commas)
+
+    main = read(chosen.main)
+    if not main.value:
+        return replace(offer, also=[prices.spelled(value) for value in main.readings])
+    others = [value for place in chosen.also if (value := read(place).value)]
+    sale = read(chosen.sale).value if chosen.sale is not None else None
+    unsure = chosen.unsure
+    if not main.plain and not unsure:
+        unsure = f'your list says "{_cell(cells, chosen.main)[:40]}", which is more than one plain price'
+    return replace(
+        offer,
+        price=prices.spelled(main.value),
+        vat=main.vat or chosen.vat,
+        also=[prices.spelled(value) for value in others],
+        sale=prices.spelled(sale) if sale else None,
+        unsure=unsure,
+    )
+
+
+def _usable(
+    name: str, text: str, signed: set[int], priced: Sequence[Offer]
+) -> list[tuple[int, str, Offer | None]]:
+    if priced:
         return [(offer.line, offer.text, offer) for offer in priced]
     return [
         (place, f"{name}, line {place}: {' '.join(line.split())[:_MAX_LINE]}", None)

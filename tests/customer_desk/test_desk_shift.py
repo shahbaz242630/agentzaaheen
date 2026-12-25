@@ -174,7 +174,7 @@ def test_a_fix_turned_down_is_not_proposed_again_until_something_changes() -> No
         me.post(f"files/{sample['id']}/remove")
         me.http.post("/api/files", params={"name": "new.csv"}, content=newer.encode())
         found = me.work("website")["website"]["findings"]
-        assert [(f["after"], f["state"]) for f in found] == [
+        assert [(f["after"], f["state"]) for f in found if f["kind"] != "not_in_list"] == [
             ("/shop/gift-boxes", "waiting"),
             ("125", "waiting"),
         ]
@@ -204,11 +204,18 @@ def test_lists_that_disagree_or_speak_another_currency_are_not_chosen_from() -> 
         assert not any("Wool throw" in f["text"] for f in website["findings"])
 
 
-def test_what_is_in_no_list_is_said() -> None:
+def test_what_is_in_no_list_is_said_by_name() -> None:
     with running() as world:
         me = world.visitor()
         me.http.post("/api/files", params={"name": "b.csv"}, content=b"item,price\nCandle set,40\n")
-        assert "10 are in no list, so I did not judge them." in steps(me.work("website")["website"])[2]
+        website = me.work("website")["website"]
+        assert "10 are in no list, so I did not judge them." in steps(website)[2]
+        named = [f["text"] for f in website["findings"] if f["kind"] == "not_in_list"]
+        assert len(named) == 10
+        assert (
+            "Wool throw, size medium: it is on your website for 140, but in no price list you gave me."
+            in named
+        )
 
 
 def test_when_the_page_changed_since_nothing_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,7 +248,8 @@ def test_the_reader_stays_inside_the_website() -> None:
         "/shop/zzz": site_reader.Page("/shop/zzz", 404),
     }  # fmt: skip
     problems = site_check.broken_links(pages)
-    assert [(p.before, p.after) for p in problems] == [("/shop/zzz", None)]  # nothing alike: no guess
+    told = [("/api/desk", None), ("/shop/zzz", None)]  # nothing alike: no guess, and never read outside
+    assert [(p.before, p.after) for p in problems] == told
     asked: list[str] = []
 
     class Tx:
