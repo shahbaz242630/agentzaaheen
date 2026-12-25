@@ -37,16 +37,25 @@ class ManyDesksError(Exception):
     code = "login.many"
 
 
-def _hash(text: str) -> bytes:
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).digest()
+def _bytes(text: str) -> bytes:
+    return text.encode("utf-8", errors="surrogatepass")
+
+
+def _token_hash(token: str) -> str:
+    """What a session's random token is stored as, so the database alone opens no desk."""
+    return hashlib.sha256(_bytes(token)).hexdigest()
 
 
 def role_of(login: Login, username: str, password: str) -> str | None:
-    """Which login this is, or ``None``. All of them are always compared, in constant time."""
+    """Which login this is, or ``None``. All of them are always compared, in constant time.
+
+    Nothing typed is kept or hashed: the logins stand in a secret file, never in the database. The time may
+    tell how long a secret is, never what it holds; ours are long and random.
+    """
     found = None
     for role, (name, secret) in zip((GUEST, ORGANISER), login(), strict=False):
-        name_ok = hmac.compare_digest(_hash(username), _hash(name.get_secret_value()))
-        if hmac.compare_digest(_hash(password), _hash(secret.get_secret_value())) and name_ok:
+        name_ok = hmac.compare_digest(_bytes(username), _bytes(name.get_secret_value()))
+        if hmac.compare_digest(_bytes(password), _bytes(secret.get_secret_value())) and name_ok:
             found = role
     return found
 
@@ -98,7 +107,7 @@ class Desks:
             tx.run(
                 "INSERT INTO desks (id, token_hash, created_at, ends_at, visitor, role, used_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                desk_id, _hash(token).hex(), stamp(now), stamp(ends), visitor, role, stamp(now),
+                desk_id, _token_hash(token), stamp(now), stamp(ends), visitor, role, stamp(now),
             )  # fmt: skip
             self._fill(tx, desk_id, now)
         note("desk_opened")
@@ -119,7 +128,7 @@ class Desks:
         with self._store.tx() as tx:
             row = tx.one(
                 "SELECT id, used_at FROM desks WHERE token_hash = ? AND ends_at > ?",
-                _hash(token).hex(),
+                _token_hash(token),
                 stamp(now),
             )
             if row is not None and row["used_at"] < stamp(now - timedelta(minutes=1)):
@@ -133,7 +142,7 @@ class Desks:
         with self._store.tx() as tx:
             row = tx.one(
                 "SELECT role FROM desks WHERE token_hash = ? AND ends_at > ?",
-                _hash(token).hex(), stamp(self._clock()),
+                _token_hash(token), stamp(self._clock()),
             )  # fmt: skip
         return None if row is None else str(row["role"])
 
@@ -142,7 +151,7 @@ class Desks:
         with self._store.tx() as tx:
             row = tx.one(
                 "SELECT version FROM desks WHERE id = ? AND token_hash = ? AND ends_at > ?",
-                desk_id, _hash(token or "").hex(), stamp(self._clock()),
+                desk_id, _token_hash(token or ""), stamp(self._clock()),
             )  # fmt: skip
         return None if row is None else int(row["version"])
 
