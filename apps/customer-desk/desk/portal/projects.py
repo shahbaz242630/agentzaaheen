@@ -226,14 +226,10 @@ def _reads(app: FastAPI) -> None:
 
     @app.get("/api/workspaces/{slug}/summaries/day/{day}")
     async def summary_on(slug: str, day: date, mine: Mine, world: W) -> Json:
-        if known(slug) == LIVE:
-            return {"connected": True, "day": day.isoformat(), "summary": None}
         return daily.summary_on(_told(world, mine, slug), day)
 
     @app.get("/api/workspaces/{slug}/activity")
     async def activity(slug: str, mine: Mine, world: W, day: date | None = None) -> Json:
-        if known(slug) == LIVE:
-            return dict(empty("W/activity"))
         told = _told(world, mine, slug)
         chosen = day or told.clock.day(told.now)
         return {"connected": True, "day": chosen.isoformat(), "changes": daily.activity(told, chosen)}

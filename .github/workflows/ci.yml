@@ -47,10 +47,10 @@ jobs:
         run: uv run lint-imports
       - name: Start throwaway Postgres (same hardened container as on the laptop)
         run: uv run python -m tools.dev_db up
-      - name: Tests (database tests must run here, never skip)
+      - name: Tests, in parallel parts (database tests must run here, never skip)
         env:
           AGENTZAAHEEN_REQUIRE_DB: "1"
-        run: uv run pytest
+        run: uv run python -m tools.test_shards
       - name: Coverage floors per file
         run: uv run python -m tools.coverage_gate
       - name: Install gitleaks (checksum verified)
