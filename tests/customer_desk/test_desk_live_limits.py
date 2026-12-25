@@ -7,17 +7,21 @@ import time
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
+from desk.limits import GUEST, ORGANISER, Who
 from desk.portal import state
 from desk.portal.live import answers, folders
 from desk.portal.live.crew import crew_of
 from desk.portal.live.roles import BY_ROLE
+from desk.turns import Turns
 from desk.words import plain_text
 from desk.world import of_app
-from tests.customer_desk.live_page import L, agents, desk, give, ok, refused, until, yes
+from tests.customer_desk.live_page import L, agents, ask, desk, give, idle, ok, refused, until, yes
 from tests.customer_desk.test_desk_chat import say
 from tests.customer_desk.world import Claude, Visitor, World
 
+BOARD = "chat"
 ARABIC, EMOJI = "\u0634", "\U0001f600"
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 letters = pytest.mark.parametrize("letter", [ARABIC, EMOJI], ids=["arabic", "emoji"])
@@ -222,8 +226,114 @@ def test_too_many_searches_are_asked_to_come_again(monkeypatch: pytest.MonkeyPat
         folder = me.get(L + "folders")["folders"][0]["id"]
         path = f"/api/{L}folders/{folder}/search?q=lamp"
         assert me.http.get(path).json()["hits"]
-        monkeypatch.setattr(of_app(world.app._app).reading, "waiting", lambda role: folders.SEARCHES_WAITING)
+        monkeypatch.setattr(of_app(world.app._app).reading, "full", lambda who, desk_id: True)
         assert refused(me.http.get(path)) == (503, "demo.busy")
+
+
+def test_an_address_has_its_share_of_the_queue_and_no_more() -> None:
+    def guest(address: str) -> Who:
+        return Who(address, GUEST)
+
+    async def queue() -> None:
+        turns = Turns(1)
+        many, other, judge = guest("one"), guest("two"), Who("one", ORGANISER)
+        waits: list[asyncio.Task[Any]] = []
+
+        async def wait(who: Who, desk_id: str) -> None:
+            waits.append(asyncio.create_task(turns.take(who, desk_id)))
+            await asyncio.sleep(0)
+
+        await wait(many, "a")  # under way
+        for desk_id in ("a", "b"):  # many desks are still one address
+            assert not turns.full(many, desk_id)
+            await wait(many, desk_id)
+        assert turns.full(many, "c")
+        for _ in range(9):  # lists the website check reads: they wait, and never count for more than a share
+            await wait(many, "d")
+        assert turns.full(many, "c")
+        assert not turns.full(other, "e")
+        assert not turns.full(judge, "f")
+        for address in ("two", "three"):
+            await wait(guest(address), address)
+            await wait(guest(address), address)
+        assert turns.full(guest("four"), "g")  # together there is an end too
+        assert not turns.full(judge, "f")
+        for one in waits:
+            one.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
+
+    asyncio.run(queue())
+
+
+# ---- full, and still readable
+
+
+def test_control_characters_are_taken_out_of_what_is_kept() -> None:
+    with desk() as (_, me):
+        ids = agents(me)
+        times = {"time": "09:00", "days": DAYS, "task": "\x01Look\x02", "on": True}
+        writer = ids["Content Writer"]
+        page = put(me, f"{L}agents/{writer}/schedule", {"schedule": times})
+        assert "Look" in {one["task"] for one in page["schedules"]}
+        chain = {"name": "c\x01 one", "task": "\x01" * 1_998 + "ab", "steps": list(ids.values())[:2]}
+        given = yes(me, L + "chains/options", {"change": "create", "chain": chain})
+        kept = ok(me.post(L + "chains", {**chain, "credential": given}))["chains"][-1]
+        assert (kept["name"], kept["task"]) == ("c one", "ab")
+        empty = {**chain, "task": "\x01\x02"}
+        assert me.post(L + "chains/options", {"change": "create", "chain": empty}).status_code == 422
+
+
+def test_new_words_are_refused_before_the_room_for_notes_is_gone() -> None:
+    with desk() as (world, me):
+        me.desk()
+        with of_app(world.app._app).store.tx() as tx:
+            desk_id, value = tx.all("SELECT id FROM desks")[0]["id"], "x" * (state.MAX_NEW + 1)
+            with pytest.raises(HTTPException):
+                state.keep(tx, desk_id, "it", value, new=True)
+            state.keep(tx, desk_id, "it", value)
+
+
+def test_a_page_is_read_even_when_the_note_about_a_stopped_task_finds_no_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with desk() as (world, me):
+        task = give(me, "Customer Support", "Answer the emails")
+        idle(me)
+        name = f"live:task:{task['task_id']}"
+        with of_app(world.app._app).store.tx() as tx:
+            desk_id = tx.all("SELECT desk_id FROM portal WHERE name = ?", name)[0]["desk_id"]
+            kept = state.read(tx, desk_id, name)
+            state.keep(tx, desk_id, name, {**kept, "state": "running"})
+        real = state.keep
+
+        def no_room(tx: Any, desk_id: str, name: str, value: object, *, new: bool = False) -> None:
+            if name.startswith("live:task:"):
+                raise HTTPException(409, state.FULL)
+            real(tx, desk_id, name, value, new=new)
+
+        monkeypatch.setattr(state, "keep", no_room)
+        for page in ("agent-status", "chains", "board", "pulse", "scout", "agents", "proposals"):
+            assert me.http.get(f"/api/{L}{page}").status_code == 200, page
+
+
+def test_five_files_before_the_folder_is_opened_leave_out_the_sample_list() -> None:
+    with desk() as (_, me):
+        for number in range(5):
+            ok(me.http.post("/api/files", params={"name": f"n{number}.txt"}, content=b"hello there"))
+        assert me.http.get(f"/api/{L}folders").status_code == 200
+        assert len(me.desk()["files"]) == 5
+        for title in agents(me):
+            assert give(me, title, "Do your job")["state"] == "finished", title
+
+
+def test_the_chat_keeps_to_the_projects_cap() -> None:
+    with desk() as (_, me):
+        ok(me.post(L + "settings", {"enabled": True, "cap_minor": 0}))
+        before = calls(me)
+        for path in (L + "chat", BOARD):
+            answer = ask(me, "What waits for me?", path)
+            assert "monthly cap" in answer["answer"]
+        assert calls(me) == before
 
 
 # ---- the owner's word

@@ -544,17 +544,19 @@ def crew_of(world: World) -> Crew:
 
 
 def settle(tx: Tx, desk_id: str, world: World) -> None:
-    """Close what a restart left half done, so nothing waits for ever."""
+    """Close what a restart left half done, so nothing waits for ever. Never a reason for a page to fail."""
     if crew_of(world).busy(desk_id):
         return
+    at = stamp(world.clock())
     for task in tasks(tx, desk_id):
-        if task["state"] in {"queued", "running"}:
-            at = stamp(world.clock())
+        if task["state"] not in {"queued", "running"}:
+            continue
+        try:
             _keep(tx, desk_id, {**task, "state": "failed", "code": "task.interrupted", "finished_at": at})
-            if task["chain"] is not None:
-                chains.ran(
-                    tx, desk_id, task["chain"]["id"], "stopped", int(task["chain"]["step"]), world.clock()
-                )
+            if (run := task["chain"]) is not None:
+                chains.ran(tx, desk_id, run["id"], "stopped", int(run["step"]), world.clock())
+        except HTTPException as exc:  # no room for the note: the page is read all the same
+            note("job_stopped", code=str(exc.detail))
 
 
 class ChatDoors(Doors):

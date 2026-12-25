@@ -14,14 +14,13 @@ from desk import files
 from desk.portal import state
 from desk.portal.live.common import HERE, Body, Json, Signed, options, signed
 from desk.portal.live.crew import tasks
-from desk.portal.live.office import FOLDER, documents, fill_folder, folder_id, folder_on
+from desk.portal.live.office import FOLDER, add_list, documents, fill_folder, folder_id, folder_on
 from desk.portal.live.roles import BY_ROLE
 from desk.store import Tx, stamp
 from desk.words import item_words, plain_text
 from desk.world import Mine, W, who_is
 
 MOST_HITS = 20
-SEARCHES_WAITING = 6  # of one login; the next one is asked to come again
 TOGETHER, PAUSE = 20_000, 0.001  # characters looked at between two pauses, and seconds
 
 
@@ -141,7 +140,7 @@ def register(app: FastAPI) -> None:
             else:
                 signed(tx, mine, now, action="folder", about=body.setting, credential=body.credential,
                        failed="folders.passkey_failed")  # fmt: skip
-                files.add_sample(tx, mine, now)
+                add_list(tx, mine, now)
                 state.keep(tx, mine, FOLDER, "on")
             return folders(tx, mine, now)
 
@@ -183,7 +182,7 @@ def _reading_routes(app: FastAPI) -> None:
         if not 1 <= len(wanted) <= 10:
             raise HTTPException(422, "bridge.bad_query")
         who = who_is(world, mine)
-        if world.reading.waiting(who.role) >= SEARCHES_WAITING:
+        if world.reading.full(who, mine):
             raise HTTPException(503, "demo.busy", headers={"Retry-After": "2"})
         async with world.reading.turn(who, mine):  # one long text at a time, as for an upload
             with world.store.tx() as tx:

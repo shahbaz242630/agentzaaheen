@@ -63,7 +63,6 @@ EVENT_POLL_SECONDS = 0.4
 EVENT_BEAT_SECONDS = 15.0
 EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
 REPOSITORIES_PER_HOUR = 5  # one address
-FILES_WAITING = 3  # visitors' files; the next one is asked to come again
 
 # Windows may give .js as text/plain, which browsers refuse together with "nosniff".
 mimetypes.add_type("text/javascript", ".js")
@@ -492,13 +491,13 @@ def _work_routes(app: FastAPI) -> None:
             lessons.set_state(tx, mine, lesson_id, body.state, world.clock())
 
 
-def _count_file(world: World, visitor: str) -> None:
+def _count_file(world: World, who: Who, desk_id: str) -> None:
     """Reading a file takes the processor for a moment, so an address may send only so many."""
-    if wait := world.files.wait(visitor):
+    if wait := world.files.wait(who.visitor):
         raise HTTPException(429, "file.too_often", headers={"Retry-After": str(wait)})
-    if world.reading.waiting(GUEST) >= FILES_WAITING:
+    if world.reading.full(who, desk_id):
         raise HTTPException(503, "file.busy", headers={"Retry-After": "2"})
-    world.files.add(visitor)
+    world.files.add(who.visitor)
 
 
 def _file_routes(app: FastAPI) -> None:
@@ -506,7 +505,7 @@ def _file_routes(app: FastAPI) -> None:
     async def upload(name: str, request: Request, mine: Mine, world: W) -> dict[str, Any]:
         raw, who = await request.body(), who_is(world, mine)
         if who.role == GUEST:
-            _count_file(world, who.visitor)
+            _count_file(world, who, mine)
         async with world.reading.turn(who, mine):
             file = await asyncio.to_thread(files.parsed, name[:200], raw)
         with world.store.tx() as tx:

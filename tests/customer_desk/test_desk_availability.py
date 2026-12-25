@@ -23,7 +23,7 @@ from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
 from desk.shift import Plan
 from desk.store import Store
-from desk.turns import Turn, Turns
+from desk.turns import WAITING_IN_ALL, Turn, Turns
 from tests.customer_desk.test_desk_repository import GitHub
 from tests.customer_desk.world import HEADERS, Claude, Clock, Visitor, World, login, message, running
 
@@ -675,13 +675,13 @@ def test_files_are_read_one_at_a_time_and_a_long_queue_is_refused(monkeypatch: p
 
     monkeypatch.setattr(files, "parsed", slow)
     with running(behind_tunnel=True, logins=two_logins) as world, ThreadPoolExecutor(8) as pool:
-        guests = [at(world, f"203.0.113.{n}") for n in range(7)]
-        judge = at(world, "203.0.113.9", organiser=True)
+        guests = [at(world, f"203.0.113.{n}") for n in range(10)]
+        judge = at(world, "203.0.113.99", organiser=True)
         sent = [pool.submit(send, one) for one in guests]
-        until(lambda: parts(world).reading.waiting("guest") == api.FILES_WAITING)
+        until(lambda: parts(world).reading.waiting("guest") == WAITING_IN_ALL)
         assert send(judge).status_code == 200
         answers = [one.result() for one in sent]
-        assert sorted(a.status_code for a in answers) == [200] * 4 + [503] * 3
+        assert sorted(a.status_code for a in answers) == [200] * 7 + [503] * 3
         assert {a.json()["detail"] for a in answers if a.status_code == 503} == {"file.busy"}
         assert most == [1]
 

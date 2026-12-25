@@ -19,6 +19,7 @@ from desk.portal.samples import marks, story_of, views
 from desk.portal.samples.parts import Chain, Lesson, Proposal
 from desk.portal.samples.story import Story
 from desk.store import Tx
+from desk.words import cleaned
 
 type Json = dict[str, Any]
 
@@ -218,7 +219,7 @@ def decide(step: Step, result_id: str, decision: str) -> Json:
 
 def lesson_words(text: str) -> str:
     """A lesson in a person's own words, or why not."""
-    words = " ".join(text.split())
+    words = " ".join(cleaned(text).split())
     if not words or len(words) > LESSON_CHARS or any(link in words.lower() for link in LINKS):
         raise HTTPException(422, "lesson.text_refused")
     return words
@@ -321,7 +322,7 @@ def see(step: Step, task_ids: list[str] | None) -> Json:
 
 def post(step: Step, channel: str, kind: str, body: str, reply_to: str | None) -> Json:
     """The owner's message, in a channel or answering a conversation."""
-    words = body.strip()
+    words = cleaned(body).strip()
     if not words:
         raise HTTPException(422, "request.invalid")
     if reply_to is not None:

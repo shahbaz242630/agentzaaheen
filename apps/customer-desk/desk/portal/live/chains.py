@@ -44,12 +44,12 @@ def one(tx: Tx, desk_id: str, chain_id: str) -> Chain | None:
     return next((chain for chain in all_of(tx, desk_id) if chain["id"] == chain_id), None)
 
 
-def keep(tx: Tx, desk_id: str, chain: Chain) -> None:
-    """Keep a chain, new or changed."""
+def keep(tx: Tx, desk_id: str, chain: Chain, *, new: bool = False) -> None:
+    """Keep a chain. ``new``: with words the owner has just written."""
     kept = all_of(tx, desk_id)
     known = any(old["id"] == chain["id"] for old in kept)
-    new = [chain if old["id"] == chain["id"] else old for old in kept] if known else [*kept, chain]
-    state.keep(tx, desk_id, CHAINS, new)
+    changed = [chain if old["id"] == chain["id"] else old for old in kept] if known else [*kept, chain]
+    state.keep(tx, desk_id, CHAINS, changed, new=new)
     tx.touch(desk_id)
 
 

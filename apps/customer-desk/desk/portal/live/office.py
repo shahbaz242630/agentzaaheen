@@ -23,10 +23,20 @@ def folder_on(tx: Tx, desk_id: str) -> bool:
     return bool(state.read(tx, desk_id, FOLDER) != "off" or files.all_of(tx, desk_id))
 
 
+def add_list(tx: Tx, desk_id: str, now: datetime) -> bool:
+    """The sample price list, when there is room beside the files the visitor brought."""
+    if len(files.all_of(tx, desk_id)) >= files.MAX_FILES:
+        return False
+    files.add_sample(tx, desk_id, now)
+    return True
+
+
 def fill_folder(tx: Tx, desk_id: str, now: datetime) -> None:
     """Put the sample price list in the folder, once: the owner's files are there from the start."""
     if state.read(tx, desk_id, FOLDER) is None:
-        files.add_sample(tx, desk_id, now)
+        if not add_list(tx, desk_id, now):
+            state.keep(tx, desk_id, FOLDER, "on")
+            return
         tx.run(  # it was there from the start: not a step of the owner
             "UPDATE history SET by = 'code', text = ? WHERE desk_id = ? AND id = "
             "(SELECT MAX(id) FROM history WHERE desk_id = ?)",

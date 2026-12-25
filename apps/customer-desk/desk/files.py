@@ -25,7 +25,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
-from functools import cache
+from functools import cache, cached_property
 from typing import Any
 from uuid import uuid4
 
@@ -177,6 +177,7 @@ def parsed(name: str, raw: bytes) -> Parsed:
     reading = reading_by_rules(name, list_table(kind, text))
     usable = _usable(name, text, signed, [offer for offer in reading.offers if offer.price])
     words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in _gently(usable))
+    _ = reading.kept  # packed here, on the thread
     rows = [
         (place, line, None) if offer is None else (place, "", _small(offer))
         for place, line, offer in _gently(usable)
@@ -451,9 +452,9 @@ class Reading:
     final: bool = False  # the AI had its say, so it is never asked again about this file
     doubt: str = ""
 
-    @property
+    @cached_property
     def kept(self) -> str:
-        """The lines as they are stored."""
+        """The lines as they are stored. Slow the first time: ask for it on a thread."""
         return _packed([_small(offer) for offer in _gently(self.offers)])
 
 

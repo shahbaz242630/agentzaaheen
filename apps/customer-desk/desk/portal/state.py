@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from desk.store import Tx
 
 MAX_BYTES = 60_000  # of one name; every text a route allows fits, whatever its alphabet
+MAX_NEW = 55_000  # of one name, with what a visitor adds
 FULL = "demo.full"  # the page says it in words (``ui/src/demoWords.ts``)
 
 
@@ -38,9 +39,13 @@ def size(value: object) -> int:
     return len(_text(value).encode())
 
 
-def keep(tx: Tx, desk_id: str, name: str, value: object) -> None:
-    """Keep ``value`` under ``name``. Without room for it: 409 ``demo.full``, and nothing is changed."""
+def keep(tx: Tx, desk_id: str, name: str, value: object, *, new: bool = False) -> None:
+    """Keep ``value`` under ``name``. Without room for it: 409 ``demo.full``, and nothing is changed.
+
+    ``new``: something the visitor adds. It is refused a good way before the end, so that what the app notes
+    about it later, such as how far a chain is, always finds room.
+    """
     data = _text(value)
-    if len(data.encode()) > MAX_BYTES:
+    if len(data.encode()) > (MAX_NEW if new else MAX_BYTES):
         raise HTTPException(409, FULL)
     tx.run("INSERT OR REPLACE INTO portal (desk_id, name, data) VALUES (?, ?, ?)", desk_id, name, data)

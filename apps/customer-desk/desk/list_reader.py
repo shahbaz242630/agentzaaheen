@@ -217,6 +217,7 @@ class ListReader:
                     text = f"The columns of {row['name']} were read by the program's rules only."
                 else:
                     reading, text = await asyncio.to_thread(joined, row["name"], table, answer)
+                await asyncio.to_thread(getattr, reading, "kept")  # packed beside the event loop, once
             self._keep(desk_id, row, reading)
             self._step(desk_id, "read", text, "code" if answer is None else "agent")
         return micro

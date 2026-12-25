@@ -371,7 +371,7 @@ def _board_routes(app: FastAPI) -> None:
                 "answers": thread is not None, "thread_closed": False, "customer_side": False,
             }  # fmt: skip
             kept = [*(state.read(tx, mine, POSTS) or []), message][-MOST_POSTS:]
-            while state.size(kept) > state.MAX_BYTES:  # long words in another script take more room
+            while state.size(kept) > state.MAX_NEW:  # long words in another script take more room
                 kept = kept[1:]
             state.keep(tx, mine, POSTS, kept)
             tx.touch(mine)

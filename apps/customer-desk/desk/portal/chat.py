@@ -40,6 +40,10 @@ MAX_QUESTION = 1_000
 MAX_USED, MAX_LABEL, MAX_ANSWER, MOST_TURNS = 8, 120, 4_000, 50
 BEAT_SECONDS = 5.0  # a line now and then, so nothing between us closes a quiet connection
 LIMIT = "The demo's spending limit is reached, so I cannot answer now. Everything that is done already stays."
+CAPPED = (
+    f"{pages.NAME} may spend nothing more this month, so I asked no AI. You can set or raise its monthly cap "
+    "on its Agents tab."
+)
 TOO_LONG = f"That is a long one: I can read at most {MAX_QUESTION:,} characters. Please ask in fewer words."
 SAMPLE_KIND = "sample"
 
@@ -298,6 +302,11 @@ def _begin(world: World, desk_id: str, scope: str, body: Question) -> tuple[str,
         raise HTTPException(422, "request.invalid")
     if len(question) > MAX_QUESTION:
         return "", _plain_answer(wanted if wanted in _choices(world) else "claude", TOO_LONG)
+    if scope not in SAMPLES:  # these count in the live business's spend, so its owner's cap holds for them
+        with world.store.tx() as tx:
+            over = team.over_cap(tx, desk_id)
+        if over is not None:
+            return "", _plain_answer(wanted if wanted in _choices(world) else "claude", CAPPED)
     try:
         model = api.chat_model(world, desk_id, wanted)
     except LimitError:

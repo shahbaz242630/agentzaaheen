@@ -166,7 +166,9 @@ def schedule_of(tx: Tx, desk_id: str, worker: Worker) -> dict[str, Any]:
 def set_schedule(tx: Tx, desk_id: str, worker: Worker, schedule: dict[str, Any], now: datetime) -> None:
     """Keep one agent's schedule. It counts from now on, never for a time already gone."""
     kept = state.read(tx, desk_id, SCHEDULES) or {}
-    state.keep(tx, desk_id, SCHEDULES, {**kept, worker.role: {**schedule, "since": now.isoformat()}})
+    state.keep(
+        tx, desk_id, SCHEDULES, {**kept, worker.role: {**schedule, "since": now.isoformat()}}, new=True
+    )
 
 
 def schedules(tx: Tx, desk_id: str) -> dict[str, Any]:

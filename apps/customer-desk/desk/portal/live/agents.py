@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal, Self
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from desk import api
 from desk.portal import state
@@ -16,6 +16,7 @@ from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options
 from desk.portal.live.crew import MAX_TASK, Task, crew_of, seen, settle, tasks
 from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
 from desk.store import Tx
+from desk.words import cleaned
 from desk.world import Mine, W, World
 
 type Day = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -64,6 +65,13 @@ class Schedule(Times):
 
     task: str = Field(min_length=1, max_length=MAX_TASK)
     on: bool
+
+    @field_validator("task")
+    @classmethod
+    def _readable(cls, value: str) -> str:
+        if not (text := cleaned(value).strip()):
+            raise ValueError("a task has words")
+        return text
 
 
 class ScheduleBody(Body):
@@ -321,7 +329,7 @@ def _schedule_routes(app: FastAPI) -> None:
 
 def _checked(desk_id: str, wanted: ChainBody) -> Json:
     """A chain's own fields, or the page's code for what is wrong with them."""
-    name, task = " ".join(wanted.name.split()), wanted.task.strip()
+    name, task = " ".join(cleaned(wanted.name).split()), cleaned(wanted.task).strip()
     if not 1 <= len(name) <= 80 or "/" in name or not name.isprintable():
         raise HTTPException(422, "chain.bad_name")
     if not 1 <= len(task) <= MAX_TASK:
@@ -391,7 +399,10 @@ def _chain_routes(app: FastAPI) -> None:
                 raise HTTPException(409, state.FULL)
             _sign(tx, mine, now, "create", None, wanted, body)
             chains.keep(
-                tx, mine, {"id": str(uuid4()), **wanted, "state": "on", "last_run": None, "schedule": None}
+                tx,
+                mine,
+                {"id": str(uuid4()), **wanted, "state": "on", "last_run": None, "schedule": None},
+                new=True,
             )
             tx.history(mine, now, "you", f"You made the chain {wanted['name']}.")
             return chains.page(tx, mine)
@@ -402,7 +413,7 @@ def _chain_routes(app: FastAPI) -> None:
         with world.store.tx() as tx:
             chain = _still(_chain(tx, mine, chain_id))
             _sign(tx, mine, world.clock(), "edit", chain_id, wanted, body)
-            chains.keep(tx, mine, {**chain, **wanted})
+            chains.keep(tx, mine, {**chain, **wanted}, new=True)
             _tell(tx, mine, world, f"You changed the chain {wanted['name']}.")
             return chains.page(tx, mine)
 

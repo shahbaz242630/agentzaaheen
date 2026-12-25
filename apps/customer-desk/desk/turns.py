@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from desk.limits import GUEST, Who
 
 MAX_REMEMBERED = 5_000
+WAITING_EACH, WAITING_IN_ALL = 2, 6  # for a long text to be read: of one address, and together
 
 
 @dataclass(eq=False)
@@ -43,6 +44,20 @@ class Turns:
     def waiting(self, role: str) -> int:
         """How many of this kind wait for a place."""
         return sum(1 for one in self._waiting if one.who.role == role)
+
+    def full(self, who: Who, desk_id: str) -> bool:
+        """Whether one more is asked to come again: its own address has its share waiting, or everybody does.
+
+        An address counts for no more than its share, also with work nobody asked about here (a list the
+        website check reads), so no single one can fill the queue. The organisers are counted apart, by desk.
+        """
+
+        def name(whose: Who, desk: str) -> str:
+            return whose.visitor if whose.role == GUEST and whose.visitor else desk
+
+        waiting = Counter(name(one.who, one.desk_id) for one in self._waiting if one.who.role == who.role)
+        shares = sum(min(count, WAITING_EACH) for count in waiting.values())
+        return waiting[name(who, desk_id)] >= WAITING_EACH or shares >= WAITING_IN_ALL
 
     async def take(self, who: Who, desk_id: str) -> Turn:
         """Wait for a place. Every turn taken must be given back."""
