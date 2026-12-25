@@ -11,7 +11,7 @@ export function LiveBadge({ variant = "pill" }: Props) {
   return (
     <span
       title={SAYS}
-      className={`inline-flex items-center border border-line-strong font-mono whitespace-nowrap text-muted ${shape}`}
+      className={`inline-flex w-fit items-center border border-line-strong font-mono whitespace-nowrap text-muted ${shape}`}
     >
       DEMO<span className={variant === "pill" ? "max-[430px]:sr-only" : ""}>&nbsp;DATA</span>
       <span className="sr-only">: {SAYS}</span>

@@ -94,6 +94,7 @@ ALLOWED: tuple[str, ...] = (
     "apps/customer-desk/desk/portal/samples/*.py",
     "apps/customer-desk/ui/index.html",
     "apps/customer-desk/ui/build.mjs",
+    "apps/customer-desk/ui/yesWords.mjs",
     "apps/customer-desk/ui/tsconfig.json",
     "apps/customer-desk/ui/src/*.tsx",
     "apps/customer-desk/ui/src/*.ts",
