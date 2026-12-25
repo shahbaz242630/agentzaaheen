@@ -62,6 +62,7 @@ class Settings(BaseModel):
     organiser_month_usd: float = Field(default=110.0, ge=0)
     sort_max_tokens: int = Field(default=1_500, ge=256, le=8_000)
     answer_max_tokens: int = Field(default=3_000, ge=256, le=8_000)
+    board_max_tokens: int = Field(default=1_200, ge=256, le=8_000)
     sort_effort: str = "low"
     answer_effort: str = "medium"
     call_timeout_seconds: float = Field(default=90.0, gt=0)

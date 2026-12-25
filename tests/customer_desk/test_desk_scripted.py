@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from desk import chat
+from desk import board, chat
 from desk import main as module
 from desk.config import Settings
 from desk.fake_model import FakeClaude
@@ -39,6 +39,14 @@ def ask(me: Visitor, message: str) -> dict[str, Any]:
     return found
 
 
+def told(me: Visitor, maker: str) -> list[dict[str, Any]]:
+    """The Board's reviews of one area's work, as the pages read them."""
+    store = me.http.app._app.state.world.store  # type: ignore[attr-defined]  # the app behind its guard
+    with store.tx() as tx:
+        desk_id = tx.one("SELECT id FROM desks")["id"]
+        return [one for one in board.reviews(tx, desk_id) if one["maker"] == maker]
+
+
 def test_the_whole_journey(me: Visitor) -> None:
     assert me.post("setup/start", {"source": "sample"}).status_code == 202
     now = me.finish()["setup"]
@@ -64,6 +72,10 @@ def test_the_whole_journey(me: Visitor) -> None:
     for question in chat.AFTER:
         assert ask(me, question)["sources"]
     assert ask(me, "Tell me a joke")["action"] is None
+    assert [(r["verdict"], r["try"]) for r in told(me, "marketing")] == [("ready", 2), ("needs_changes", 1)]
+    steps = [step["text"] for step in desk["content"]["steps"]]
+    assert any(text.startswith("The Board sent it back: The post never says what") for text in steps)
+    assert desk["content"]["proposal"]["subject"] == "A present, wrapped for you"
     offers = [found["proposal"] for found in desk["website"]["findings"]] + [
         desk["content"]["proposal"],
         bulk,
@@ -81,3 +93,22 @@ def test_it_only_knows_the_sample_business_and_goes_nowhere(me: Visitor) -> None
     assert me.get("platform")["repository"] is False
     answer = me.post("setup/start", {"source": "repository", "repository": "a/b"})
     assert answer.json() == {"detail": "repository.unavailable"}
+
+
+def test_two_shortened_replies_teach_the_scripted_agent_to_write_shorter(me: Visitor) -> None:
+    me.post("setup/skip")
+    for subject in ("Can my delivery come on another day?", "Wrong size, sorry"):
+        me.run(subject)
+        offer = me.email(subject)["proposal"]
+        assert "Thank you for writing to us." in offer["body"]
+        short = "Hello,\n\nIt is as you wish.\n\nDesert Rose Trading"
+        offer = me.post(f"proposals/{offer['id']}/edit", {"body": short}).json()
+        assert me.post(f"proposals/{offer['id']}/approve", {"digest": offer["digest"]}).status_code == 204
+    lesson = me.desk()["lessons"][0]
+    assert (lesson["state"], len(lesson["evidence"])) == ("proposed", 2)
+    me.post(f"lessons/{lesson['id']}", {"state": "active"})
+    me.run("Sending the lamp back")
+    email = me.email("Sending the lamp back")
+    assert "Thank you for writing to us." not in email["proposal"]["body"]
+    assert "Used 1 lesson you taught." in [step["text"] for step in email["steps"]]
+    assert me.desk()["lessons"][0]["used"] == 1

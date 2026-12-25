@@ -172,11 +172,11 @@ def test_it_knows_orders_the_website_files_the_post_and_the_report() -> None:
 @pytest.mark.parametrize(
     ("message", "wanted"),
     [
-        ("Run the night's work", True), ("Start again", True), ("Please check the website", True),
+        ("Run all the work", True), ("Start again", True), ("Please check the website", True),
         ("Can you write a post about gifts?", True), ("اكتب رداً من فضلك", True),
-        ("What did you do tonight?", False),
-        ("What will you do tonight?", False),
-        ("Start the night's work", True), ("Hi, could you check the website?", True),
+        ("What did you do today?", False),
+        ("What will you do?", False),
+        ("Start the work", True), ("Hi, could you check the website?", True),
         ("Did you check the website?", False),
         ("What needs me first?", False), ("Thank you", False), ("Why?", False),
     ],
@@ -566,23 +566,24 @@ def test_the_counts_a_fresh_desk_is_asked_for_are_in_the_facts() -> None:
         for words in (
             "Emails in all: 10, from 8 senders", "10 not handled yet", "none sorted yet",
             "0 high or severe",
-            "3 from Packing Offers", "came at night, between 22:00 and 7:00", "Orders in all: 8.",
-            "The night's work is 4 jobs",
+            "3 from Packing Offers",
+            "came between 22:00 and 7:00, when nobody was at work", "Orders in all: 8.",
+            "The work is 4 jobs",
             "It has not run yet on this desk", "Waiting for the owner now: 0 in all.",
             "our tender closes at",
         ):  # fmt: skip
             assert words in text, words
-        night = [
+        late = [
             e for e in me.desk()["emails"] if not 3 <= int(e["received_at"][11:13]) < 18
         ]  # Dubai is UTC+4
-        assert f"{len(night)} came at night" in text
+        assert f"{len(late)} came between" in text
 
 
 @pytest.mark.parametrize(
     "text",
     [
         "Nothing is sorted yet: 10 emails from 8 senders wait. One buyer has a tender that closes at 22:00.",
-        "Tonight I do 4 jobs, and 3 of the 10 emails are from Packing Offers.",
+        "I do 4 jobs, and 3 of the 10 emails are from Packing Offers.",
     ],
 )
 def test_an_answer_with_those_counts_is_shown_on_a_fresh_desk(text: str) -> None:

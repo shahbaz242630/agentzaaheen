@@ -32,6 +32,11 @@ EVENTS: Mapping[str, tuple[str, str, str]] = {
         "The agent stopped on the website, content or report job; the owner sees why on the page.",
         "Look up the code. limit.* means a spending cap was reached.",
     ),
+    "board_left_out": (
+        "warning",
+        "The Board did not read one draft; the owner sees why beside it, and still has to say yes.",
+        "Look up the code. board.kept_for_the_work and limit.* mean that a spending cap is near or reached.",
+    ),
     "chat_stopped": (
         "warning",
         "The AI gave the chat no usable answer; the page says so.",

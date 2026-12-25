@@ -85,6 +85,25 @@ CREATE TABLE IF NOT EXISTS lessons (
     CHECK (state IN ('proposed', 'active', 'off')), used INTEGER NOT NULL DEFAULT 0,
     UNIQUE (desk_id, sender)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS board_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    work TEXT NOT NULL, maker TEXT NOT NULL CHECK (maker IN ('customers', 'marketing')), title TEXT NOT NULL,
+    email_id TEXT REFERENCES emails(id) ON DELETE CASCADE,
+    proposal_id TEXT REFERENCES proposals(id) ON DELETE CASCADE, try INTEGER NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('ready', 'needs_changes', 'left_out')), points TEXT NOT NULL,
+    draft TEXT NOT NULL, code TEXT, at TEXT NOT NULL, cost_micro INTEGER NOT NULL, seconds REAL NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS board_reviews_desk ON board_reviews (desk_id, id);
+CREATE TABLE IF NOT EXISTS drafts_before_edit (
+    proposal_id TEXT PRIMARY KEY REFERENCES proposals(id) ON DELETE CASCADE,
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, body TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS corrections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    proposal_id TEXT NOT NULL REFERENCES proposals(id) ON DELETE CASCADE, about TEXT NOT NULL,
+    evidence TEXT NOT NULL, UNIQUE (proposal_id, about)
+) STRICT;
+CREATE INDEX IF NOT EXISTS corrections_about ON corrections (desk_id, about);
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
     at TEXT NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL

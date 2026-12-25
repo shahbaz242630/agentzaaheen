@@ -1,4 +1,6 @@
-"""What the owner taught: "emails from this sender are not important".
+"""What the owner taught about a sender: "emails from this sender are not important".
+
+What their corrections teach about writing is in ``advice``; both are kept, accepted and switched off here.
 
 Code counts the owner's marks; at the third from one sender it proposes a lesson with
 those emails as evidence. Only the owner makes it active. An active lesson can only
@@ -91,13 +93,18 @@ def _maybe_propose(tx: Tx, desk_id: str, sender: str, name: str, now: datetime) 
         return
     evidence = [row["subject"] for row in marked]
     text = f"Emails from {name} ({sender}) are not important: no reply is needed, unless one is serious."
-    tx.run(
-        "INSERT INTO lessons (id, desk_id, sender, text, evidence) VALUES (?, ?, ?, ?, ?)",
-        str(uuid4()), desk_id, sender, text, json.dumps(evidence),
-    )  # fmt: skip
+    insert(tx, desk_id, sender, text, evidence)
     tx.history(
         desk_id, now, "agent", f"You marked {len(evidence)} emails from {name}, so I propose a lesson."
     )
+
+
+def insert(tx: Tx, desk_id: str, about: str, text: str, evidence: list[str]) -> None:
+    """Propose one lesson. ``about``: a sender's address, or what ``advice`` calls a kind of correction."""
+    tx.run(
+        "INSERT INTO lessons (id, desk_id, sender, text, evidence) VALUES (?, ?, ?, ?, ?)",
+        str(uuid4()), desk_id, about, text, json.dumps(evidence),
+    )  # fmt: skip
 
 
 def set_state(tx: Tx, desk_id: str, lesson_id: str, state: str, now: datetime) -> None:

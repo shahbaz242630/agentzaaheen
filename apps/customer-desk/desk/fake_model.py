@@ -17,6 +17,8 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
+from desk.advice import SHORT
+from desk.board import SYSTEM as BOARD_SYSTEM
 from desk.chat import SYSTEM as CHAT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
 from desk.scout import SYSTEM as SCOUT_SYSTEM
@@ -48,6 +50,20 @@ _POST: Mapping[str, object] = {
     ),
     "facts_used": ["policy:gifts", "policy:products", "policy:opening hours"],
 }
+# The first try: true, so the code checks pass it, but it tells a customer nothing.
+_WEAK_POST: Mapping[str, object] = {
+    "title": "News from our shop",
+    "text": (
+        "We have many nice things for the home. There is something for everybody, and we are always happy to "
+        "help you choose. Come and see us, or write to us when you have a question."
+    ),
+    "facts_used": ["policy:products"],
+}
+_WEAK_POINTS = (
+    'The post never says what the shop sells: name some of the items instead of "many nice things".',
+    "It leaves out the free gift wrap and the handwritten card, which give a reader a reason to come.",
+    "It asks people to come but does not say when: give the opening days and hours.",
+)
 
 
 def fake_key() -> SecretStr:
@@ -72,15 +88,24 @@ class FakeClaude(httpx.AsyncBaseTransport):
             answer = _chatted(messages[0]["content"])
         elif system == SCOUT_SYSTEM:
             answer = _looked(messages[0]["content"])
-        elif system == CONTENT_SYSTEM:
-            answer = _POST
+        elif system == BOARD_SYSTEM:
+            answer = _judged(messages[0]["content"])
+        elif system.startswith(CONTENT_SYSTEM):
+            answer = _WEAK_POST if len(messages) == 1 else _POST
         else:
-            answer = _sorted(messages[0]["content"]) if sorting else _next(messages)
+            answer = _sorted(messages[0]["content"]) if sorting else _next(messages, short=SHORT in system)
         text = json.dumps(answer)
         sent = sum(len(m["content"]) for m in messages) + len(body["system"][0]["text"])
         usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
         reply = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
         return httpx.Response(200, json=reply)
+
+
+def _judged(asked: str) -> Mapping[str, object]:
+    """The scripted Board: it knows the weak post, and finds the other scripted drafts ready."""
+    if str(_WEAK_POST["title"]) in asked.rpartition("The draft:")[2]:
+        return {"verdict": "needs_changes", "points": list(_WEAK_POINTS)}
+    return {"verdict": "ready", "points": []}
 
 
 def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return per question
@@ -93,7 +118,7 @@ def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return
         return {"do": "answer", "text": f"There are {emails[1]} emails in the inbox.", "used": ["inbox"]}
     if "will you do" in wish:
         text = "I read the inbox, check the website, write a post and then the report. It waits for your yes."
-        return {"do": "answer", "text": text, "used": ["night"]}
+        return {"do": "answer", "text": text, "used": ["work"]}
     cost = re.search(r"cost (USD [\d.]+|less than USD [\d.]+)", asked)
     if "cost" in wish and cost:
         return {"do": "answer", "text": f"The work so far cost {cost[1]}.", "used": ["cost"]}
@@ -127,10 +152,10 @@ def _looked(documents: str) -> Mapping[str, object]:
     def said(text: str, quote: str, **more: str) -> dict[str, str]:
         return {**more, "text": text, "quote": quote, "file": "D1"}
 
-    night = said("Emails that come at night wait until the morning.", "nobody answers until the morning")
+    wait = said("Emails wait until one of you has time.", "wait until one of us has time")
     old = said("Prices on the website are sometimes old.", "prices on it are sometimes old")
     news = said("The website has had no news for months.", "not written any news for the website")
-    hour = said("You lose an hour every morning finding out what happened.", "Every morning I spend an hour")
+    hour = said("You lose an hour every day finding out what happened.", "Every day I spend an hour")
     return {
         "clear": True,
         "business": said("You sell things for the home and gifts.", "We sell incense burners, candles"),
@@ -138,9 +163,9 @@ def _looked(documents: str) -> Mapping[str, object]:
             said("Customers reach you by email.", "Customers write by email"),
             said("Orders are kept in one order book.", "keep them in one order book"),
         ],
-        "needs": [night, old, news, hour],
+        "needs": [wait, old, news, hour],
         "areas": [
-            {"area": "customers", **night}, {"area": "website", **old}, {"area": "marketing", **news},
+            {"area": "customers", **wait}, {"area": "website", **old}, {"area": "marketing", **news},
             {"area": "analytics", **hour},
         ],
         "connections": [
@@ -166,7 +191,7 @@ def _sorted(email: str) -> Mapping[str, object]:
     return {"class": level, "category": category, "confidence": 0.9, "reasons": [reason]}
 
 
-def _next(messages: Sequence[Mapping[str, str]]) -> Mapping[str, object]:
+def _next(messages: Sequence[Mapping[str, str]], *, short: bool) -> Mapping[str, object]:
     email = messages[0]["content"]
     if len(messages) == 1:
         numbers = list(dict.fromkeys(n.upper() for n in _NUMBER.findall(email)))
@@ -180,10 +205,10 @@ def _next(messages: Sequence[Mapping[str, str]]) -> Mapping[str, object]:
         if asked:
             return {"next": "look_up", "lookups": asked[:3]}
         return {"next": "owner", "reason": "The scripted model does not know this question."}
-    return _drafted(email, messages[-1]["content"])
+    return _drafted(email, messages[-1]["content"], short=short)
 
 
-def _drafted(email: str, found: str) -> Mapping[str, object]:
+def _drafted(email: str, found: str, *, short: bool) -> Mapping[str, object]:
     facts = re.findall(r"^\[([^\]]+)\]", found, re.MULTILINE)
     order = next((f.removeprefix("order:") for f in facts if f.startswith("order:")), None)
     wanted, words = _DAY.search(email), plain_text(email)
@@ -219,5 +244,6 @@ def _drafted(email: str, found: str) -> Mapping[str, object]:
         )
     else:
         return {"next": "owner", "reason": "The scripted model does not know this question."}
-    reply = f"Hello,\n\nThank you for writing to us. {text}{_SIGNED}"
+    thanks = "" if short else "Thank you for writing to us. "  # the lesson about short replies is followed
+    reply = f"Hello,\n\n{thanks}{text}{_SIGNED}"
     return {"next": "reply", "reply": reply, "action": action, "facts_used": facts}
