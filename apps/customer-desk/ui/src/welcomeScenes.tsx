@@ -1,5 +1,5 @@
 // What the window on the welcome page plays: one short scene for each area. All of it is made up.
-import { Activity, Check, CodeXml, CreditCard, FileText, Globe, Lightbulb, type LucideIcon, Mail, PenLine, UserRound, X } from "lucide-react";
+import { Activity, ChartColumn, Check, CodeXml, CreditCard, FileText, Globe, Lightbulb, type LucideIcon, Mail, PenLine, UserRound, X } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
 export interface Scene {
@@ -55,9 +55,10 @@ const Hour = () => (
 );
 
 const SALES = [["Mon", 44], ["Tue", 58], ["Wed", 51], ["Thu", 70], ["Fri", 63], ["Sat", 96]] as const;
-const Week = () => (
-  <ul className="w-week" aria-label="Sales by day, Saturday the highest">
-    {SALES.map(([day, height], n) => (
+const VISITS = [["1 Dec", 48], ["8 Dec", 55], ["15 Dec", 68], ["22 Dec", 94]] as const;
+const Bars = ({ of, told }: { of: readonly (readonly [string, number])[]; told: string }) => (
+  <ul className="w-week" aria-label={told}>
+    {of.map(([day, height], n) => (
       <li key={day}>
         <span>
           <i style={nth(n, { height: `${String(height)}%` })} />
@@ -86,7 +87,7 @@ export const SCENES: readonly Scene[] = [
     end: YES, ask: { button: "Change price", done: "The price is right again" },
   },
   {
-    tab: "Content", icon: PenLine, about: "News page",
+    tab: "Marketing", icon: PenLine, about: "News page",
     from: { icon: Globe, who: "News", note: "your website", shows: () => <p>Nothing new for three months. Customers do not know that gift wrap is free.</p> },
     agent: { who: "Content Writer", says: "Choosing a present? Gift wrap and a handwritten card are free. Just ask when you order." },
     board: "Every fact comes from your own shop rules.",
@@ -110,9 +111,16 @@ export const SCENES: readonly Scene[] = [
     end: "Your developer knows where to look. Nothing to approve.",
   },
   {
+    tab: "Analytics", icon: ChartColumn, about: "This month",
+    from: { icon: ChartColumn, who: "Visitors", note: "by week", shows: () => <Bars of={VISITS} told="Visitors by week, more each time" /> },
+    agent: { who: "Analytics", says: "More people visit every week, but one in three leaves on the delivery page." },
+    board: "The numbers match your website's own statistics.",
+    end: "It is in your daily report. Nothing to approve.",
+  },
+  {
     tab: "Payments", icon: CreditCard, about: "This week",
-    from: { icon: CreditCard, who: "Sales", note: "Monday to Saturday", shows: Week },
-    agent: { who: "Revenue Tracker", says: "Saturday was your best day. Three payments failed because the cards had expired." },
+    from: { icon: CreditCard, who: "Sales", note: "Monday to Saturday", shows: () => <Bars of={SALES} told="Sales by day, Saturday the highest" /> },
+    agent: { who: "Revenue Tracker", says: "Saturday was your best day. Three subscriptions did not renew because the cards had expired." },
     board: "The numbers match your payment service.",
     end: "It is in your daily report. Nothing to approve.",
   },

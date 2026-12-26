@@ -12,6 +12,7 @@ import { SCENES, type Scene } from "./welcomeScenes";
 const EACH_MS = 6000;
 const AFTER_YES_MS = 1600;
 const TICK_MS = 50;
+const SLOW_MS = 200; // a computer that was busy goes on where it was, and no part is jumped over
 // When the parts come: the first line, the agent, its words, the second line, the Board, the end.
 const PARTS_MS = [450, 600, 1250, 1850, 2000, 2350] as const;
 const ALL = PARTS_MS.length;
@@ -110,7 +111,7 @@ function Play({ scene, at, calm, time, onTime, onEnd }: PlayProps) {
     let last = performance.now();
     const timer = window.setInterval(() => {
       const now = performance.now();
-      if (!held && !document.hidden) spent.current += now - last;
+      if (!held && !document.hidden) spent.current += Math.min(now - last, SLOW_MS);
       last = now;
       setPart(PARTS_MS.filter((ms) => spent.current >= ms).length);
       if (spent.current < EACH_MS) return;

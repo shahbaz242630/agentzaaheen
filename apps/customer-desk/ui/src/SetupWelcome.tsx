@@ -30,9 +30,13 @@ export function Welcome({ busy, skipping, problem, onStart, onSkip }: Props) {
         </div>
         <div className="w-say">
           <h1 ref={heading} tabIndex={-1}>
-            AI agents for your whole business
+            The AI agent for your whole business
           </h1>
-          <p>They look after your emails, website, code and payments, 24/7. Nothing goes out without your yes.</p>
+          <p>
+            Connect your app, SaaS or website. Zaaheen takes care of emails, code monitoring, analytics, marketing,
+            payments and subscriptions, 24/7.
+          </p>
+          <p>Nothing goes out without your approval.</p>
           {problem !== null && <Problem>{problem}</Problem>}
           <div className="w-acts">
             <button type="button" className="w-go" aria-disabled={busy} onClick={onStart}>
