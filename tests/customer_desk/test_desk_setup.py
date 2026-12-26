@@ -16,7 +16,7 @@ from agentzaaheen.core.api.summary import DailySummary
 from desk import setup
 from desk.abilities import PILLARS
 from desk.chat import called_fine
-from desk.portal.live import crew
+from desk.portal.live import crew, journey
 from desk.portal.samples import LIVE, SAMPLES
 from desk.store import Store
 from desk.world import of_app
@@ -612,3 +612,13 @@ def test_nothing_is_decided_while_the_scout_reads_and_a_late_look_changes_nothin
             desk_id = tx.all("SELECT id FROM desks")[0]["id"]
             setup.scouted(tx, desk_id, {}, [], [])
         assert me.get("setup") == before
+
+
+def test_a_round_whose_tasks_are_forgotten_still_shows_its_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    with desk() as (world, me):
+        full_round(me)
+        before = me.get("setup")["round"]
+        monkeypatch.setattr(journey, "tasks", lambda *_: [])  # only the newest tasks are kept
+        assert me.get("setup")["round"] == before
+        with world.store.tx() as tx, pytest.raises(LookupError):
+            journey.view(tx, "no-such-desk", of_app(world.app._app))
