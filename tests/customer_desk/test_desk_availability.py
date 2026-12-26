@@ -241,6 +241,17 @@ def test_judges_of_one_office_do_not_use_up_each_others_requests() -> None:
         assert second.http.get("/api/session").status_code == 200
 
 
+def test_one_address_cannot_take_all_the_judges_desks() -> None:
+    how: dict[str, Any] = {"organiser_visits": 3, "organiser_desks": 4, "logins": two_logins}
+    with running(Claude(), behind_tunnel=True, **how) as world:
+        for _ in range(3):
+            at(world, "203.0.113.1", organiser=True)
+        more = enter(at(world, "203.0.113.1", signed_in=False), organiser=True)
+        assert (more.status_code, more.json()) == (429, {"detail": "login.many"})
+        assert enter(at(world, "198.51.100.9", signed_in=False), organiser=True).status_code == 204
+        assert enter(at(world, "203.0.113.1", signed_in=False)).status_code == 204  # the guests' own count
+
+
 def test_a_made_up_cookie_or_a_guests_desk_counts_with_its_address() -> None:
     with running(Claude(), behind_tunnel=True, requests_per_minute=12, logins=two_logins) as world:
         guest = at(world, "203.0.113.2")

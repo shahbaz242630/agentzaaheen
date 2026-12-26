@@ -573,3 +573,42 @@ def test_a_long_draft_is_whole_in_the_messages() -> None:
         give(me, "Head of Operations", "Please report. " + "Say what waits. " * 40)
         said = [one["body"] for one in me.get(L + "board")["messages"] if one["body"].startswith("Started")]
         assert any(body.endswith("…") and " waits. " in body for body in said)
+
+
+@pytest.mark.parametrize(
+    "areas", [["customers"], ["website", "analytics"], ["customers", "website", "marketing"]]
+)
+def test_the_round_goes_with_the_team_that_was_approved(areas: list[str]) -> None:
+    with running(Scripted(), first_page=False) as world:
+        me = world.visitor(set_up=False)
+        scouted(me)
+        step(me, "team", {"areas": areas})
+        step(me, "pillars", {})
+        step(me, "finish")
+        now = me.get("setup")["round"]
+        assert (now["state"], now["steps"]) == ("never", len(areas))
+        ok(me.post(f"{L}chains/{now['chain_id']}/run"))
+        done = until(me, "setup", lambda told: told["round"]["state"] != "working")["round"]
+        assert (done["state"], done["step"], done["steps"]) == ("done", len(areas), len(areas))
+        assert me.post("setup/others").status_code == 204
+
+
+def test_nothing_is_decided_while_the_scout_reads_and_a_late_look_changes_nothing() -> None:
+    claude = Claude(turns=[look()], wait=0.0)
+    with running(claude, first_page=False) as world:
+        me = world.visitor(set_up=False)
+        scouted(me)
+        step(me, "team", {"areas": ["customers"]})
+        step(me, "pillars", {})
+        claude.wait = 0.5
+        assert me.post("setup/scout").status_code == 202
+        for path, body in (("finish", None), ("pillars", {}), ("pillars/code", {"option": "github"})):
+            assert refused(me.post(f"setup/{path}", body)) == (409, "run.busy")
+        until(me, "setup", lambda now: now["scout"]["state"] != "working")
+        step(me, "team", {"areas": ["customers"]})
+        step(me, "finish")
+        before = me.get("setup")
+        with world.store.tx() as tx:
+            desk_id = tx.all("SELECT id FROM desks")[0]["id"]
+            setup.scouted(tx, desk_id, {}, [], [])
+        assert me.get("setup") == before

@@ -223,10 +223,11 @@ class Crew:
                 raise NotNow("chain.not_on")
             if (chain["last_run"] or {}).get("state") == "running":
                 raise NotNow("chain.busy")
-            for role in chain["roles"]:
+            roles = chains.roles_now(tx, desk_id, chain)
+            for role in roles:
                 self.check(tx, desk_id, BY_ROLE[role])
-        run = {"id": chain_id, "run": str(uuid4()), "step": 1, "by": by}
-        task_id = self.give(desk_id, BY_ROLE[chain["roles"][0]], chain["task"], by="chain", chain=run)
+        run = {"id": chain_id, "run": str(uuid4()), "step": 1, "by": by, "roles": roles}
+        task_id = self.give(desk_id, BY_ROLE[roles[0]], chain["task"], by="chain", chain=run)
         with self._world.store.tx() as tx:
             chains.ran(tx, desk_id, chain_id, "running", 1, self._world.clock())
         return task_id
@@ -293,14 +294,15 @@ class Crew:
             chain = chains.one(tx, desk_id, run["id"])
             if chain is None:
                 return
-            step, last = int(run["step"]), len(chain["roles"])
+            roles = run.get("roles") or chain["roles"]  # who set out, whatever was switched since
+            step, last = int(run["step"]), len(roles)
             if ended["state"] == "failed" or step >= last:
                 said = "stopped" if ended["state"] == "failed" else "finished"
                 chains.ran(tx, desk_id, run["id"], said, step, self._world.clock())
                 if said == "finished":
                     chains.keep_result(tx, desk_id, ended, chain, self._world.clock())
                 return
-        worker = BY_ROLE[chain["roles"][step]]
+        worker = BY_ROLE[roles[step]]
         text = f"Step {step + 1} of {last} in “{chain['name']}”. {worker.task}"
         try:
             self.give(desk_id, worker, text, by="chain", chain={**run, "step": step + 1})

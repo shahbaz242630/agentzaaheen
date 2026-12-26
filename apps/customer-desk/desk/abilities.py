@@ -224,7 +224,7 @@ PILLARS: tuple[Pillar, ...] = (
             Option("stripe", "Stripe", "Reads payments, refunds and subscriptions.", (
                 f"{_CUSTOMIZE} Stripe.",
                 "Make a restricted key in Stripe that can only read, and save it in your own install.",
-                "A key that could move money is refused.",
+                "A key that fails the read-only checks is refused, and you confirm that it can only read.",
             )),
             Option("paddle", "Paddle", "Reads payments, refunds and subscriptions.", (
                 f"{_CUSTOMIZE} Paddle.",

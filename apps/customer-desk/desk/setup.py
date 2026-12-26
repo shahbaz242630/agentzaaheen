@@ -127,7 +127,10 @@ def scouted(
     """Keep what the scout found: it proposes the team and names connections; the owner decides on both.
 
     Areas that do not work here yet come inside ``result`` as ``suggested``: they are never in the team.
+    A look that ends after the set-up did changes nothing: the owner has decided by then.
     """
+    if _row(tx, desk_id)["stage"] == "workspace":
+        return
     tx.run(
         "UPDATE team SET is_on = 0, reason = ?, quote = NULL, file = NULL WHERE desk_id = ?",
         NOTHING_FOUND, desk_id,

@@ -60,6 +60,11 @@ def role_of(login: Login, username: str, password: str) -> str | None:
     return found
 
 
+def _counted(visitor: str, role: str) -> str:
+    """The name an address's new desks are counted under: apart for each login."""
+    return visitor if role == GUEST else f"{role}:{visitor}"
+
+
 class Desks:
     """Opens, finds, refills and deletes desks."""
 
@@ -67,11 +72,14 @@ class Desks:
         self._store, self._settings, self._clock = store, settings, clock
 
     def may_open(self, visitor: str, role: str) -> None:
-        """Raise :class:`ManyDesksError` if this address had its desks for today. Organisers may go on."""
+        """Raise :class:`ManyDesksError` if this address had its desks for today. Organisers get many more."""
         with self._store.tx() as tx:
             day = self._clock().astimezone(UTC).date().isoformat()
-            opened = tx.number("SELECT desks FROM visits WHERE day = ? AND visitor = ?", day, visitor)
-        if role == GUEST and opened >= self._settings.visitor_desks:
+            opened = tx.number(
+                "SELECT desks FROM visits WHERE day = ? AND visitor = ?", day, _counted(visitor, role)
+            )
+        most = self._settings.visitor_desks if role == GUEST else self._settings.organiser_visits
+        if opened >= most:
             raise ManyDesksError(ManyDesksError.code)
 
     def longest_idle(self, role: str) -> str | None:
@@ -102,7 +110,7 @@ class Desks:
             tx.run(
                 "INSERT INTO visits (day, visitor, desks) VALUES (?, ?, 1) "
                 "ON CONFLICT (day, visitor) DO UPDATE SET desks = desks + 1",
-                now.astimezone(UTC).date().isoformat(), visitor if role == GUEST else "",
+                now.astimezone(UTC).date().isoformat(), _counted(visitor, role),
             )  # fmt: skip
             tx.run(
                 "INSERT INTO desks (id, token_hash, created_at, ends_at, visitor, role, used_at) "

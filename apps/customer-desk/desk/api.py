@@ -368,6 +368,12 @@ def _platform_routes(app: FastAPI) -> None:
         return {**abilities.shown(), "repository": world.repositories is not None}
 
 
+def _not_while_scouting(world: World, desk_id: str) -> None:
+    """The scout's answer proposes a team, so nothing is decided while it still reads."""
+    if world.runner.job(desk_id) == "scout":
+        raise HTTPException(409, BusyError.code)
+
+
 def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
     """The set-up. ``any_source``: also a visitor's own files or repository, for the engine's tests only."""
 
@@ -404,8 +410,7 @@ def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
 
     @app.post("/api/setup/team", status_code=204)
     async def team(body: TeamBody, mine: Mine, world: W) -> None:
-        if world.runner.job(mine) == "scout":
-            raise HTTPException(409, BusyError.code)
+        _not_while_scouting(world, mine)
         with world.store.tx() as tx:
             setup.approve_team(tx, mine, body.areas, world.clock())
 
@@ -413,6 +418,7 @@ def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
 
     @app.post("/api/setup/finish", status_code=204)
     async def finish(mine: Mine, world: W) -> None:
+        _not_while_scouting(world, mine)
         with world.store.tx() as tx:
             setup.finish(tx, mine, world.clock())
 
@@ -432,11 +438,13 @@ def _pillar_routes(app: FastAPI) -> None:
     @app.post("/api/setup/pillars", status_code=204)
     async def connect_rest(body: NothingBody, mine: Mine, world: W) -> None:
         del body
+        _not_while_scouting(world, mine)
         with world.store.tx() as tx:
             setup.connect_rest(tx, mine, world.clock())
 
     @app.post("/api/setup/pillars/{pillar}", status_code=204)
     async def connect_one(pillar: str, body: OptionBody, mine: Mine, world: W) -> None:
+        _not_while_scouting(world, mine)
         with world.store.tx() as tx:
             setup.connect_pillars(tx, mine, {pillar: body.option}, world.clock())
 

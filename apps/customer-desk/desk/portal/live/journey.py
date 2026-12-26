@@ -88,20 +88,21 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     chain_id = team.made_id(desk_id, chains.FULL)
     chain = chains.one(tx, desk_id, chain_id)
     ran = None if chain is None else chain["last_run"]
+    steps = len(WORKERS) if chain is None else len(chains.roles_now(tx, desk_id, chain))
     shown: Json = {
-        "state": "never", "step": 0, "steps": len(WORKERS) if chain is None else len(chain["roles"]),
+        "state": "never", "step": 0, "steps": steps,
         "agent": None, "chain_id": None if chain is None else chain_id,
         **dict.fromkeys(
             ("emails_read", "replies_waiting", "left_to_you", "website_faults", "posts_waiting"), 0
         ),
     }  # fmt: skip
-    if ran is None:
+    if chain is None or ran is None:
         return shown
+    newest = next((one for one in tasks(tx, desk_id) if (one["chain"] or {}).get("id") == chain_id), None)
     at_work = None
-    if ran["state"] == "running":
-        mine = (one for one in tasks(tx, desk_id) if (one["chain"] or {}).get("id") == chain_id)
-        newest = next(mine, None)
-        at_work = None if newest is None else BY_ROLE[newest["role"]].title
+    if newest is not None:
+        shown["steps"] = len(newest["chain"].get("roles") or chain["roles"])
+        at_work = BY_ROLE[newest["role"]].title if ran["state"] == "running" else None
     wait = waits(tx, desk_id)
     return {
         **shown, "state": _ENDED[ran["state"]], "step": ran["step"], "agent": at_work,

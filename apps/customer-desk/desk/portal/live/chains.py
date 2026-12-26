@@ -45,6 +45,17 @@ def one(tx: Tx, desk_id: str, chain_id: str) -> Chain | None:
     return next((chain for chain in all_of(tx, desk_id) if chain["id"] == chain_id), None)
 
 
+def roles_now(tx: Tx, desk_id: str, chain: Chain) -> list[str]:
+    """Who works when this chain starts now.
+
+    The full round is the owner's team, so it goes with the agents that are on. A chain the owner made names
+    its agents itself: all of them, or it does not start.
+    """
+    if chain["id"] != team.made_id(desk_id, FULL):
+        return list(chain["roles"])
+    return [role for role in chain["roles"] if team.is_on(tx, desk_id, BY_ROLE[role])] or list(chain["roles"])
+
+
 def keep(tx: Tx, desk_id: str, chain: Chain, *, new: bool = False) -> None:
     """Keep a chain. ``new``: with words the owner has just written."""
     kept = all_of(tx, desk_id)
@@ -81,7 +92,7 @@ def page(tx: Tx, desk_id: str) -> dict[str, Any]:
                 **{key: chain[key] for key in ("id", "name", "task", "state", "last_run")},
                 "steps": [
                     {"agent_id": team.agent_id(desk_id, BY_ROLE[role]), "title": BY_ROLE[role].title}
-                    for role in chain["roles"]
+                    for role in roles_now(tx, desk_id, chain)
                 ],
                 "schedule": None
                 if chain["schedule"] is None

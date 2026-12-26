@@ -21,7 +21,7 @@ from desk.store import Store
 from desk.turns import Turns
 
 STREAMS_PER_DESK = 6
-STREAMS_IN_ALL = {GUEST: 400, ORGANISER: 100}  # apart, so visitors cannot take the organisers' part
+STREAMS_IN_ALL = {GUEST: 400, ORGANISER: 300}  # apart, so visitors cannot take the organisers' part
 
 
 class Streams:

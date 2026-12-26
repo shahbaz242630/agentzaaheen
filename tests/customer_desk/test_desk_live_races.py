@@ -80,7 +80,7 @@ def test_an_agent_switched_off_while_its_task_waits_does_not_start_it() -> None:
 
 def test_a_chain_stops_at_an_agent_that_is_off_and_is_busy_until_then() -> None:
     claude = Held()
-    with desk(claude) as (_, me):
+    with desk(claude) as (world, me):
         path = f"{L}chains/{me.get(L + 'chains')['chains'][0]['id']}"
         ok(me.post(f"{path}/run"))
         assert refused(me.post(f"{path}/run")) == (409, "chain.busy")
@@ -89,6 +89,16 @@ def test_a_chain_stops_at_an_agent_that_is_off_and_is_busy_until_then() -> None:
         claude.held = False
         assert ended_chain(me) | {"at": ""} == {"state": "stopped", "step": 2, "at": ""}
         assert me.get(L + "chain-results")["undecided"] == 0
+        with world.store.tx() as tx:  # one the owner made names its agents itself: all of them, or none
+            desk_id = tx.all("SELECT id FROM desks")[0]["id"]
+            mine = {**chains.all_of(tx, desk_id)[0], "id": "my-own", "last_run": None}
+            chains.keep(tx, desk_id, mine)
+        assert refused(me.post(f"{L}chains/my-own/run")) == (409, "run.agent_off")
+        switch_off(me, "Content Writer")  # this stand-in writes no posts
+        ok(me.post(f"{path}/run"))  # the full round goes on with those that are on
+        assert ended_chain(me) | {"at": ""} == {"state": "finished", "step": 2, "at": ""}
+        for title in ("Customer Support", "Head of Operations"):
+            switch_off(me, title)
         assert refused(me.post(f"{path}/run")) == (409, "run.agent_off")
 
 
