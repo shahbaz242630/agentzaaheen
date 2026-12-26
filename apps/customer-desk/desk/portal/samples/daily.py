@@ -121,9 +121,9 @@ def summaries(story: Story) -> Json:
     }
 
 
-def days(clock: Clockwork, now: datetime) -> Json:
-    """The days the date picker offers."""
-    found = [day.isoformat() for day in clock.summary_days(now)]
+def days(clock: Clockwork, now: datetime, offered: Sequence[date] | None = None) -> Json:
+    """The days the date picker offers; without ``offered``, every day that has a summary."""
+    found = [day.isoformat() for day in (clock.summary_days(now) if offered is None else offered)]
     return {"connected": True, "today": clock.day(now).isoformat(), "days": found}
 
 

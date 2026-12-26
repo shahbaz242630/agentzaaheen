@@ -13,15 +13,13 @@ from typing import Any
 from desk import board
 from desk.portal.live.answers import plain
 from desk.portal.live.roles import BY_AREA, Worker
-from desk.portal.live.team import agent_id, made_id
+from desk.portal.live.team import made_id
+from desk.portal.live.waits import waits
 from desk.store import Tx
 from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
 MOST = 12  # pieces of work shown
-WAITS = "The Board has read it. It waits for your own yes, above on this page."
-LEFT_OUT = "The Board was left out of this one, so only the code check and you look at it."
-_ANSWERS = {"approved": "accepted", "turned_down": "set_aside"}
 
 
 def works(tx: Tx, desk_id: str) -> list[list[Json]]:
@@ -36,26 +34,6 @@ def _maker(tries: list[Json]) -> Worker:
     return BY_AREA[tries[0]["maker"]]
 
 
-def _review(one: Json, **more: object) -> Json:
-    """One try's note (``ReviewOut``)."""
-    out = one["verdict"] == "left_out"
-    return {
-        "verdict": None if out else one["verdict"], "summary": None,
-        "points": one["points"], "skipped": "review.left_out" if out else None,
-        "reason": LEFT_OUT if out else None, "model": None,
-        "cost_usd": f"{one['cost_usd']:.6f}", "at": one["at"], "decision": None, "decided_by": None,
-        "decided_at": None, "decided_by_board": False, "board_reason": None, **more,
-    }  # fmt: skip
-
-
-def _owners(tx: Tx, desk_id: str, tries: list[Json]) -> str | None:
-    """What the owner said to it: ``open``, ``approved``, ``turned_down``; ``None`` without a proposal."""
-    row = tx.one(
-        "SELECT state FROM proposals WHERE desk_id = ? AND id = ?", desk_id, tries[-1]["proposal_id"]
-    )
-    return None if row is None else str(row["state"])
-
-
 def decided_at(tx: Tx, desk_id: str, proposal_id: str) -> str | None:
     """When the owner answered a reply or a post."""
     row = tx.one(
@@ -67,41 +45,6 @@ def decided_at(tx: Tx, desk_id: str, proposal_id: str) -> str | None:
         proposal_id, desk_id,
     )  # fmt: skip
     return None if row is None or row["at"] is None else str(row["at"])
-
-
-def results(tx: Tx, desk_id: str) -> list[Json]:
-    """Each piece of work with the tries before it, as a result (``ChainResult``). Nothing is decided here."""
-    found = []
-    for tries in works(tx, desk_id):
-        last, worker, said = tries[-1], _maker(tries), _owners(tx, desk_id, tries)
-        if said is None:
-            continue
-        reply = last["email_id"] is not None
-        if said == "open":
-            review = _review(last, board_reason=WAITS)
-        else:
-            when = decided_at(tx, desk_id, last["proposal_id"]) or last["at"]
-            review = _review(last, decision=_ANSWERS[said], decided_by="You", decided_at=when)
-        found.append({
-            "id": made_id(desk_id, f"board/{last['work']}"), "kind": "agent", "chain_id": None,
-            "agent_id": agent_id(desk_id, worker), "chain_name": worker.title, "chain_run": last["work"],
-            "task": f"{'Reply to' if reply else 'Post'}: {last['title']}",
-            "answers": [_answer(last)], "tainted": reply, "untrusted": None, "review": review,
-            "round": last["try"],
-            "earlier": [
-                {
-                    "round": one["try"], "answers": [_answer(one)],
-                    "review": _review(one, decision="sent_back", decided_by="The Board", decided_at=one["at"],
-                                      decided_by_board=True),
-                }
-                for one in reversed(tries[:-1])
-            ],
-        })  # fmt: skip
-    return found[:MOST]
-
-
-def _answer(one: Json) -> Json:
-    return {"title": f"Try {one['try']}", "body": one["draft"]}
 
 
 def said(tx: Tx, desk_id: str, area: str, since: str) -> str | None:
@@ -132,7 +75,7 @@ def messages(tx: Tx, desk_id: str) -> list[Json]:
             drafted = (
                 f"{'I tried again' if again else 'I made a draft'} for “{plain(one['title'])[:80]}”:\n\n"
             )
-            words = f"{drafted}{one['draft'][:500]}"
+            words = f"{drafted}{one['draft']}"  # whole: board.MAX_KEPT bounds it
             name = f"{thread}/{one['try']}"
             mine = made_id(desk_id, name) if again else thread
             found.append(_message(mine, worker.role, words, one, thread))
@@ -171,11 +114,12 @@ def _minutes(tx: Tx, desk_id: str) -> Json | None:
         return None
     back = sum(len(tries) > 1 or tries[-1]["verdict"] == "needs_changes" for tries in done)
     better = sum(len(tries) > 1 and tries[-1]["verdict"] == "ready" for tries in done)
-    open_ = tx.number("SELECT COUNT(*) FROM proposals WHERE desk_id = ? AND state = 'open'", desk_id)
+    open_ = waits(tx, desk_id).on_proposals
     lessons = tx.number("SELECT COUNT(*) FROM lessons WHERE desk_id = ? AND state = 'active'", desk_id)
     text = (
         f"Board minutes. The Board read {len(done)} drafts. It sent {back} back, "
-        f"and {better} of them came back ready. {open_} proposals wait for the owner's yes. "
+        f"and {better} of them came back ready. {open_} things wait for the owner on "
+        f"the Proposals tab. "
         f"Lessons in use: {lessons}."
     )
     made, first = made_id(desk_id, "minutes"), done[0][-1]

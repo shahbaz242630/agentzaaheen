@@ -34,7 +34,8 @@ def add_list(tx: Tx, desk_id: str, now: datetime) -> bool:
 def fill_folder(tx: Tx, desk_id: str, now: datetime) -> None:
     """Put the sample price list in the folder, once: the owner's files are there from the start."""
     if state.read(tx, desk_id, FOLDER) is None:
-        if not add_list(tx, desk_id, now):
+        there = any(row["source"] == "sample" for row in files.all_of(tx, desk_id))
+        if there or not add_list(tx, desk_id, now):
             state.keep(tx, desk_id, FOLDER, "on")
             return
         tx.run(  # it was there from the start: not a step of the owner

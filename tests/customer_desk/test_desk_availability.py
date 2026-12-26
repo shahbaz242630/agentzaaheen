@@ -21,6 +21,7 @@ from desk import world as desk_world
 from desk.config import SecretMissingError, Settings, read_logins
 from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
+from desk.sessions import COOKIE
 from desk.shift import Plan
 from desk.store import Store
 from desk.turns import WAITING_IN_ALL, Turn, Turns
@@ -85,7 +86,7 @@ def test_dropping_a_call_does_not_write_down_its_worst_case(path: str) -> None:
 
 def test_skipping_the_scout_settles_its_call_too() -> None:
     with running(Claude(turns=[ANSWER], wait=0.3)) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         me.post("setup/start", {"source": "sample"})
         until(lambda: len(world.claude.requests) == 1)
         assert me.post("setup/skip").status_code == 204
@@ -231,6 +232,36 @@ def test_visitors_cannot_lock_the_organisers_out() -> None:
         assert guest.desk()["emails"]
 
 
+def test_judges_of_one_office_do_not_use_up_each_others_requests() -> None:
+    with running(Claude(), behind_tunnel=True, requests_per_minute=12, logins=two_logins) as world:
+        first = at(world, "203.0.113.1", organiser=True)
+        second = at(world, "203.0.113.1", organiser=True)
+        asked = [first.http.get("/api/session").status_code for _ in range(13)]
+        assert asked == [200] * 12 + [429]
+        assert second.http.get("/api/session").status_code == 200
+
+
+def test_one_address_cannot_take_all_the_judges_desks() -> None:
+    how: dict[str, Any] = {"organiser_visits": 3, "organiser_desks": 4, "logins": two_logins}
+    with running(Claude(), behind_tunnel=True, **how) as world:
+        for _ in range(3):
+            at(world, "203.0.113.1", organiser=True)
+        more = enter(at(world, "203.0.113.1", signed_in=False), organiser=True)
+        assert (more.status_code, more.json()) == (429, {"detail": "login.many"})
+        assert enter(at(world, "198.51.100.9", signed_in=False), organiser=True).status_code == 204
+        assert enter(at(world, "203.0.113.1", signed_in=False)).status_code == 204  # the guests' own count
+
+
+def test_a_made_up_cookie_or_a_guests_desk_counts_with_its_address() -> None:
+    with running(Claude(), behind_tunnel=True, requests_per_minute=12, logins=two_logins) as world:
+        guest = at(world, "203.0.113.2")
+        for n in range(11):
+            made_up = at(world, "203.0.113.2", signed_in=False)
+            made_up.http.cookies.set(COOKIE, f"made-up-{n}")
+            assert made_up.http.get("/api/session").status_code == 200
+        assert guest.http.get("/api/session").status_code == 429
+
+
 def budget(store: Store, role: str, name: str, **caps: float) -> Budget:
     with store.tx() as tx:
         tx.run(
@@ -366,6 +397,7 @@ def test_free_runs_are_counted_and_a_reset_gives_none_back() -> None:
         me = world.visitor()
         me.work("website")
         me.post("desk/reset")
+        me.set_up()
         me.work("report")
         answer = me.post("run", {"job": "report"})
         assert (answer.status_code, answer.json()) == (429, {"detail": "limit.desk"})
@@ -626,7 +658,7 @@ def test_a_turn_given_and_dropped_in_the_same_moment_is_given_back() -> None:
 
 def test_many_busy_visitors_do_not_make_an_organiser_wait() -> None:
     claude = Claude(turns=[ANSWER], wait=1.5)
-    with running(claude, behind_tunnel=True, logins=two_logins) as world:
+    with running(claude, behind_tunnel=True, logins=two_logins, calls_at_once=8, organiser_calls=3) as world:
         guests = [at(world, f"203.0.113.{n % 3}") for n in range(7)]
         judge = at(world, "203.0.113.9", organiser=True)
         for one in guests:

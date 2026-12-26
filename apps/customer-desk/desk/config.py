@@ -69,13 +69,14 @@ class Settings(BaseModel):
 
     # Work at once.
     emails_at_once: int = Field(default=3, ge=1, le=10)
-    calls_at_once: int = Field(default=8, ge=1, le=50)
-    organiser_calls: int = Field(default=3, ge=0)  # of these, kept for the organisers; they may use all
+    calls_at_once: int = Field(default=20, ge=1, le=50)
+    organiser_calls: int = Field(default=8, ge=0)  # of these, kept for the organisers; they may use all
     visitor_calls: int = Field(default=3, ge=1)  # of these, the most for one address
 
     # Desks and typed text.
     desks_open: int = Field(default=200, ge=1)
-    organiser_desks: int = Field(default=50, ge=1)  # apart from desks_open
+    organiser_desks: int = Field(default=100, ge=1)  # apart from desks_open
+    organiser_visits: int = Field(default=60, ge=1)  # new ones a day for one address, so none takes them all
     desk_hours: float = Field(default=24.0, gt=0)
     idle_minutes: float = Field(default=30.0, gt=0)  # a desk used since then is never ended for another
     free_runs: int = Field(

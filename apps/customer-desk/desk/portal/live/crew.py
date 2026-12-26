@@ -21,14 +21,14 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import api, rules
+from desk import api, rules, setup
 from desk.chat import Doors, Place, Refused, asks_for_work
-from desk.chat_facts import Facts, Known, gather
+from desk.chat_facts import Facts, Known
 from desk.limits import LimitError
 from desk.log import note
 from desk.model import ModelError
 from desk.portal import state
-from desk.portal.live import answers, chains, looks, notes, team
+from desk.portal.live import answers, chains, looks, notes, team, waits
 from desk.portal.live.answers import Outcome
 from desk.portal.live.office import fill_folder
 from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
@@ -143,6 +143,8 @@ class Crew:
 
     def check(self, tx: Tx, desk_id: str, worker: Worker) -> None:
         """Raise :class:`NotNow` when this agent may not take a task now."""
+        if setup.unfinished(tx, desk_id):
+            raise NotNow("setup.unfinished")
         if (code := team.refusal(tx, desk_id, worker)) is not None:
             raise NotNow(code)
         waiting = [t for t in tasks(tx, desk_id) if t["state"] in {"queued", "running"}]
@@ -202,6 +204,8 @@ class Crew:
         except LimitError:
             raise NotNow("scout.limit", 429) from None
         with self._world.store.tx() as tx:
+            if setup.unfinished(tx, desk_id):  # the set-up sends the scout itself
+                raise NotNow("setup.unfinished")
             if team.over_cap(tx, desk_id) is not None:
                 raise NotNow("scout.cap")
             if any(t["role"] == SCOUT and t["state"] in {"queued", "running"} for t in tasks(tx, desk_id)):
@@ -219,10 +223,11 @@ class Crew:
                 raise NotNow("chain.not_on")
             if (chain["last_run"] or {}).get("state") == "running":
                 raise NotNow("chain.busy")
-            for role in chain["roles"]:
+            roles = chains.roles_now(tx, desk_id, chain)
+            for role in roles:
                 self.check(tx, desk_id, BY_ROLE[role])
-        run = {"id": chain_id, "run": str(uuid4()), "step": 1, "by": by}
-        task_id = self.give(desk_id, BY_ROLE[chain["roles"][0]], chain["task"], by="chain", chain=run)
+        run = {"id": chain_id, "run": str(uuid4()), "step": 1, "by": by, "roles": roles}
+        task_id = self.give(desk_id, BY_ROLE[roles[0]], chain["task"], by="chain", chain=run)
         with self._world.store.tx() as tx:
             chains.ran(tx, desk_id, chain_id, "running", 1, self._world.clock())
         return task_id
@@ -289,14 +294,15 @@ class Crew:
             chain = chains.one(tx, desk_id, run["id"])
             if chain is None:
                 return
-            step, last = int(run["step"]), len(chain["roles"])
+            roles = run.get("roles") or chain["roles"]  # who set out, whatever was switched since
+            step, last = int(run["step"]), len(roles)
             if ended["state"] == "failed" or step >= last:
                 said = "stopped" if ended["state"] == "failed" else "finished"
                 chains.ran(tx, desk_id, run["id"], said, step, self._world.clock())
                 if said == "finished":
                     chains.keep_result(tx, desk_id, ended, chain, self._world.clock())
                 return
-        worker = BY_ROLE[chain["roles"][step]]
+        worker = BY_ROLE[roles[step]]
         text = f"Step {step + 1} of {last} in “{chain['name']}”. {worker.task}"
         try:
             self.give(desk_id, worker, text, by="chain", chain={**run, "step": step + 1})
@@ -485,7 +491,7 @@ def _facts_for(worker: Worker, done: Outcome | None) -> Callable[[Tx, str, str],
                 Known("result", f"What came of the task: {words}", "What came of it", "report", outside=True)
             )
         known = Known("task", told, worker.title, "report")
-        return Facts((known, *more, *gather(tx, desk_id, question).known))
+        return Facts((known, *more, *waits.known(tx, desk_id, question)))
 
     return facts
 
@@ -493,7 +499,7 @@ def _facts_for(worker: Worker, done: Outcome | None) -> Callable[[Tx, str, str],
 def _due(tx: Tx, desk_id: str, now: datetime) -> list[Callable[[Crew], object]]:
     """What should start now, each noted as started so that it starts once."""
     opened = tx.one("SELECT MIN(at) AS at FROM history WHERE desk_id = ?", desk_id)
-    if opened is None or opened["at"] is None:
+    if opened is None or opened["at"] is None or setup.unfinished(tx, desk_id):
         return []
     known = {*BY_ROLE, *(chain["id"] for chain in chains.all_of(tx, desk_id))}  # a removed chain is forgotten
     kept = {name: at for name, at in (state.read(tx, desk_id, STARTED) or {}).items() if name in known}

@@ -11,6 +11,7 @@ from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from desk import setup
 from desk.portal import state
 from desk.portal.data import empty
 from desk.portal.samples import ledger, pharmacies, trailmate, views
@@ -21,7 +22,7 @@ from desk.store import Tx
 
 type Json = dict[str, Any]
 
-LIVE = "desert-rose"  # the one the demo's real agent works for; ``portal.live`` answers for it
+LIVE = setup.OWN  # the one the demo's real agent works for; ``portal.live`` answers for it
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,11 @@ class Sample:
 SAMPLES: dict[str, Sample] = {
     module.BUSINESS.id: Sample(module.BUSINESS) for module in (pharmacies, trailmate, ledger)
 }
+
+
+def shown_on(tx: Tx, desk_id: str) -> tuple[str, ...]:
+    """The samples this desk shows: none until its owner asked for them. Every list and count starts here."""
+    return tuple(SAMPLES) if setup.others_shown(tx, desk_id) else ()
 
 
 def clock_of(tx: Tx, desk_id: str) -> Clockwork:

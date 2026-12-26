@@ -5,14 +5,16 @@ import { useState } from "react";
 import { BUTTON, BUTTON_PRIMARY, FOCUS_RING } from "../../../dashboard/src/components/ui/controlStyles";
 import { openStep, pickStep, showGuide, useGuide } from "./guideState";
 import { STEPS } from "./guideSteps";
+import { useInWorkspace } from "./setupState";
 import { useSignedIn } from "./signedIn";
 
 export function Guide() {
   const signedIn = useSignedIn();
+  const inWorkspace = useInWorkspace();
   const { open, at, done } = useGuide();
   const [lost, setLost] = useState(false);
   const step = STEPS[at];
-  if (!signedIn || !open || step === undefined) return null;
+  if (!signedIn || !inWorkspace || !open || step === undefined) return null;
   const left = STEPS.findIndex((_, n) => !done.includes(n)); // the first one still open
   const next = done.includes(at) && left !== -1;
 

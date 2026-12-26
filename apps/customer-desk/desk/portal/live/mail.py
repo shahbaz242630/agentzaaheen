@@ -96,14 +96,13 @@ def _one(tx: Tx, desk_id: str, email_id: str) -> Row:
 
 def _needs(row: Row) -> tuple[str, list[str]] | None:
     """The class and the reasons of an email that waits for a person, else ``None``."""
-    if row["state"] in _CLOSED or row["state"] == "working":
-        return None
+    if row["state"] in _CLOSED or row["state"] in {"working", "needs_approval"}:
+        return None  # with a reply ready it waits on the Proposals tab, and is counted there alone
     if row["level"] is None:
         return "L3", [UNSORTED]
     why = strings(row["why"]) or ["An agent left it to you"]
     if row["level"] in {"L3", "L4"}:
-        ready = [] if row["state"] != "needs_approval" else ["a reply is ready for your yes on Proposals"]
-        return str(row["level"]), [*why, *ready]
+        return str(row["level"]), why
     return ("L3", why) if row["state"] in {"needs_owner", "failed"} else None
 
 
@@ -242,7 +241,12 @@ def _mark(tx: Tx, desk_id: str, row: Row, how: str, now: datetime) -> None:
         _close(tx, desk_id, row, now)
     marks = {
         **_marks(tx, desk_id),
-        row["id"]: {"mark": how, "at": stamp(now), "was": was, "level": need[0] if need else "L3"},
+        row["id"]: {
+            "mark": how,
+            "at": stamp(now),
+            "was": was,
+            "level": need[0] if need else row["level"] or "L3",
+        },
     }
     state.keep(tx, desk_id, MARKS, marks)
 
@@ -324,7 +328,7 @@ def _mark_routes(app: FastAPI) -> None:
         now = world.clock()
         with world.store.tx() as tx:
             row = _one(tx, mine, email_id)
-            if _needs(row) is None:
+            if _needs(row) is None and row["state"] != "needs_approval":
                 return needs_you(tx, mine, now)
             _mark(tx, mine, row, body.mark, now)
             return needs_you(tx, mine, now, marked=1, at=stamp(now))

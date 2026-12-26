@@ -274,6 +274,7 @@ def test_a_desk_at_its_cap_keeps_working_without_the_model_and_a_reset_gives_not
         assert me.post("emails", {"from_name": "a", "subject": "b", "body": "c"}).status_code == 200
         assert me.post(f"emails/{me.email('b')['id']}/not-important").status_code == 204
         assert me.post("desk/reset").status_code == 204
+        me.set_up()
         assert me.desk()["usage"]["calls"] == 7
         assert spend(me) == (429, {"detail": "limit.desk"})
         assert (len(claude.requests), len(claude.reviewed)) == (5, 2)
@@ -288,6 +289,7 @@ def test_new_sign_ins_and_ended_desks_give_nothing_back(cap: str, code: str) -> 
         with world.store.tx() as tx:  # as if that call had cost almost everything
             tx.run("UPDATE spend SET settled_micro = 45000")
         assert me.post("desk/reset").status_code == 204
+        me.set_up()
         assert spend(me) == (429, {"detail": code})
         assert me.post("session/end").status_code == 204
         assert total_micro(world.store) == 45_000

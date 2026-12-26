@@ -144,6 +144,10 @@ _CLAIMS = re.compile(
     r"(?:sent|approved|accepted|published|changed|fixed|updated|cancell?ed|refunded|deleted|removed|switched|reset)\b|"
     r"لقد (?:أرسلت|وافقت|غيرت|نشرت)|تم (?:الإرسال|النشر|التغيير)"
 )
+# Said of a business, or of "the others": that nothing is wrong there.
+_FINE = r"(?:is|are|looks?|seems?|doing)(?: all| just| quite| both)* (?:fine|good|okay|ok|healthy)\b"
+_BETWEEN = r"(?:(?!\b(?:needs?|has|have|is|are|but|while|not)\b)[^.;!?\n]){0,60}?"
+_REST = re.compile(rf"\b(?:others?|rest|everything|all|both){_BETWEEN}\b{_FINE}")
 _MARKER = re.compile(r"\s*(\d{1,2})[.)]\s+(?=\S)")
 _MARKUP = re.compile(r"</?\s{0,9}untrusted|<\s{0,9}/?\s{0,9}(?:script|a|img|iframe)\b|\]\(")
 
@@ -223,6 +227,18 @@ def without_markers(text: str) -> str:
     return "\n".join(lines)
 
 
+def called_fine(text: str, look: Sequence[str]) -> str | None:
+    """The first business this text calls fine although its page says that it needs a look."""
+    plain = words.plain_text(text)
+    for name in look:
+        full = words.plain_text(name)
+        short = full.rpartition(" ")[0] or full  # "Palm Grove" for Palm Grove Pharmacies
+        said = rf"\b(?:{re.escape(full)}|{re.escape(short)})\b(?:'s)?{_BETWEEN}\b{_FINE}"
+        if re.search(said, plain) or (short not in plain and _REST.search(plain)):
+            return name
+    return None
+
+
 def answer_problem(  # noqa: PLR0911  # one return per check
     text: str, facts: Facts, message: str
 ) -> str | None:
@@ -245,6 +261,8 @@ def answer_problem(  # noqa: PLR0911  # one return per check
         return f"it has a number that is not in the facts: {', '.join(sorted(new)[:5])}"
     if words.links_named(text) - words.links_named(ground):
         return "it has a link or an address that is not in the facts"
+    if (name := called_fine(text, facts.look)) is not None:
+        return f"it calls {name} fine, but its page says that it needs a look"
     return None
 
 

@@ -40,9 +40,11 @@ class Held(Claude):
 
 
 @contextmanager
-def desk(claude: Claude | None = None, **changes: Any) -> Iterator[tuple[World, Visitor]]:
+def desk(
+    claude: Claude | None = None, *, others: bool = False, **changes: Any
+) -> Iterator[tuple[World, Visitor]]:
     with running(claude or Scripted(), **changes) as world:
-        yield world, world.visitor()
+        yield world, world.visitor(others=others)
 
 
 def refused(answer: httpx.Response) -> tuple[int, str]:

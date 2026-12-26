@@ -137,6 +137,111 @@ CONNECTIONS: tuple[Item, ...] = (
 
 
 @dataclass(frozen=True)
+class Option:
+    """One service a pillar can be connected with, and how a customer really connects it."""
+
+    id: str
+    name: str
+    what: str
+    guide: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Pillar:
+    """One of the five parts of a business the set-up connects. One option is enough."""
+
+    id: str
+    name: str
+    what: str
+    options: tuple[Option, ...]
+    turns_on: str | None = None  # the connection the agents then really use; without one: sample numbers
+
+
+_CUSTOMIZE = "In your own install, open Customize, then Connectors, and choose"
+_LAST = "Agent Zaaheen tests it, and only then shows it as connected."
+
+PILLARS: tuple[Pillar, ...] = (
+    Pillar(
+        "communication", "Communication", "Where your customers write to you.",
+        (
+            Option("gmail", "Gmail", "Reads the inbox and prepares the replies.", (
+                f"{_CUSTOMIZE} Gmail.",
+                "Sign in on Google's own page and allow it to read the inbox. Your password stays there.",
+                "Sending is a separate permission, and every reply still waits for your yes.",
+            )),
+            Option("outlook", "Outlook", "The same for an Outlook or Microsoft 365 mailbox.", (
+                f"{_CUSTOMIZE} Outlook.",
+                "Sign in on Microsoft's own page and allow it to read the inbox. Your password stays there.",
+                "Sending is a separate permission, and every reply still waits for your yes.",
+            )),
+        ),
+        turns_on="mailbox",
+    ),
+    Pillar(
+        "monitoring", "Monitoring", "Whether your website, app and regular jobs work.",
+        (
+            Option("uptime", "Uptime", "Asks your addresses whether they answer.", (
+                f"{_CUSTOMIZE} Uptime.",
+                "Give it the public addresses to watch. Nothing secret is needed.",
+                "It asks them every few minutes and tells you when one stops answering.",
+            )),
+            Option("health_checks", "Health checks", "Notices when a regular job stops reporting.", (
+                f"{_CUSTOMIZE} Healthchecks.",
+                "Make a read-only key in your Healthchecks project and save it in your own install.",
+                _LAST,
+            )),
+            Option("supabase", "Supabase", "Watches the health of an app's database.", (
+                f"{_CUSTOMIZE} Supabase.",
+                "Make a token in your Supabase account and save it in your own install.",
+                "It reads the state and the health of the database, never the data in it.",
+            )),
+        ),
+    ),
+    Pillar(
+        "code", "Code maintenance", "The code behind your website or app.",
+        (
+            Option("github", "GitHub", "Reads changes and builds, and says why one failed.", (
+                f"{_CUSTOMIZE} GitHub.",
+                "Make a token on GitHub that can only read this repository, and save it in your own install.",
+                _LAST,
+            )),
+        ),
+    ),
+    Pillar(
+        "content", "Content", "What you publish.",
+        (
+            Option("website", "Website", "Reads your pages, and prepares fixes and news.", (
+                "In your own install, connect the GitHub repository your website is kept in.",
+                "The agents read the pages and compare them with your own price list.",
+                "A fix or a post is a proposal: it goes on the website only after your yes.",
+            )),
+        ),
+        turns_on="website",
+    ),
+    Pillar(
+        "payments", "Payments", "What comes in, and which payments fail.",
+        (
+            Option("stripe", "Stripe", "Reads payments, refunds and subscriptions.", (
+                f"{_CUSTOMIZE} Stripe.",
+                "Make a restricted key in Stripe that can only read, and save it in your own install.",
+                "A key that fails the read-only checks is refused, and you confirm that it can only read.",
+            )),
+            Option("paddle", "Paddle", "Reads payments, refunds and subscriptions.", (
+                f"{_CUSTOMIZE} Paddle.",
+                "Make a key in Paddle that can only read, and save it in your own install.",
+                "Every call it makes only reads. It never changes a payment.",
+            )),
+            Option("revenuecat", "RevenueCat", "Reads the subscriptions of an app.", (
+                f"{_CUSTOMIZE} RevenueCat.",
+                "Make a key in RevenueCat that can only read, and save it in your own install.",
+                "It reads totals only, never a customer's name.",
+            )),
+        ),
+    ),
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
 class Ability:
     """One line under "What works today"."""
 

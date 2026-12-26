@@ -60,6 +60,7 @@ class Facts:
     """Everything the chat may rest on."""
 
     known: tuple[Known, ...]
+    look: tuple[str, ...] = ()  # the businesses that need a look: no answer may call one of them fine
 
     @property
     def text(self) -> str:

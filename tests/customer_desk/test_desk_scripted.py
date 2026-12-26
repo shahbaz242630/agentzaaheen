@@ -63,7 +63,8 @@ def test_the_whole_journey(me: Visitor) -> None:
     assert me.post("setup/team", {"areas": areas}).status_code == 204
     for item in now["connections"]:
         assert item["reason"]
-        assert me.post(f"connections/{item['id']}", {"on": True}).status_code == 204
+    assert me.post("setup/pillars", {}).status_code == 204
+    assert all(item["on"] for item in me.desk()["setup"]["connections"])
     assert me.post("setup/finish").status_code == 204
     for question in chat.BEFORE[:2]:
         assert ask(me, question)["action"] is None

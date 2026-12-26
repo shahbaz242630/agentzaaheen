@@ -31,6 +31,7 @@ BODY_SECONDS = 15.0  # for a whole body to arrive
 BODY_GRACE_SECONDS = 1.0  # one that came just now never makes room for another
 BODIES: Mapping[str | None, int] = {None: 40, GUEST: 40, ORGANISER: 20}  # on their way at once, by login
 BODIES_PER_VISITOR = 10
+ROOM_SECONDS, ROOM_LOOK_SECONDS = 3.0, 0.05  # how long one waits for its address to have room again
 SESSION_PATH = "/api/session"
 UPLOAD_PATH = "/api/files"  # the one place that takes more: a file's own bytes
 # The same header and values as the platform's own page (core.api.app; a test compares them).
@@ -117,10 +118,7 @@ class Guard:
     async def _body(self, scope: Scope, headers: Headers, receive: Receive, who: str) -> bytes:
         """The whole body. What is too large is refused by its own word for its size, before it is read."""
         upload = scope["path"] == UPLOAD_PATH
-        try:
-            role = self._role(Request(scope).cookies.get(COOKIE))
-        except sqlite3.Error:
-            role = None
+        role = self._role_of(Request(scope).cookies.get(COOKIE))
         if role is None and not scope["path"].startswith(SESSION_PATH):
             raise _Refused(401, "login.needed")  # whatever it says, the answer is known
         most = (MAX_BYTES if upload else MAX_BODY) if role else MAX_UNKNOWN_BODY
@@ -138,10 +136,26 @@ class Guard:
         client = scope.get("client")
         return visitor(client[0]) if client else "unknown"
 
+    def _asks(self, scope: MutableMapping[str, Any], who: str) -> str:
+        """Whose requests are counted together: an address, but each open desk of the organisers apart.
+
+        Many judges may sit in one office, and the page of one asks a few hundred times a minute while
+        the team works. Only a cookie that opens such a desk counts apart: a made-up one gains nothing.
+        """
+        token = Request(scope).cookies.get(COOKIE)
+        return f"{who}|{token}" if token and self._role_of(token) == ORGANISER else who
+
+    def _role_of(self, token: str | None) -> str | None:
+        try:
+            return self._role(token)
+        except sqlite3.Error:
+            return None
+
     def _refusal(self, scope: MutableMapping[str, Any], headers: Headers, who: str) -> tuple[int, str] | None:
-        if self._requests.wait(who):
+        asks = self._asks(scope, who)
+        if self._requests.wait(asks):
             return 429, "request.too_many"
-        self._requests.add(who)
+        self._requests.add(asks)
         try:
             host = urlsplit(f"//{headers.get('host', '')}").hostname
         except ValueError:  # such as "["
@@ -187,7 +201,12 @@ class _Bodies:
 
     async def read(self, receive: Receive, most: int, who: str, role: str | None) -> bytes | None:
         """The whole body, or ``None`` when it is too large (it is not read further)."""
-        now = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        # An office that signs in together: the bodies before this one are here in a moment.
+        end = loop.time() + ROOM_SECONDS
+        while self._share_taken(who, role) and loop.time() < end:
+            await asyncio.sleep(ROOM_LOOK_SECONDS)
+        now = loop.time()
         self._make_room(who, role, now)
         try:
             async with asyncio.timeout(BODY_SECONDS) as clock:
@@ -201,11 +220,15 @@ class _Bodies:
         except TimeoutError:
             raise _Refused(408, "request.slow") from None
 
+    def _share_taken(self, who: str, role: str | None) -> bool:
+        """Whether this address has as many on their way as it may."""
+        if role == ORGANISER:
+            return False
+        return sum(1 for one in self.held if one.who == who and one.role != ORGANISER) >= BODIES_PER_VISITOR
+
     def _make_room(self, who: str, role: str | None, now: float) -> None:
-        if role != ORGANISER:
-            theirs = sum(1 for one in self.held if one.who == who and one.role != ORGANISER)
-            if theirs >= BODIES_PER_VISITOR:
-                raise _Refused(503, "request.busy")
+        if self._share_taken(who, role):
+            raise _Refused(503, "request.busy")
         same = [one for one in self.held if one.role == role]
         if len(same) < BODIES[role]:
             return

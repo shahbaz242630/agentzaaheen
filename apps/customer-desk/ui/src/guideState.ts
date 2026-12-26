@@ -86,29 +86,73 @@ async function find<T extends HTMLElement>(selector: string, name = ""): Promise
   return null;
 }
 
-// Opens the step's place the way a person would: through the menu, then the tab. False when it is not there.
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const shown = (selector: string) =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find((one) => one.offsetParent !== null) ?? null;
+
+// The first of these parts that is there, once the page above it has stopped growing.
+async function settled(parts: readonly string[]): Promise<HTMLElement | null> {
+  let before: HTMLElement | null = null;
+  let top = 0;
+  let calm = 0;
+  for (let tries = 0; tries < 40; tries += 1) {
+    const now = parts.map(shown).find((one) => one !== null) ?? null;
+    const at = now?.getBoundingClientRect().top ?? 0;
+    calm = now !== null && now === before && Math.abs(at - top) < 1 ? calm + 1 : 0;
+    if (calm === 4) return now;
+    [before, top] = [now, at];
+    await pause(100);
+  }
+  return before;
+}
+
+// Brings a part of the page into sight, marks it for a moment and gives it the focus.
+function point(part: HTMLElement): void {
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const tall = part.offsetHeight > window.innerHeight / 3;
+  part.scrollIntoView({ block: tall ? "start" : "center", behavior: still ? "auto" : "smooth" });
+  if (!part.matches("button, a, input, textarea, [tabindex]")) part.tabIndex = -1;
+  part.focus({ preventScroll: true });
+  part.dataset.pointed = "";
+  setTimeout(() => {
+    delete part.dataset.pointed;
+  }, 2600);
+}
+
+// Opens a place the way a person would: through the menu, then the tab. Null when it is not there.
+export async function openPlace(go: "Home" | { project: string; tab: string }): Promise<HTMLElement | null> {
+  const menu = await find("nav button", go === "Home" ? go : go.project);
+  menu?.click();
+  await pause(80); // the place left behind is gone, its chat box too
+  for (const box of document.querySelectorAll("#root main, #root .overflow-auto")) box.scrollTop = 0;
+  if (go === "Home") return menu;
+  const tab = await find(`[role="tablist"][aria-label="${go.project} sections"] [role="tab"]`, go.tab);
+  tab?.click();
+  tab?.scrollIntoView({ block: "nearest" });
+  tab?.focus({ preventScroll: true });
+  return tab;
+}
+
+// Opens the step's place, and there the part it is about. False when the place is not there.
 export async function openStep(n: number): Promise<boolean> {
   const step: Step | undefined = STEPS[n];
   if (step === undefined) return false;
   const { go } = step;
-  (await find("nav button", "ask" in go ? "Home" : go.project))?.click();
-  await new Promise((resolve) => setTimeout(resolve, 80)); // the place left behind is gone, its chat box too
-  let place: HTMLElement | null;
   if ("ask" in go) {
+    await openPlace("Home");
     const box = await find<HTMLTextAreaElement>('section[aria-label="Ask Agent Zaaheen"] textarea');
-    if (box !== null && box.value === "") {
+    if (box === null) return false;
+    if (box.value === "") {
       // React only hears of a value that is set the browser's own way.
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, go.ask);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    place = box;
+    point(box);
   } else {
-    place = await find(`[role="tablist"][aria-label="${go.project} sections"] [role="tab"]`, go.tab);
-    place?.click();
+    if ((await openPlace(go)) === null) return false;
+    const part = go.part === undefined ? null : await settled(go.part);
+    if (part !== null) point(part);
   }
-  if (place === null) return false;
-  place.scrollIntoView({ block: "nearest" });
-  place.focus({ preventScroll: true });
   if (step.done === undefined) tick(n);
   return true;
 }
