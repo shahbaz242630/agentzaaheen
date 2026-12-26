@@ -1,5 +1,11 @@
 // Sentences of the real page that would not be true in the demo, each with the one that is (and how often it is
 // there, when not once). The build puts them in and counts them, as with the other patches (build.mjs).
+const OURS = "../../../customer-desk/ui/src";
+const FRESH = `import { useFresh } from "${OURS}/live";\n`;
+
+// Parts that read once, when they open, read again in place on every change (src/live.tsx).
+const again = (after) => [`  }, [slug]);\n${after}`, `  }, [slug, useFresh()]);\n${after}`];
+
 export const WORDS = {
   // The real chat starts with the private model on the owner's own server. In the demo that one is not connected,
   // so the box starts with the first model that can answer: Claude, shown as the cloud model it is.
@@ -8,34 +14,72 @@ export const WORDS = {
       'const fallback = models.find((m) => m.default && m.where === "local");',
       "const fallback = models.find((m) => m.available) ?? models.find((m) => m.default);",
     ],
+    ['import { ChatMarkdown } from "./ChatMarkdown";', `import { showChatEnd } from "${OURS}/chatEnd";\nimport { ChatMarkdown } from "./ChatMarkdown";`],
+    [
+      'const end = endRef.current;\n    // jsdom (tests) has no scrollIntoView.\n    if (end !== null && "scrollIntoView" in end) end.scrollIntoView({ block: "end" });',
+      "showChatEnd(endRef.current, messages);",
+    ],
   ],
   // A no asks why, so the agents can learn from it (ui/src/reason.tsx).
   "components/EmailDraftsPanel.tsx": [
-    ['import { notDone } from "../outerSignIn";', 'import { rejectDraft } from "../../../customer-desk/ui/src/reason";\nimport { notDone } from "../outerSignIn";'],
+    ['import { notDone } from "../outerSignIn";', 'import { rejectDraft } from "../../../customer-desk/ui/src/reason";\nimport { useFresh } from "../../../customer-desk/ui/src/live";\nimport { notDone } from "../outerSignIn";'],
+    again("\n  const waitingNow = page?.waiting"),
     ["Leak check passed", "Code check passed"],
     [">Rules: {email.rule_ids", ">Why: {email.rule_ids"],
     ["api.rejectEmailDraft(slug, draft.id)", "rejectDraft(slug, draft.id)"],
     ["Windows Hello was closed, so nothing changed.", "You closed it, so nothing changed."],
   ],
   "components/ProposalsPanel.tsx": [
-    ['import { notDone } from "../outerSignIn";', 'import { rejectProposal } from "../../../customer-desk/ui/src/reason";\nimport { DoneShopLink, ProposalShopLink } from "../../../customer-desk/ui/src/ShopLink";\nimport { notDone } from "../outerSignIn";'],
+    ['import { notDone } from "../outerSignIn";', 'import { rejectProposal } from "../../../customer-desk/ui/src/reason";\nimport { useFresh } from "../../../customer-desk/ui/src/live";\nimport { ProposalDetails } from "../../../customer-desk/ui/src/ProposalDetails";\nimport { DoneShopLink } from "../../../customer-desk/ui/src/ShopLink";\nimport { notDone } from "../outerSignIn";'],
     ["api.rejectProposal(slug, p.id)", "rejectProposal(slug, p.id)"],
-    // A proposal's details as lines of words, not as code; and where to see what it is about.
+    again("\n  const waitingNow = items?."),
+    // A proposal's details as a person reads them, not as code; and where to see what it is about.
     [
-      "{JSON.stringify(p.arguments, null, 2)}\n              </pre>",
-      '{Object.entries(p.arguments).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\\n")}\n              </pre>\n              <ProposalShopLink proposal={p} />',
+      '<pre className="overflow-x-auto rounded-md border border-line bg-well px-3 py-2.5 font-mono text-xs whitespace-pre-wrap text-body">\n                {JSON.stringify(p.arguments, null, 2)}\n              </pre>',
+      "<ProposalDetails proposal={p} />",
     ],
     ["            {note}\n", "            {note} <DoneShopLink slug={slug} note={note} proposals={items} />\n"],
     ["Windows Hello was closed, so nothing was sent.", "You closed it, so nothing was sent."],
   ],
   // The Board reads replies and posts before the owner: accepting one is the owner's yes to its proposal, not here.
   "components/ChainResultsPanel.tsx": [
+    ['import { notDone } from "../outerSignIn";', `${FRESH}import { notDone } from "../outerSignIn";`],
+    again("\n  const publishable"),
     ["Scheduled agent</span>", "One agent</span>"],
     [
       "{decided === null ? (",
       '{decided === null && review.board_reason !== null ? (\n        <p className="text-[13px] text-muted">{review.board_reason}</p>\n      ) : decided === null ? (',
     ],
   ],
+  "components/ProposalsTab.tsx": [
+    ['import { ChainResultsPanel }', `${FRESH}import { ChainResultsPanel }`],
+    again("  const setProposals"),
+  ],
+  "components/Lessons.tsx": [
+    ['import { notDone } from "../outerSignIn";', `${FRESH}import { notDone } from "../outerSignIn";`],
+    again("  const set = useCallback"),
+  ],
+  "components/WorkspaceView.tsx": [
+    ['import { AgentsPanel } from "./AgentsPanel";', `${FRESH}import { AgentsPanel } from "./AgentsPanel";`],
+    again("  return seen.slug === slug ? seen.found : null;"),
+  ],
+  // The heads here are Claude, so nothing is kept from a cloud model.
+  "components/BoardPanel.tsx": [["Customer side: kept from cloud-model heads", "About a customer"]],
+  // Two or four cards side by side, never three and one.
+  "components/HomeSections.tsx": [
+    ["grid grid-cols-2 gap-3 @min-[34rem]:grid-cols-3 @min-[56rem]:grid-cols-5", "grid grid-cols-2 gap-3 @min-[56rem]:grid-cols-4"],
+  ],
+  // Dates and times in our own way, whatever the browser's is (src/dates.tsx).
+  "components/DayPicker.tsx": [
+    ['import type { DaysWithData, TimelineChange } from "../api";', `import { DayField } from "${OURS}/dates";\nimport type { DaysWithData, TimelineChange } from "../api";`],
+    ['<input\n        type="date"', "<DayField"],
+  ],
+  "components/ChainScheduleControl.tsx": [
+    ['import { useId, useState } from "react";', `import { useId, useState } from "react";\n\nimport { TimeField } from "${OURS}/dates";`],
+    ['<input\n          id={id}\n          type="time"\n          step={60}\n          required', "<TimeField\n          id={id}"],
+  ],
+  "components/connectHelpers.ts": [["new Intl.DateTimeFormat(undefined, ", 'new Intl.DateTimeFormat("en-GB", ']],
+  "format.ts": [["formatValue(value: Value, locale?: string)", 'formatValue(value: Value, locale = "en-US")']],
   "components/AgentTasks.tsx": [
     [
       "A local model can take 10 to 20 minutes for a research task. You can leave this page.",

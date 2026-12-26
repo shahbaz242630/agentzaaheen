@@ -31,6 +31,7 @@ const SWAPPED = new Map(
     ["components/ConnectionDetail.tsx", "demoConnection.tsx"],
     ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
     ["components/WorkspaceView.tsx", "WorkspaceView.tsx"], // follows running work
+    ["components/homeData.ts", "homeWords.ts"], // Home in two short sentences
     ["components/FoldersPanel.tsx", "FoldersPanel.tsx"], // a place to bring a file
   ].map(([theirs, ours]) => [
     normalizePath(resolve(dashboard, "src", theirs)),
@@ -42,12 +43,21 @@ const SWAPPED = new Map(
 const PATCHED = new Map(
   [
     // Home opens on its projects, not on an empty page.
-    ["components/BoardView.tsx", [["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")']]],
+    ["components/BoardView.tsx", [
+      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")'],
+      // The figures stand beside the words only where both have room; the chat takes a part of the width.
+      ["min-[860px]:grid-cols-[minmax(0,1fr)_auto] min-[860px]:items-end", "min-[1400px]:grid-cols-[minmax(0,1fr)_auto] min-[1400px]:items-end"],
+      ["flex-col-reverse min-[860px]:text-right", "flex-col-reverse min-[1400px]:text-right"],
+    ]],
     ["components/AppShell.tsx", [
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
     ]],
-    ["components/SettingsPanel.tsx", [["confirmed with Windows Hello.", "after your yes."]]],
+    ["components/SettingsPanel.tsx", [
+      ["confirmed with Windows Hello.", "after your yes."],
+      ['<input\n              type="time"', "<TimeField", 2],
+      ['from "../settings";', 'from "../settings";\nimport { TimeField } from "../../../customer-desk/ui/src/dates";'],
+    ]],
     // The forms that take a key inside these two never open.
     ["components/ModelHostsPanel.tsx", [
       ["found.switches && !adding ? (", "false ? ("],
@@ -133,6 +143,7 @@ const NEVER = [
   [/\.js$/, /(?:fetch|EventSource|WebSocket|sendBeacon|import)\(\s*["'`](?:https?:|wss?:|\/\/)/, "a call to outside"],
   [/\.(?:html|css|js)$/, /sk-ant-[\w-]{16}|(?:sk|rk)_live_\w{8}|gh[pousr]_\w{20}|github_pat_\w{20}|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z ]*KEY-----/, "a key"],
   [/\.js$/, NOT_SAID, "words for a passkey that no rule in yesWords.mjs covers"],
+  [/\.js$/, /\btype:\s*["'`]time["'`]|DateTimeFormat\((?:void 0|undefined)\s*,/, "a time in the browser's own way (src/dates.tsx)"],
 ];
 
 function checkBuilt(folder) {

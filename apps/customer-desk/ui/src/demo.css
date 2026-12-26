@@ -12,3 +12,68 @@
 [data-part="panel"] > section > [role="tablist"] {
   display: none;
 }
+
+@layer base {
+  /* Words for screen readers only are placed absolutely. In a box that scrolls but is not positioned they stay
+     outside it, made the page itself taller than the window, and gave it a second scroll bar. */
+  #root :is(main, aside, .overflow-auto, .overflow-y-auto) {
+    position: relative;
+  }
+
+  /* What the guide scrolls to keeps clear of the edge, and on a phone of the header that stays on top. */
+  #root main {
+    scroll-padding-top: 1rem;
+    isolation: isolate; /* a switch on a card never shines through the header it scrolls under */
+  }
+  #root .overflow-auto {
+    scroll-padding-top: 1rem;
+  }
+  @media (max-width: 859.98px) {
+    #root .overflow-auto {
+      scroll-padding-top: 5rem;
+    }
+  }
+}
+
+/* All tabs in sight on a computer: two rows rather than a scroll bar of their own. */
+@media (min-width: 860px) {
+  #root [role="tablist"] {
+    flex-wrap: wrap;
+  }
+}
+
+/* On a phone the demo's own lines take room too, so of the app's header only the menu stays on top. */
+@media (max-width: 859.98px) {
+  #root .overflow-auto header.sticky {
+    display: flex;
+    flex-direction: column;
+    top: -6.4rem;
+  }
+  #root .overflow-auto header.sticky > nav {
+    order: 1;
+    padding-top: 0.625rem;
+    border-top: 1px solid var(--color-line);
+  }
+}
+
+/* The part the guide has just shown. */
+@keyframes pointed {
+  from {
+    outline-color: var(--color-brand);
+  }
+  to {
+    outline-color: transparent;
+  }
+}
+[data-pointed] {
+  outline: 2px solid transparent;
+  outline-offset: 3px;
+  border-radius: 6px;
+  animation: pointed 2.5s cubic-bezier(0.7, 0, 0.84, 0) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-pointed] {
+    outline-color: var(--color-brand);
+    animation: none;
+  }
+}

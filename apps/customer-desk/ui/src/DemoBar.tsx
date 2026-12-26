@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
 import { restartGuide, showGuide, useGuide } from "./guideState";
 import { Modal } from "./Modal";
+import { useInWorkspace } from "./setupState";
 import { setSignedIn, useSignedIn } from "./signedIn";
 import { WhatWorks } from "./WhatWorks";
 
@@ -12,6 +13,7 @@ const SMALL = `${BUTTON_GHOST} min-h-8 whitespace-nowrap max-[859.98px]:min-h-9 
 
 export function DemoBar() {
   const signedIn = useSignedIn();
+  const inWorkspace = useInWorkspace();
   const guide = useGuide();
   const [scripted, setScripted] = useState(false);
   const [open, setOpen] = useState<"works" | "again" | null>(null);
@@ -53,17 +55,19 @@ export function DemoBar() {
       </p>
       {signedIn && (
         <div className="flex gap-2">
-          <button
-            type="button"
-            className={SMALL}
-            aria-pressed={guide.open}
-            onClick={() => {
-              showGuide(!guide.open);
-            }}
-          >
-            <Flag className="size-3.5" aria-hidden="true" />
-            Start here
-          </button>
+          {inWorkspace && (
+            <button
+              type="button"
+              className={SMALL}
+              aria-pressed={guide.open}
+              onClick={() => {
+                showGuide(!guide.open);
+              }}
+            >
+              <Flag className="size-3.5" aria-hidden="true" />
+              Start here
+            </button>
+          )}
           <button
             type="button"
             className={SMALL}

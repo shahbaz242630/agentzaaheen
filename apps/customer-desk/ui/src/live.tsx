@@ -5,6 +5,8 @@ import { useSyncExternalStore } from "react";
 import { useSignedIn } from "./signedIn";
 
 const PULSE = "/api/workspaces/desert-rose/pulse";
+// Said on the window after each step of the set-up, so what shows how far it is asks again (./setupState).
+export const SETUP_MOVED = "az-demo:setup-moved";
 const QUIET_MS = 700; // several steps close together are one change
 
 interface Pulse {
@@ -54,7 +56,10 @@ window.fetch = async (input, init) => {
   const answer = await plainFetch(input, init);
   const path = typeof input === "string" ? input : "";
   const step = init?.method !== undefined && init.method !== "GET" && !/\/(?:read|options|seen|chat|conversation)$/.test(path);
-  if (step && answer.ok) soon();
+  if (step && answer.ok) {
+    if (source !== null) void look(); // the owner's own step shows at once
+    if (path.startsWith("/api/setup")) window.dispatchEvent(new Event(SETUP_MOVED));
+  }
   return answer;
 };
 
@@ -76,6 +81,12 @@ function subscribe(listener: () => void): () => void {
 
 export function useRounds(): Rounds {
   return useSyncExternalStore(subscribe, () => rounds);
+}
+
+// Moves with every change, so a panel can read again in place and keep what it said about the owner's own step.
+export function useFresh(): number {
+  const { agents, owner } = useRounds();
+  return agents + owner;
 }
 
 function Listening() {
