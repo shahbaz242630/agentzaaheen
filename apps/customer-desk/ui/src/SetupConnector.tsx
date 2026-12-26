@@ -5,6 +5,7 @@ import { useState } from "react";
 import { MODE_CHIP } from "../../../dashboard/src/components/ui/controlStyles";
 import type { Pillar } from "./setupApi";
 import { Body, Foot } from "./SetupFrame";
+import { Connected, Thin, Thing } from "./SetupParts";
 import { useCalm } from "./useCalm";
 
 const PAUSE_MS = 900; // a connection that is there in no time looks like nothing happened
@@ -37,7 +38,9 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
   return (
     <>
       <Body
+        icon={Icon}
         title={`Connect ${pillar.name}`}
+        note="Sample connection"
         lead={pillar.what}
         explain={[
           `Here a click connects a sample ${name} with made-up data.`,
@@ -46,11 +49,11 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
         ]}
       >
         {pillar.options.length > 1 && (
-          <fieldset className="mb-4">
-            <legend className="mb-2 text-[13.5px] font-semibold text-ink">Choose one</legend>
+          <fieldset className="setup-choose">
+            <legend className="mb-2 text-[14px] font-semibold text-ink">Choose one</legend>
             <div className="flex flex-wrap gap-2">
               {pillar.options.map((one) => (
-                <label key={one.id} className={`${MODE_CHIP} min-h-10 cursor-pointer px-4`}>
+                <label key={one.id} className={`${MODE_CHIP} min-h-9 cursor-pointer px-3.5 max-[859.98px]:min-h-11`}>
                   <input
                     type="radio"
                     name="option"
@@ -67,28 +70,27 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
             </div>
           </fieldset>
         )}
-        <section key={picked} className="setup-rise rounded-lg border border-line bg-panel p-4 shadow-panel">
-          <div className="flex items-center gap-3">
-            <span className="grid size-[34px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand" aria-hidden="true">
-              <Icon className="size-[18px]" strokeWidth={1.8} />
-            </span>
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-ink">{name}</h2>
-              <p className="text-[13px] text-body">{option?.what}</p>
-            </div>
+        <Thing
+          icon={Icon}
+          name={<h2 className="truncate">{name}</h2>}
+          text={option?.what}
+          state={
+            same ? <Connected still /> : waiting ? <span className="text-[13px] text-muted max-[519.98px]:sr-only">Connecting…</span> : undefined
+          }
+          line={<Thin done={same || waiting ? 1 : 0} going={!same} className={waiting && !calm ? "setup-connects" : "duration-200 ease-out-soft"} />}
+        >
+          <div key={picked} className="setup-rise px-4 pt-3.5">
+            <h3 className="text-[13px] font-semibold text-ink">How you do it in your own install</h3>
+            <ol className="mt-2.5">
+              {option?.guide.map((line, n) => (
+                <li key={line} className={`relative flex setup-do gap-3 text-[14px] text-body ${n + 1 < option.guide.length ? "setup-wire" : ""}`}>
+                  <span className="tabular grid size-6 shrink-0 place-items-center rounded-full bg-raised text-[13px] text-ink">{n + 1}</span>
+                  <span className="pt-px">{line}</span>
+                </li>
+              ))}
+            </ol>
           </div>
-          <h3 className="mt-4 text-[13px] font-medium text-ink">How you do it in your own install</h3>
-          <ol className="mt-2 space-y-2">
-            {option?.guide.map((line, n) => (
-              <li key={line} className="flex gap-3 text-[13.5px] text-body">
-                <span className="figure grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[11.5px] text-ink">
-                  {n + 1}
-                </span>
-                {line}
-              </li>
-            ))}
-          </ol>
-        </section>
+        </Thing>
       </Body>
       <Foot
         back={onBack}

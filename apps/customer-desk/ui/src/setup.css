@@ -1,14 +1,164 @@
-/* The set-up's own movement. Each one says something: a step arrives, a file is read, a connection is made. */
+/* The set-up: one window of a steady size in the middle of the screen, everything on its left edge. */
+.setup-wide,
+.setup-window {
+  width: 100%;
+  max-width: 60rem;
+  margin-inline: auto;
+}
+/* The steps and the window stand together in the middle: free height goes above the one and below the other. */
+.setup-steps {
+  flex-shrink: 0;
+  margin-top: auto;
+  padding-top: 1.25rem;
+  padding-bottom: 1rem;
+}
+.setup-window {
+  display: flex;
+  flex: 0 1 36rem;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: auto;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow:
+    0 1px 2px rgb(24 34 74 / 0.04),
+    0 18px 40px -18px rgb(24 34 74 / 0.18);
+}
+.setup-pad {
+  padding-inline: 1.25rem;
+}
+[data-theme="dark"] .setup-window {
+  box-shadow: none;
+}
+/* Rows breathe where the screen is high enough. */
+.setup-file {
+  min-height: 46px;
+}
+.setup-area,
+.setup-option {
+  min-height: 54px;
+}
+.setup-thing {
+  min-height: 60px;
+}
+.setup-room {
+  padding-block: 1.25rem;
+}
+.setup-choose {
+  margin-bottom: 1rem;
+}
+.setup-do {
+  padding-bottom: 1rem;
+}
+@media (min-height: 760px) and (min-width: 860px) {
+  .setup-file {
+    min-height: 52px;
+  }
+  .setup-area {
+    min-height: 62px;
+  }
+  .setup-option {
+    min-height: 66px;
+  }
+}
+/* A low laptop screen: the areas and a connector's three lines fit without scrolling. */
+@media (max-height: 700px) and (min-width: 860px) {
+  .setup-steps {
+    padding-block: 0.75rem;
+  }
+  .setup-room {
+    padding-block: 1rem;
+  }
+  .setup-area {
+    min-height: 48px;
+    padding-block: 0.25rem;
+  }
+  .setup-thing {
+    min-height: 52px;
+    padding-block: 0.25rem;
+  }
+  .setup-choose,
+  .setup-do {
+    padding-bottom: 0;
+    margin-bottom: 0.625rem;
+  }
+}
+/* Never against the edge of a small screen. */
+@media (max-width: 63rem) {
+  .setup-wide {
+    padding-inline: 1.25rem;
+  }
+  .setup-window {
+    width: calc(100% - 2.5rem);
+  }
+}
+@media (max-width: 859.98px) {
+  .setup-wide {
+    padding-inline: 1rem;
+  }
+  .setup-window {
+    flex-basis: 48rem;
+    width: calc(100% - 1.5rem);
+  }
+  .setup-pad {
+    padding-inline: 1rem;
+  }
+  .setup-steps {
+    padding-block: 0.75rem;
+  }
+}
+/* On a big screen the same page a little larger, about 15 px text, with the header still on its edges. */
+@media (min-width: 1700px) and (min-height: 860px) {
+  .setup-wide {
+    max-width: 66.96rem;
+  }
+  .setup-steps,
+  .setup-window {
+    max-width: 62rem;
+    zoom: 1.08;
+  }
+}
+
+/* A button answers the press itself, and only one that can be used. */
+.setup-press {
+  font-size: 14px;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 160ms var(--ease-out-soft);
+}
+.setup-press:active:not([aria-disabled="true"]) {
+  transform: scale(0.97);
+}
+.setup-more {
+  position: absolute;
+  bottom: -0.75rem; /* on the line of the foot, where it covers no words */
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+  transition:
+    opacity 180ms ease,
+    color 150ms ease;
+}
+@media (min-width: 860px) {
+  .setup-more {
+    left: calc((100% - 15rem) / 2);
+  }
+}
+
+/* Each movement says something: a step arrives, a file is read, a thing is done. */
 @keyframes setup-forward {
   from {
     opacity: 0;
-    transform: translateX(14px);
+    transform: translateX(10px);
   }
 }
 @keyframes setup-back {
   from {
     opacity: 0;
-    transform: translateX(-14px);
+    transform: translateX(-10px);
   }
 }
 @keyframes setup-rise {
@@ -17,22 +167,34 @@
     transform: translateY(6px);
   }
 }
-@keyframes setup-land {
+@keyframes setup-tick {
   from {
+    stroke-dashoffset: 1;
     opacity: 0;
-    transform: scale(0.5);
   }
-  60% {
+  10% {
     opacity: 1;
-    transform: scale(1.12);
-  }
-}
-@keyframes setup-read {
-  from {
-    transform: translateY(0);
   }
   to {
-    transform: translateY(var(--sheet));
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes setup-wire {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes setup-going {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+@keyframes setup-breathe {
+  to {
+    opacity: 0.4;
   }
 }
 @keyframes setup-late {
@@ -46,35 +208,62 @@
   animation: setup-forward 260ms var(--ease-out-soft) both;
 }
 .setup-back {
-  animation: setup-back 260ms var(--ease-out-soft) both;
+  animation: setup-back 220ms var(--ease-out-soft) both;
 }
 .setup-rise {
-  animation: setup-rise 320ms var(--ease-out-soft) both;
+  animation: setup-rise 280ms var(--ease-out-soft) both;
 }
-.setup-land {
-  animation: setup-land 380ms var(--ease-out-soft) both;
+.setup-tick {
+  stroke-dasharray: 1;
+  animation: setup-tick 320ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 /* A quick answer shows no waiting words at all. */
 .setup-late {
   animation: setup-late 700ms linear both;
 }
-
-/* The line that goes down a page while the scout reads it. */
-.setup-sheet {
-  --sheet: 5.25rem;
-  height: calc(var(--sheet) + 0.5rem);
+.setup-going {
+  animation: setup-going 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
-@media (min-width: 1280px) {
-  .setup-sheet {
-    --sheet: 7.25rem;
-  }
+/* As long as the pause before a sample is connected (SetupConnector). */
+.setup-connects {
+  transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  transition-duration: 900ms;
 }
-.setup-line {
-  animation: setup-read 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+.setup-soft {
+  background: var(--color-line);
+  transition: background-color 300ms ease;
+}
+.setup-soft-now {
+  background: color-mix(in srgb, var(--color-brand) 34%, var(--color-panel));
+  animation: setup-breathe 0.9s ease-in-out infinite alternate;
+}
+/* From one thing to do to the next. */
+.setup-wire::before {
+  content: "";
+  position: absolute;
+  top: 1.6875rem;
+  bottom: 0.1875rem;
+  left: 0.75rem;
+  width: 1px;
+  background: var(--color-line-strong);
+  transform-origin: top;
+  animation: setup-wire 320ms cubic-bezier(0.77, 0, 0.175, 1) 120ms both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .setup-line {
-    display: none;
+  /* The dashboard makes every movement last no time; one without an end would flicker. */
+  .setup-going,
+  .setup-soft-now {
+    animation: none;
+  }
+  .setup-going {
+    width: 100%;
+    opacity: 0.5;
+  }
+  .setup-tick {
+    animation-delay: 0ms !important;
+  }
+  .setup-press:active:not([aria-disabled="true"]) {
+    transform: none;
   }
 }
