@@ -126,74 +126,80 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
           }}
         />
       )}
-      {at === "bring" && (
-        <Bring
-          choice={choice}
-          documents={setup.documents}
-          back={back}
-          onPart={setPart}
-          onPick={(next) => {
-            change({ choice: next });
-          }}
-          onBack={() => {
-            change({ at: "welcome" }, true);
-          }}
-          onBrought={brings}
-        />
+      {at !== "welcome" && (
+        // One window for all steps: it stays, and what is in it changes.
+        <main className="setup-window">
+          {at === "bring" && (
+            <Bring
+              choice={choice}
+              documents={setup.documents}
+              back={back}
+              onPart={setPart}
+              onPick={(next) => {
+                change({ choice: next });
+              }}
+              onBack={() => {
+                change({ at: "welcome" }, true);
+              }}
+              onBrought={brings}
+            />
+          )}
+          {at === "scout" && (
+            <Scout
+              key={working ? "working" : scout.state}
+              scout={scout}
+              documents={setup.documents}
+              fresh={fresh}
+              back={back}
+              busy={busy === "scout"}
+              lost={lost && working}
+              problem={problem}
+              onBack={() => {
+                change({ at: "bring" }, true);
+              }}
+              onStart={() => void act("scout", begin)}
+              onAgain={() => void act("scout", steps.lookAgain)}
+              onReport={() => {
+                change({ at: "team" });
+              }}
+            />
+          )}
+          {at === "team" && (
+            <Team
+              setup={setup}
+              back={back}
+              busy={busy === "team"}
+              problem={problem}
+              onBack={() => {
+                change({ at: "scout" }, true);
+              }}
+              onApprove={(areas) => {
+                void act("team", () => steps.team(areas)).then((done) => {
+                  if (done) change({ at: "connect" });
+                });
+              }}
+            />
+          )}
+          {at === "connect" && (
+            <Pillars
+              pillars={pillars}
+              back={back}
+              busy={busy}
+              problem={problem}
+              onOpen={() => {
+                setProblem(null);
+              }}
+              onBack={() => {
+                change({ at: "team" }, true);
+              }}
+              onConnect={(pillar, option) => act("connect", () => steps.connect(pillar, option))}
+              onRest={() => void act("rest", steps.connectRest)}
+              onFinish={() => void act("finish", steps.finish, true)}
+            />
+          )}
+        </main>
       )}
-      {at === "scout" && (
-        <Scout
-          key={working ? "working" : scout.state}
-          scout={scout}
-          documents={setup.documents}
-          fresh={fresh}
-          back={back}
-          busy={busy === "scout"}
-          lost={lost && working}
-          problem={problem}
-          onBack={() => {
-            change({ at: "bring" }, true);
-          }}
-          onStart={() => void act("scout", begin)}
-          onAgain={() => void act("scout", steps.lookAgain)}
-          onReport={() => {
-            change({ at: "team" });
-          }}
-        />
-      )}
-      {at === "team" && (
-        <Team
-          setup={setup}
-          back={back}
-          busy={busy === "team"}
-          problem={problem}
-          onBack={() => {
-            change({ at: "scout" }, true);
-          }}
-          onApprove={(areas) => {
-            void act("team", () => steps.team(areas)).then((done) => {
-              if (done) change({ at: "connect" });
-            });
-          }}
-        />
-      )}
-      {at === "connect" && (
-        <Pillars
-          pillars={pillars}
-          back={back}
-          busy={busy}
-          problem={problem}
-          onOpen={() => {
-            setProblem(null);
-          }}
-          onBack={() => {
-            change({ at: "team" }, true);
-          }}
-          onConnect={(pillar, option) => act("connect", () => steps.connect(pillar, option))}
-          onRest={() => void act("rest", steps.connectRest)}
-          onFinish={() => void act("finish", steps.finish, true)}
-        />
-      )}
+      {at !== "welcome" && <div className="h-5 shrink-0 max-[859.98px]:h-3" />}
     </div>
   );
 }
