@@ -446,9 +446,10 @@
     transform: translateY(8px);
   }
 }
+/* From half seen, never from nothing: a browser that starts late then still shows the page. */
 @keyframes w-rise {
   from {
-    opacity: 0;
+    opacity: 0.45;
     transform: translateY(12px);
   }
 }

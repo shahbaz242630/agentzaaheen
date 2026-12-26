@@ -149,21 +149,22 @@
 }
 
 /* Each movement says something: a step arrives, a file is read, a thing is done. */
+/* From half seen, never from nothing: a browser that starts late then still shows the page. */
 @keyframes setup-forward {
   from {
-    opacity: 0;
+    opacity: 0.45;
     transform: translateX(10px);
   }
 }
 @keyframes setup-back {
   from {
-    opacity: 0;
+    opacity: 0.45;
     transform: translateX(-10px);
   }
 }
 @keyframes setup-rise {
   from {
-    opacity: 0;
+    opacity: 0.45;
     transform: translateY(6px);
   }
 }

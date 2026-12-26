@@ -115,15 +115,10 @@ function Why({ reason, quote, file }: { reason: string | null; quote: string | n
         </span>
       )}
       {quote !== null && (
-        <span className="mt-0.5 block text-body">
-          “{quote}”
-          {file !== null && (
-            <span className="mt-0.5 flex items-center gap-1 text-muted">
-              <FileText className="size-3 shrink-0" aria-hidden="true" />
-              <span className="sr-only">From </span>
-              <span className="min-w-0 truncate">{file}</span>
-            </span>
-          )}
+        <span className="mt-0.5 flex items-center gap-1.5 text-muted" title={file === null ? quote : `${file}: “${quote}”`}>
+          <FileText className="size-3 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">“{quote}”</span>
+          {file !== null && <span className="sr-only">From {file}</span>}
         </span>
       )}
     </span>
