@@ -4,7 +4,7 @@ import { ExternalLink } from "lucide-react";
 import type { Proposal } from "../../../dashboard/src/api";
 import { LINK_BUTTON } from "../../../dashboard/src/components/ui/controlStyles";
 
-const SITE = "the made-up website"; // as the server names it (desk/portal/live/proposals.py)
+export const SITE = "the made-up website"; // as the server names it (desk/portal/live/proposals.py)
 
 function pageOf(proposal: Proposal): string {
   return /\((\/shop\/[a-z-]*)\)/.exec(String(proposal.arguments.page))?.[1] ?? "/shop/";

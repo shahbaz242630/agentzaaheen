@@ -1,7 +1,8 @@
 // One project's page, read again when an agent got further or the owner did something (./live). A new copy loads out
 // of sight. Then its head (the counts) takes over at once; its panel does too, but after a step of the owner a
 // moment later, so what the page said about that step can be read (on the Email tab, where it offers Undo, when
-// another tab is opened). While somebody writes or answers a question the panel waits.
+// another tab is opened). While somebody writes or answers a question the panel waits. The Proposals tab needs no
+// new panel at all: its parts read again in place (useFresh, words.mjs), so a lesson shows at once and the message stays.
 import { type ComponentProps, useEffect, useRef, useState } from "react";
 
 import { api, type ProjectDetail } from "../../../dashboard/src/api";
@@ -88,7 +89,7 @@ export function WorkspaceView(props: ComponentProps<typeof RealWorkspaceView>) {
       setPanel(head);
     };
     const moved = tab !== shownTab.current;
-    if (!moved && tab === "email" && !byAgents.current) return;
+    if (!moved && (tab === "proposals" || (tab === "email" && !byAgents.current))) return;
     const wait = () => {
       if (inUse(box.current)) timer = window.setTimeout(wait, AGAIN_MS);
       else swap();

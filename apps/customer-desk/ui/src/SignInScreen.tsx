@@ -37,11 +37,18 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch("/api/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-AgentZaaheen-Request": "1" },
-        body: JSON.stringify({ username, password }),
-      });
+      const ask = () =>
+        fetch("/api/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-AgentZaaheen-Request": "1" },
+          body: JSON.stringify({ username, password }),
+        });
+      let response = await ask();
+      // 503: many people of one office signed in at the same moment. A little later there is room.
+      for (let again = 0; response.status === 503 && again < 3; again += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400 + Math.random() * 1200));
+        response = await ask();
+      }
       if (response.ok) {
         restartGuide(); // a fresh demo
         forgetPlace();
