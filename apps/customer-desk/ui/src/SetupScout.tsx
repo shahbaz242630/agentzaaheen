@@ -99,7 +99,7 @@ function Waiting() {
       clearTimeout(timer);
     };
   }, []);
-  return long ? "Still reading. Now and then this takes a minute or two." : "It goes through all the files. This usually takes about half a minute.";
+  return long ? "Still reading. Now and then this takes a minute or two." : "It goes through all the files. This usually takes about ten seconds.";
 }
 
 // Each file as a small page. While the scout works, a line goes down one page after the other; the ticks come only

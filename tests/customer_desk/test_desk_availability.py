@@ -21,6 +21,7 @@ from desk import world as desk_world
 from desk.config import SecretMissingError, Settings, read_logins
 from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
+from desk.sessions import COOKIE
 from desk.shift import Plan
 from desk.store import Store
 from desk.turns import WAITING_IN_ALL, Turn, Turns
@@ -229,6 +230,25 @@ def test_visitors_cannot_lock_the_organisers_out() -> None:
             assert judge.post("desk/chat", {"message": "Hello"}).status_code == 202
             until(lambda more=more: settled(world).count(REAL) == more)  # type: ignore[misc]  # bound now
         assert guest.desk()["emails"]
+
+
+def test_judges_of_one_office_do_not_use_up_each_others_requests() -> None:
+    with running(Claude(), behind_tunnel=True, requests_per_minute=12, logins=two_logins) as world:
+        first = at(world, "203.0.113.1", organiser=True)
+        second = at(world, "203.0.113.1", organiser=True)
+        asked = [first.http.get("/api/session").status_code for _ in range(13)]
+        assert asked == [200] * 12 + [429]
+        assert second.http.get("/api/session").status_code == 200
+
+
+def test_a_made_up_cookie_or_a_guests_desk_counts_with_its_address() -> None:
+    with running(Claude(), behind_tunnel=True, requests_per_minute=12, logins=two_logins) as world:
+        guest = at(world, "203.0.113.2")
+        for n in range(11):
+            made_up = at(world, "203.0.113.2", signed_in=False)
+            made_up.http.cookies.set(COOKIE, f"made-up-{n}")
+            assert made_up.http.get("/api/session").status_code == 200
+        assert guest.http.get("/api/session").status_code == 429
 
 
 def budget(store: Store, role: str, name: str, **caps: float) -> Budget:
@@ -627,7 +647,7 @@ def test_a_turn_given_and_dropped_in_the_same_moment_is_given_back() -> None:
 
 def test_many_busy_visitors_do_not_make_an_organiser_wait() -> None:
     claude = Claude(turns=[ANSWER], wait=1.5)
-    with running(claude, behind_tunnel=True, logins=two_logins) as world:
+    with running(claude, behind_tunnel=True, logins=two_logins, calls_at_once=8, organiser_calls=3) as world:
         guests = [at(world, f"203.0.113.{n % 3}") for n in range(7)]
         judge = at(world, "203.0.113.9", organiser=True)
         for one in guests:
