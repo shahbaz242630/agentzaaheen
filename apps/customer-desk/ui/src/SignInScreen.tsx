@@ -5,7 +5,8 @@ import { type FormEvent, useEffect, useState } from "react";
 import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
 import { BUTTON_PRIMARY, FIELD } from "../../../dashboard/src/components/ui/controlStyles";
 import { restartGuide } from "./guideState";
-import { setSignedIn } from "./signedIn";
+import { forgetPlace } from "./setupPlace";
+import { setSignedIn, useEnded } from "./signedIn";
 
 const PROBLEM: Record<string, string> = {
   "login.wrong": "That user name or password is not right. Please check both.",
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function SignInScreen({ ended, onSignedIn }: Props) {
+  const endedInSetup = useEnded();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,6 +44,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
       });
       if (response.ok) {
         restartGuide(); // a fresh demo
+        forgetPlace();
         setSignedIn(true);
         onSignedIn();
         return;
@@ -62,7 +65,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
           <h1 className="text-[19px] font-semibold tracking-[-0.015em] text-ink">Sign in to Agent Zaaheen</h1>
         </div>
         <p className="mt-2.5 text-[13.5px] text-body">
-          {ended
+          {ended || endedInSetup
             ? "Your demo has ended. Sign in again for a fresh one."
             : "See one Board lead many agents for four made-up businesses. Use the user name and password you were given: you get a fresh demo of your own."}
         </p>

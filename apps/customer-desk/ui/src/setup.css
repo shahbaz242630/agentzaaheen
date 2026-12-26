@@ -1,0 +1,80 @@
+/* The set-up's own movement. Each one says something: a step arrives, a file is read, a connection is made. */
+@keyframes setup-forward {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+@keyframes setup-back {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+@keyframes setup-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes setup-land {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+@keyframes setup-read {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(var(--sheet));
+  }
+}
+@keyframes setup-late {
+  from,
+  50% {
+    opacity: 0;
+  }
+}
+
+.setup-forward {
+  animation: setup-forward 260ms var(--ease-out-soft) both;
+}
+.setup-back {
+  animation: setup-back 260ms var(--ease-out-soft) both;
+}
+.setup-rise {
+  animation: setup-rise 320ms var(--ease-out-soft) both;
+}
+.setup-land {
+  animation: setup-land 380ms var(--ease-out-soft) both;
+}
+/* A quick answer shows no waiting words at all. */
+.setup-late {
+  animation: setup-late 700ms linear both;
+}
+
+/* The line that goes down a page while the scout reads it. */
+.setup-sheet {
+  --sheet: 5.25rem;
+  height: calc(var(--sheet) + 0.5rem);
+}
+@media (min-width: 1280px) {
+  .setup-sheet {
+    --sheet: 7.25rem;
+  }
+}
+.setup-line {
+  animation: setup-read 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-line {
+    display: none;
+  }
+}
