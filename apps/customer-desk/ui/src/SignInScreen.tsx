@@ -67,7 +67,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         <p className="mt-2.5 text-[13.5px] text-body">
           {ended || endedInSetup
             ? "Your demo has ended. Sign in again for a fresh one."
-            : "See one Board lead many agents for four made-up businesses. Use the user name and password you were given: you get a fresh demo of your own."}
+            : "Set up a made-up business in a few clicks and give it a team of AI agents. Use the user name and password you were given: you get a demo of your own, also when others are signed in."}
         </p>
         <form
           className="mt-4 space-y-3"

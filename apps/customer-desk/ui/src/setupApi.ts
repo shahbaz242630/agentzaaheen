@@ -95,7 +95,7 @@ const WORDS: Record<string, string> = {
 };
 export const LIMIT_WORDS =
   "The demo's spending limit is reached, so the scout cannot read now. You can still use “Skip, set it up for me”.";
-export const isLimit = (code: string | null) => code?.startsWith("limit.") === true;
+export const isLimit = (code: string | null) => code === "scout.limit" || code?.startsWith("limit.") === true;
 
 export function problemOf(error: unknown): string {
   if (!(error instanceof Refused)) return "The demo could not be reached. Please check your connection and try again.";
