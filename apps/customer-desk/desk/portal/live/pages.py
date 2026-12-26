@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import textwrap
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
@@ -15,13 +16,14 @@ from pydantic import Field
 
 from desk.limits import usage_of
 from desk.portal import state
-from desk.portal.live import journal, mail, notes, team
+from desk.portal.live import connected, journal, mail, notes, team
 from desk.portal.live.agents import notifications
 from desk.portal.live.answers import many, plain
 from desk.portal.live.common import HERE, Body, Id, Json
 from desk.portal.live.crew import settle, tasks
 from desk.portal.live.roles import BY_ROLE, WORKERS
 from desk.portal.live.team import made_id
+from desk.portal.live.waits import waits
 from desk.portal.samples import LIVE
 from desk.portal.samples.shapes import card, count, entry, metric, money
 from desk.portal.samples.shapes import project as _project
@@ -60,8 +62,7 @@ def _numbers(tx: Tx, desk_id: str) -> dict[str, int]:
 def project(tx: Tx, desk_id: str, now: datetime) -> Json:
     """Its line in the menu."""
     del now
-    waits, numbers = mail.waiting(tx, desk_id), _numbers(tx, desk_id)
-    look = waits["waiting"] or numbers["found"]
+    look = waits(tx, desk_id).total or _numbers(tx, desk_id)["found"]
     return _project(LIVE, NAME, "Homeware trader, 5 people", "warn" if look else "ok")
 
 
@@ -71,16 +72,20 @@ def _last(tx: Tx, desk_id: str, job: str) -> datetime | None:
 
 
 def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
-    """Its Overview."""
-    n, waits = _numbers(tx, desk_id), mail.waiting(tx, desk_id)
+    """Its Overview: the agents' real work first, then the samples the set-up connected."""
+    return [*_work_cards(tx, desk_id, now), *connected.cards(tx, desk_id, now)]
+
+
+def _work_cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
+    n, wait = _numbers(tx, desk_id), waits(tx, desk_id)
 
     def minutes(job: str) -> float:
         at = _last(tx, desk_id, job)
         return 2 if at is None else max(0.0, (now - at) / timedelta(minutes=1))
 
     inbox = []
-    if waits["severe"]:
-        inbox.append(entry(f"{many(waits['severe'], 'severe email', 'severe emails')} left to you.", "alert"))
+    if wait.severe:
+        inbox.append(entry(f"{many(wait.severe, 'severe email', 'severe emails')} left to you.", "alert"))
     if n["new"]:
         inbox.append(entry(f"{many(n['new'], 'email', 'emails')} not sorted yet.", "warn"))
     if n["drafts"]:
@@ -108,7 +113,7 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     ready = metric("Agents ready", count(on), f"of {len(WORKERS)}")
     team_card = card(now, "agents", "Agents", "Agent Zaaheen", [
         *([metric("Jobs done", count(done)), ready] if done else [ready, metric("Jobs done", count(0))]),
-        metric("Waiting for your yes", count(n["drafts"] + n["fixes"] + n["posts"])),
+        metric("Waiting for your yes", count(wait.on_proposals)),
         metric("Sent back by the Board", count(back)),
         metric("Spent", money(team.cents(used.micro), "USD"), f"{used.calls} AI calls"),
     ], minutes=1)  # fmt: skip
@@ -122,8 +127,8 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
             metric("Posts published", count(n["published"])),
             metric("Waiting for your yes", count(n["posts"])),
         ], *news, minutes=minutes("content")),
-        card(now, "inbox", "Customers", "Mailbox", [
-            metric("Emails", count(n["emails"])), metric("Need you", count(waits["waiting"])),
+        card(now, "inbox", "Customers", connected.names(tx, desk_id).get("communication", "Mailbox"), [
+            metric("Emails", count(n["emails"])), metric("Left to you", count(wait.emails)),
             metric("Replies sent", count(n["sent"])),
         ], *inbox, minutes=2),
     ]  # fmt: skip
@@ -147,13 +152,13 @@ def summary(tx: Tx, desk_id: str, now: datetime) -> Json | None:
     if data is None:
         return None
     made = datetime.fromisoformat(data["at"])
-    waits, n, facts = mail.waiting(tx, desk_id), _numbers(tx, desk_id), cards(tx, desk_id, now)
+    wait, n, facts = waits(tx, desk_id), _numbers(tx, desk_id), _work_cards(tx, desk_id, now)
     levels = {
         level: tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level = ?", desk_id, level)
         for level in ("L3", "L4")
     }
     read = tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id)
-    left = many(len(data["waiting"]), "thing waits", "things wait")
+    left = many(wait.total, "thing waits", "things wait")
     line = f"Read {many(read, 'email', 'emails')}; {left} for you."
     day = _today(made).isoformat()
     health = project(tx, desk_id, now)["health"]
@@ -169,7 +174,8 @@ def summary(tx: Tx, desk_id: str, now: datetime) -> Json | None:
                 }
                 for one in facts
             ],
-            "sample_left_out": [], "changes": [], "compared_with": None, "alerts": None,
+            "sample_left_out": [one["title"] for one in connected.cards(tx, desk_id, now)],
+            "changes": [], "compared_with": None, "alerts": None,
             "agents": {
                 "agents": len(WORKERS), "on": sum(team.is_on(tx, desk_id, worker) for worker in WORKERS),
                 "workspace_on": not team.paused(tx, desk_id), "spent_minor": team.spent(tx, desk_id),
@@ -179,7 +185,7 @@ def summary(tx: Tx, desk_id: str, now: datetime) -> Json | None:
             "scout": None, "board": None,
             "inbox": {
                 "severe": levels["L4"], "high": levels["L3"], "other": read - levels["L3"] - levels["L4"],
-                "drafts": n["drafts"], "new": n["emails"], "waiting": waits["waiting"], "reconnect": 0,
+                "drafts": n["drafts"], "new": n["emails"], "waiting": wait.emails, "reconnect": 0,
                 "held": False,
             },
         },
@@ -310,7 +316,7 @@ def _said(desk_id: str, task: Json, word: str, *, answers: bool) -> Json:
     worker, thread = BY_ROLE[task["role"]], made_id(desk_id, f"note/{task['id']}")
     ended = task["finished_at"] if answers else None
     title = task["answers"][0]["title"] if task["answers"] else ""
-    text = f"{word}: {plain(task['text'])[:200]}"
+    text = f"{word}: {textwrap.shorten(plain(task['text']), 300, placeholder=' …')}"
     if answers and title:
         text = f"{word}: {plain(title)}."
     return {

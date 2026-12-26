@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from desk.portal import live
 from desk.portal.data import empty
 from desk.portal.live.roles import ROLES
-from desk.portal.samples import LIVE, SAMPLES, daily, steps, story_of, views
+from desk.portal.samples import LIVE, SAMPLES, daily, shown_on, steps, story_of, views
 from desk.portal.samples.parts import Folder
 from desk.portal.samples.steps import Step
 from desk.portal.samples.story import Story
@@ -140,7 +140,7 @@ class PostIn(Body):
 
 
 def known(slug: str) -> str:
-    """The business, or 404."""
+    """The business, or 404. One this desk does not show yet was refused before (``world.mine_of``)."""
     if slug != LIVE and slug not in SAMPLES:
         raise HTTPException(404, "workspace.unknown")
     return slug
@@ -190,7 +190,8 @@ def _overview(app: FastAPI) -> None:
         now = world.clock()
         with world.store.tx() as tx:
             first = live.project(tx, mine, now)
-            return [first, *(views.summary(story_of(tx, mine, slug, now)) for slug in SAMPLES)]
+            shown = shown_on(tx, mine)
+            return [first, *(views.summary(story_of(tx, mine, slug, now)) for slug in shown)]
 
     @app.get("/api/workspaces/{slug}")
     async def one(slug: str, mine: Mine, world: W) -> Json:

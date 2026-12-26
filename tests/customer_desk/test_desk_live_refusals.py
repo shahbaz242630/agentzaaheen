@@ -318,8 +318,8 @@ def test_a_draft_the_board_could_not_read_says_so_everywhere() -> None:
     with desk(Judged("no verdict at all")) as (_, me):
         task = give(me, "Content Writer", "Write a post")
         assert "left out of the last look" in str(task["answers"])
-        (post,) = [one for one in me.get(L + "chain-results")["results"] if one["task"].startswith("Post")]
-        assert (post["review"]["verdict"], post["review"]["skipped"]) == (None, "review.left_out")
+        (post,) = me.get(L + "proposals")["proposals"]
+        assert (post["tool"], post["status"]) == ("website.post", "proposed")
         assert "could not read this one" in str(me.get(L + "board")["messages"])
         lines = me.get("logs?level=info&days=1&project=desert-rose")["lines"]
         assert any("The Board did not read the post" in line["what"] for line in lines)
@@ -332,12 +332,10 @@ def test_a_board_that_is_never_content_leaves_it_to_the_owner_with_its_note() ->
         assert "leaves it to you" in str(task["answers"])
         said = str(me.get(L + "board")["messages"])
         assert "I leave it to the owner, with my note" in said
-        (post,) = [one for one in me.get(L + "chain-results")["results"] if one["task"].startswith("Post")]
-        assert post["review"]["verdict"] == "needs_changes"
+        assert "Say what it costs" in said
         path = f"{L}proposals/{me.get(L + 'proposals')['proposals'][0]['id']}"
         ok(me.post(f"{path}/reject"))
-        (post,) = [one for one in me.get(L + "chain-results")["results"] if one["task"].startswith("Post")]
-        assert (post["review"]["decision"], post["review"]["decided_by"]) == ("set_aside", "You")
+        assert [one["status"] for one in me.get(L + "proposals")["proposals"]] == ["rejected"]
 
 
 # ---- proposals and lessons
@@ -417,13 +415,10 @@ def test_the_email_lists_show_marks_and_a_second_mark_changes_nothing() -> None:
 def test_a_mark_turns_the_waiting_reply_down() -> None:
     with desk() as (_, me):
         give(me, "Customer Support", "Sort the emails")
-        waits = {one["email"]["id"] for one in drafts(me)}
         for mark in ("not_important", "dealt_with"):
-            rows = ok(me.post(L + "emails/needs-you/read"))["rows"]
-            chosen = next((row["id"] for row in rows if row["id"] in waits), None)
-            if chosen is None:  # only serious emails with a reply are on this list
-                chosen = rows[0]["id"]
-                ok(me.post(f"{L}emails/{chosen}/reply-draft", {"body": "We will call you."}))
+            chosen = drafts(me)[0]["email"]["id"]
+            listed = {row["id"] for row in ok(me.post(L + "emails/needs-you/read"))["rows"]}
+            assert chosen not in listed  # it waits on the Proposals tab, and can be marked all the same
             ok(me.post(f"{L}emails/{chosen}/mark", {"mark": mark}))
             assert chosen not in {one["email"]["id"] for one in drafts(me)}
         assert me.desk()["outbox"] == []

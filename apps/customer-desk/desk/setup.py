@@ -1,8 +1,11 @@
 """The journey from sign-in to the workspace, stored per desk: source, scout, team, connections.
 
-A fresh desk has the sample set-up, so it works at once. Starting the journey takes it away:
-nothing runs until the owner approved a team, the first yes, and finished. What they chose is
-then what the agent may do: a job whose area or connection is off does not run.
+Nothing runs before the workspace: the owner approves a team, the first yes, connects the five pillars and
+finishes, or skips to the ready sample set-up. What they chose is then what the agent may do: a job whose
+area or connection is off does not run. A finished set-up stays as it is until the desk starts again, so
+these steps, which ask for no second yes, are no way round the yes the workspace asks for.
+
+The connections are pretend: choosing one keeps its name and nothing else.
 """
 
 from __future__ import annotations
@@ -12,11 +15,19 @@ from datetime import datetime
 from typing import Any
 
 from desk import files
-from desk.abilities import AREA_OF_JOB, CONNECTIONS, LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
+from desk.abilities import (
+    AREA_OF_JOB,
+    CONNECTIONS,
+    LATER_AREAS,
+    PILLARS,
+    WORKING_AREAS,
+    WORKING_CONNECTIONS,
+)
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, stamp
 
+OWN = "desert-rose"  # the business the agents work for; the other three are samples to look at
 PRICE_LIST = "price_list"  # on exactly when a file with prices is on the desk
 _NEEDS = {"inbox": "mailbox", "website": "website"}  # job -> the connection it works on
 NOTHING_FOUND = "Nothing in what you brought points to this."
@@ -48,7 +59,7 @@ class SetupError(Exception):
 
 
 def fill(tx: Tx, desk_id: str) -> None:
-    """The sample set-up of a fresh desk: everything that works here is on."""
+    """The set-up of a fresh desk: at the welcome, where nothing runs yet. All that works here is ready."""
     tx.run("INSERT INTO setup (desk_id) VALUES (?)", desk_id)
     for area in WORKING_AREAS:
         tx.run("INSERT INTO team (desk_id, area, is_on) VALUES (?, ?, 1)", desk_id, area)
@@ -69,16 +80,32 @@ def _set_all(tx: Tx, desk_id: str, is_on: int) -> None:
     tx.run(f"UPDATE connections {clean}", is_on, desk_id)
 
 
-def start(tx: Tx, desk_id: str, source: str, now: datetime) -> None:
-    """Begin the journey with this source: no team and no connection until they are chosen."""
+def _still_open(tx: Tx, desk_id: str) -> Row:
+    """The set-up, or a refusal when it is finished."""
+    row = _row(tx, desk_id)
+    if row["stage"] == "workspace":
+        raise SetupError("setup.finished")
+    return row
+
+
+def start(  # noqa: PLR0913  # what was brought, each part named
+    tx: Tx, desk_id: str, source: str, now: datetime, *, what: str | None = None, how: str | None = None
+) -> None:
+    """Begin the journey with this source: no team and no pillar until they are chosen.
+
+    The order book is part of the sample business, so it comes with it.
+    """
+    _still_open(tx, desk_id)
     if source == "files" and not files.all_of(tx, desk_id):
         raise SetupError("setup.no_files")
     _set_all(tx, desk_id, 0)
+    if source == "sample":
+        tx.run("UPDATE connections SET is_on = 1 WHERE desk_id = ? AND id = 'orders'", desk_id)
     tx.run(
-        "UPDATE setup SET stage = 'scout', source = ?, result = NULL, approved_at = NULL WHERE desk_id = ?",
-        source,
-        desk_id,
-    )
+        "UPDATE setup SET stage = 'scout', source = ?, what = ?, how = ?, pillars = '{}', result = NULL, "
+        "approved_at = NULL WHERE desk_id = ?",
+        source, what or "business", how or "folder", desk_id,
+    )  # fmt: skip
     names = {"sample": "the sample business", "files": "your files"}
     brought = names.get(source, "a public repository")
     tx.history(desk_id, now, "you", f"You brought {brought}.")
@@ -86,7 +113,7 @@ def start(tx: Tx, desk_id: str, source: str, now: datetime) -> None:
 
 def again(tx: Tx, desk_id: str) -> None:
     """The scout may look again once a journey was started."""
-    row = _row(tx, desk_id)
+    row = _still_open(tx, desk_id)
     if row["source"] is None:
         raise SetupError("setup.not_scouted")
     start_again = row["source"] == "files" and not files.all_of(tx, desk_id)
@@ -97,12 +124,16 @@ def again(tx: Tx, desk_id: str) -> None:
 def scouted(
     tx: Tx, desk_id: str, result: dict[str, Any], areas: list[dict[str, str]], links: list[dict[str, str]]
 ) -> None:
-    """Keep what the scout found: it proposes the team and the connections; the owner decides on both.
+    """Keep what the scout found: it proposes the team and names connections; the owner decides on both.
 
     Areas that do not work here yet come inside ``result`` as ``suggested``: they are never in the team.
     """
-    _set_all(tx, desk_id, 0)
-    tx.run("UPDATE team SET reason = ? WHERE desk_id = ?", NOTHING_FOUND, desk_id)
+    tx.run(
+        "UPDATE team SET is_on = 0, reason = ?, quote = NULL, file = NULL WHERE desk_id = ?",
+        NOTHING_FOUND, desk_id,
+    )  # fmt: skip
+    # What is connected stays connected when the scout looks again.
+    tx.run("UPDATE connections SET reason = NULL, quote = NULL, file = NULL WHERE desk_id = ?", desk_id)
     for one in areas:
         tx.run(
             "UPDATE team SET is_on = 1, reason = ?, quote = ?, file = ? WHERE desk_id = ? AND area = ?",
@@ -124,7 +155,7 @@ def approve_team(tx: Tx, desk_id: str, areas: list[str], now: datetime) -> None:
     """The first yes: exactly these areas are the team."""
     if not areas or set(areas) - set(WORKING_AREAS):
         raise SetupError("request.invalid", 422)
-    if _row(tx, desk_id)["stage"] in {"welcome", "scout"}:
+    if _still_open(tx, desk_id)["stage"] in {"welcome", "scout"}:
         raise SetupError("setup.not_scouted")
     for area in WORKING_AREAS:
         tx.run("UPDATE team SET is_on = ? WHERE desk_id = ? AND area = ?", int(area in areas), desk_id, area)
@@ -164,19 +195,80 @@ def _price_list(tx: Tx, desk_id: str, now: datetime, *, is_on: bool) -> None:
         files.remove(tx, desk_id, row["id"], now)
 
 
-def finish(tx: Tx, desk_id: str, now: datetime) -> None:
-    """On to the workspace, once there is an approved team."""
-    if _row(tx, desk_id)["approved_at"] is None:
+def pillars_of(tx: Tx, desk_id: str) -> dict[str, str]:
+    """The pillars that are connected, each with its option."""
+    chosen: dict[str, str] = json.loads(_row(tx, desk_id)["pillars"])
+    return chosen
+
+
+def connect_pillars(tx: Tx, desk_id: str, wanted: dict[str, str], now: datetime) -> None:
+    """Connect pillars, each with a sample of one option. Another option replaces the one before."""
+    if _still_open(tx, desk_id)["approved_at"] is None:
         raise SetupError("setup.no_team")
+    names = []
+    for pillar in PILLARS:
+        if pillar.id not in wanted:
+            continue
+        names += [one.name for one in pillar.options if one.id == wanted[pillar.id]]
+        if pillar.turns_on is not None:
+            tx.run("UPDATE connections SET is_on = 1 WHERE desk_id = ? AND id = ?", desk_id, pillar.turns_on)
+    if len(names) != len(wanted):
+        raise SetupError("connection.unknown", 404)
+    if names:
+        _keep_pillars(tx, desk_id, {**pillars_of(tx, desk_id), **wanted})
+        tx.history(desk_id, now, "you", f"You connected {', '.join(names)}, each as a sample.")
+
+
+def connect_rest(tx: Tx, desk_id: str, now: datetime) -> None:
+    """Connect every open pillar with its first option."""
+    chosen = pillars_of(tx, desk_id)
+    connect_pillars(tx, desk_id, {k: v for k, v in _first_options().items() if k not in chosen}, now)
+
+
+def _first_options() -> dict[str, str]:
+    return {pillar.id: pillar.options[0].id for pillar in PILLARS}
+
+
+def _keep_pillars(tx: Tx, desk_id: str, chosen: dict[str, str]) -> None:
+    tx.run("UPDATE setup SET pillars = ? WHERE desk_id = ?", json.dumps(chosen), desk_id)
+
+
+def finish(tx: Tx, desk_id: str, now: datetime) -> None:
+    """On to the workspace, once there is an approved team and every pillar is connected."""
+    row = _row(tx, desk_id)
+    if row["stage"] == "workspace":  # pressed twice
+        return
+    if row["approved_at"] is None:
+        raise SetupError("setup.no_team")
+    if len(pillars_of(tx, desk_id)) < len(PILLARS):
+        raise SetupError("setup.not_connected")
     tx.run("UPDATE setup SET stage = 'workspace' WHERE desk_id = ?", desk_id)
     tx.history(desk_id, now, "you", "You finished the set-up.")
 
 
 def skip(tx: Tx, desk_id: str, now: datetime) -> None:
-    """Straight to the workspace with the sample set-up."""
+    """Straight to the workspace with the sample set-up: every area on, every pillar connected."""
+    if _row(tx, desk_id)["stage"] == "workspace":  # what the owner switched off since then stays off
+        return
     _set_all(tx, desk_id, 1)
+    _keep_pillars(tx, desk_id, _first_options())
     tx.run("UPDATE setup SET stage = 'workspace', approved_at = NULL WHERE desk_id = ?", desk_id)
     tx.history(desk_id, now, "you", "You skipped to the workspace, with the sample set-up.")
+
+
+def show_others(tx: Tx, desk_id: str, now: datetime) -> None:
+    """Show the three sample businesses too, for as long as this desk lasts."""
+    row = _row(tx, desk_id)
+    if row["stage"] != "workspace":
+        raise SetupError("setup.unfinished")
+    if not row["others"]:
+        tx.run("UPDATE setup SET others = 1 WHERE desk_id = ?", desk_id)
+        tx.history(desk_id, now, "you", "You added three sample businesses to look at.")
+
+
+def others_shown(tx: Tx, desk_id: str) -> bool:
+    """Whether this desk shows the three sample businesses."""
+    return bool(tx.number("SELECT others FROM setup WHERE desk_id = ?", desk_id))
 
 
 def is_on(tx: Tx, desk_id: str, connection: str) -> bool:
@@ -196,8 +288,8 @@ def refusal(tx: Tx, desk_id: str, job: str) -> str | None:
 
 
 def unfinished(tx: Tx, desk_id: str) -> bool:
-    """Whether the visitor is in the middle of the journey."""
-    return _row(tx, desk_id)["stage"] not in {"welcome", "workspace"}
+    """Whether the visitor is not in the workspace yet: until then nothing runs but the scout."""
+    return bool(_row(tx, desk_id)["stage"] != "workspace")
 
 
 def shown(tx: Tx, desk_id: str, settings: Settings, scout: dict[str, Any]) -> dict[str, Any]:

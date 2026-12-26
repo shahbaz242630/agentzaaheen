@@ -10,7 +10,7 @@ from typing import Annotated, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from desk import chat
+from desk import chat, setup
 from desk.config import Settings
 from desk.limits import GUEST, ORGANISER, Counter, Who, who_of
 from desk.model import Model
@@ -102,10 +102,17 @@ W = Annotated[World, Depends(world_of)]
 
 
 def mine_of(request: Request, world: W) -> str:
-    """The caller's own desk, or 401."""
+    """The caller's own desk, or 401.
+
+    The one place every route passes: a business this desk does not show yet has no address on it, 404.
+    """
     desk_id = world.desks.find(request.cookies.get(COOKIE))
     if desk_id is None:
         raise HTTPException(401, "login.needed")
+    if request.path_params.get("slug", setup.OWN) != setup.OWN:
+        with world.store.tx() as tx:
+            if not setup.others_shown(tx, desk_id):
+                raise HTTPException(404, "workspace.unknown")
     return desk_id
 
 

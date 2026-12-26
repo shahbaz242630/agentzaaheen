@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from desk.portal import state, yes
 from desk.portal.data import customize, empty, registry
-from desk.portal.live import notes
-from desk.portal.samples import LIVE, SAMPLES, story_of, views
+from desk.portal.live import connected, notes
+from desk.portal.samples import LIVE, SAMPLES, shown_on, story_of, views
 from desk.portal.samples.shapes import ago
 from desk.sessions import COOKIE
 from desk.store import Tx
@@ -157,17 +157,48 @@ def _settings_routes(app: FastAPI) -> None:
             return settings_of(tx, mine)
 
 
+# ---- the businesses in the made-up set-up
+
+
+def _told(tx: Tx, desk_id: str, now: datetime) -> Json:
+    """The made-up set-up as this desk has it: only the businesses it shows, in every list and count.
+
+    The live business has what its owner connected.
+    """
+    told: Json = customize(now)
+    shown, reads = {LIVE, *shown_on(tx, desk_id)}, told["reads"]
+    told["connections"] = [
+        {**one, "uses": connected.uses(tx, desk_id)} if one["slug"] == LIVE else one
+        for one in told["connections"]
+        if one["slug"] in shown
+    ]
+    members, names = reads["members"], reads["name-check"]
+    members["workspaces"] = [one for one in members["workspaces"] if one["slug"] in shown]
+    members["invites"] = [one for one in members["invites"] if one["workspace"] in shown]
+    people = []
+    for person in members["people"]:
+        roles = [role for role in person["roles"] if role["workspace"] in {None, *shown}]
+        if roles or not person["roles"]:  # who only works for the others is not named either
+            people.append({**person, "roles": roles})
+    members["people"] = people
+    names["projects"] = [one for one in names["projects"] if one["slug"] in shown]
+    names["codes"] = sum(one["prints"] for one in names["projects"])
+    return told
+
+
 # ---- the switches
 
 
 def _registry(tx: Tx, desk_id: str, now: datetime) -> Json:
     """Connectors, skills and plugins: who uses each, and how this desk switched them."""
     page: Json = registry()
-    for project in customize(now)["connections"]:
+    for project in _told(tx, desk_id, now)["connections"]:
         used = {*project["also"], *(one["connector"] for one in project["uses"])}
         for item in page["connectors"]:
             if item["id"] in used:
                 item["uses"].append({"project_id": project["slug"], "status": "live"})
+                if project["slug"] == LIVE:  # its Tech stack shows no more than the name
+                    item["name"] = f"{item['name']} (sample)"
     changed = state.read(tx, desk_id, SWITCHES) or {"states": {}, "requests": []}
     for kind in ("connector", "skill"):
         for item in page[f"{kind}s"]:
@@ -349,9 +380,9 @@ def _board_routes(app: FastAPI) -> None:
 # ---- what is only shown
 
 
-def _connections(now: datetime) -> Json:
+def _connections(tx: Tx, desk_id: str, now: datetime) -> Json:
     """Every business with the services it uses, and those it could add."""
-    told, about = customize(now), {one["id"]: one for one in registry()["connectors"]}
+    told, about = _told(tx, desk_id, now), {one["id"]: one for one in registry()["connectors"]}
     recent, start = ago(now, minutes=4), ago(now, days=40)
 
     def service(name: str, use: Json | None) -> Json:
@@ -402,8 +433,8 @@ def _read_routes(app: FastAPI) -> None:
     def shown(name: str) -> None:
         @app.get(f"/api/{name}", name=name)
         async def read(mine: Mine, world: W) -> Json:
-            del mine
-            told: Json = customize(world.clock())["reads"][name]
+            with world.store.tx() as tx:
+                told: Json = _told(tx, mine, world.clock())["reads"][name]
             return told
 
     for name in customize(datetime.now(UTC))["reads"]:
@@ -411,8 +442,8 @@ def _read_routes(app: FastAPI) -> None:
 
     @app.get("/api/connections")
     async def connections(mine: Mine, world: W) -> Json:
-        del mine
-        return _connections(world.clock())
+        with world.store.tx() as tx:
+            return _connections(tx, mine, world.clock())
 
     @app.get("/api/models")
     async def models(mine: Mine, world: W) -> Json:

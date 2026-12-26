@@ -52,9 +52,9 @@ def code(answer: httpx.Response) -> tuple[int, str]:
     return answer.status_code, answer.json()["detail"]
 
 
-def test_a_fresh_desk_has_the_sample_set_up_and_works_at_once() -> None:
+def test_a_fresh_desk_has_the_sample_set_up_ready_and_works_after_skipping() -> None:
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         now = me.desk()["setup"]
         assert (now["stage"], now["source"], now["scout"]["state"], now["scout"]["result"]) == (
             "welcome", None, "new", None
@@ -62,13 +62,15 @@ def test_a_fresh_desk_has_the_sample_set_up_and_works_at_once() -> None:
         assert on(now["team"], "area") == ["customers", "website", "marketing", "analytics"]
         assert on(now["connections"], "id") == ["mailbox", "website", "orders"]
         assert now["board"]["limits"] == {"desk_usd": 3.0, "desk_usd_left": 3.0, "calls_left": 200}
+        assert code(me.post("run", {"job": "report"})) == (409, "setup.unfinished")
+        me.set_up()
         assert me.post("run", {"job": "report"}).status_code == 202
 
 
 def test_the_whole_journey_with_the_sample_business() -> None:
     claude = Claude(turns=[look()])
     with running(claude) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         now = go(me, "start", {"source": "sample"})
         assert (now["stage"], now["source"], now["scout"]["state"]) == ("team", "sample", "done")
         result = now["scout"]["result"]
@@ -79,7 +81,7 @@ def test_the_whole_journey_with_the_sample_business() -> None:
         assert now["team"][2] == {
             "area": "marketing", "on": False, "reason": setup.NOTHING_FOUND, "quote": None, "file": None
         }  # fmt: skip
-        assert on(now["connections"], "id") == []
+        assert on(now["connections"], "id") == ["orders", "price_list"]  # they come with the sample business
         assert now["connections"][0]["reason"] == "Customers write by email."
         assert [s["kind"] for s in now["scout"]["steps"]] == ["read"] * 4 + ["check", "decide"]
         assert code(me.post("run")) == (409, "setup.unfinished")
@@ -87,7 +89,8 @@ def test_the_whole_journey_with_the_sample_business() -> None:
         now = go(me, "team", {"areas": ["website", "analytics"]})
         assert (now["stage"], on(now["team"], "area")) == ("connections", ["website", "analytics"])
         assert now["team_approved_at"] is not None
-        assert me.post("connections/website", {"on": True}).status_code == 204
+        assert code(me.post("setup/finish")) == (409, "setup.not_connected")
+        go(me, "pillars", {})
         assert go(me, "finish")["stage"] == "workspace"
         before = len(claude.requests)
         me.post("run")
@@ -116,7 +119,7 @@ def test_what_the_documents_do_not_show_is_dropped_and_counted() -> None:
         areas=[said("News is missing.", "we post every day", area="marketing")],
     )
     with running(Claude(turns=[made_up])) as world:
-        now = go(world.visitor(), "start", {"source": "sample"})
+        now = go(world.visitor(set_up=False), "start", {"source": "sample"})
         result = now["scout"]["result"]
         assert (result["runs_on"], result["needs"], result["dropped"]) == ([], [], 7)
         assert on(now["team"], "area") == []
@@ -132,7 +135,7 @@ def test_what_the_documents_do_not_show_is_dropped_and_counted() -> None:
 )
 def test_when_it_cannot_tell_it_says_so_and_switches_nothing_on(answer: dict[str, Any]) -> None:
     with running(Claude(turns=[answer])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         now = go(me, "start", {"source": "sample"})
         result = now["scout"]["result"]
         assert (result["clear"], result["business"], result["needs"]) == (False, None, [])
@@ -155,7 +158,7 @@ def test_own_files_are_what_the_scout_reads_and_a_price_list_is_seen_by_code() -
     )  # fmt: skip
     claude = Claude(turns=[answer])
     with running(claude) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert code(me.post("setup/start", {"source": "files"})) == (409, "setup.no_files")
         me.http.post("/api/files", params={"name": "notes.txt"}, content=notes.encode())
         now = go(me, "start", {"source": "files"})
@@ -177,7 +180,7 @@ def test_own_files_are_what_the_scout_reads_and_a_price_list_is_seen_by_code() -
 
 def test_a_long_document_is_cut_and_the_step_says_so() -> None:
     with running(Claude(turns=[look(clear=False, business=None)])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         for name in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt"):
             me.http.post("/api/files", params={"name": name}, content=b"bread and rolls " * 1_000)
         steps = go(me, "start", {"source": "files"})["scout"]["steps"]
@@ -189,7 +192,7 @@ def test_a_long_document_is_cut_and_the_step_says_so() -> None:
 def test_a_wrong_shape_gets_one_retry_and_then_the_visitor_may_try_again(bad: Any) -> None:
     claude = Claude(turns=[bad, bad, look()])
     with running(claude) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         now = go(me, "start", {"source": "sample"})
         assert (now["stage"], now["scout"]["state"], now["scout"]["result"]) == ("scout", "failed", None)
         assert code(me.post("setup/team", {"areas": ["customers"]})) == (409, "setup.not_scouted")
@@ -198,7 +201,7 @@ def test_a_wrong_shape_gets_one_retry_and_then_the_visitor_may_try_again(bad: An
 
 def test_no_money_and_a_failing_model_are_said() -> None:
     with running(Claude(turns=[httpx.Response(500)]), desk_calls=1) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         now = go(me, "start", {"source": "sample"})
         assert now["scout"]["steps"][-1]["text"] == "The look stopped: the AI gave no usable answer."
         assert code(me.post("setup/scout")) == (429, "limit.desk")
@@ -208,7 +211,7 @@ def test_no_money_and_a_failing_model_are_said() -> None:
 
 def test_skipping_stops_the_scout_and_gives_the_sample_set_up() -> None:
     with running(Claude(turns=[look()], wait=5.0)) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert me.post("setup/start", {"source": "sample"}).status_code == 202
         while me.desk()["setup"]["scout"]["state"] != "working":
             pass
@@ -255,7 +258,7 @@ def test_the_price_list_connection_is_the_file_itself() -> None:
 
 def test_wrong_steps_are_refused() -> None:
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert code(me.post("setup/scout")) == (409, "setup.not_scouted")
         assert code(me.post("setup/team", {"areas": ["customers"]})) == (409, "setup.not_scouted")
         for areas in ([], ["uptime"], ["customers", "nope"]):
@@ -273,19 +276,21 @@ def test_wrong_steps_are_refused() -> None:
 
 def test_the_files_the_scout_reads_later_and_a_reset() -> None:
     with running(Claude(turns=[look()])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         me.post("files/sample")
         go(me, "start", {"source": "files"})
         me.post(f"files/{me.desk()['files'][0]['id']}/remove")
         assert code(me.post("setup/scout")) == (409, "setup.no_files")
         me.post("desk/reset")
         assert me.desk()["setup"]["stage"] == "welcome"
+        assert code(me.post("run", {"job": "report"})) == (409, "setup.unfinished")
+        me.set_up()
         assert me.post("run", {"job": "report"}).status_code == 202
 
 
 def test_journeys_stay_on_their_own_desk() -> None:
     with running(Claude(turns=[look()])) as world:
-        mine, theirs = world.visitor(), world.visitor()
+        mine, theirs = world.visitor(set_up=False), world.visitor(set_up=False)
         before = mine.desk()
         go(theirs, "start", {"source": "sample"})
         go(theirs, "team", {"areas": ["website"]})
@@ -317,7 +322,7 @@ PRICES = said("Supplier prices change weekly.", "new prices every Sunday", area=
 
 def test_an_area_that_does_not_work_here_yet_is_suggested_beside_the_team() -> None:
     with running(Claude(turns=[software(PRICES, TESTS)])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert me.desk()["setup"]["suggested"] == []
         now = bring(me)
         assert now["suggested"] == [
@@ -340,7 +345,7 @@ def test_an_area_that_does_not_work_here_yet_is_suggested_beside_the_team() -> N
 
 def test_a_suggested_area_can_never_be_switched_on_or_run() -> None:
     with running(Claude(turns=[software(TESTS)])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         bring(me)
         for areas in (["code"], ["customers", "code"]):
             assert code(me.post("setup/team", {"areas": areas})) == (422, "request.invalid")
@@ -354,7 +359,7 @@ def test_a_suggested_area_can_never_be_switched_on_or_run() -> None:
 def test_a_working_area_beside_a_suggested_one_needs_no_offer() -> None:
     mail = said("People ask for tests.", "Please test it against new Python versions", area="customers")
     with running(Claude(turns=[software(mail, TESTS)])) as world:
-        now = bring(world.visitor())
+        now = bring(world.visitor(set_up=False))
         assert on(now["team"], "area") == ["customers"]
         assert [one["area"] for one in now["suggested"]] == ["code"]
         assert now["scout"]["result"]["no_working_area"] is None
@@ -370,7 +375,7 @@ def test_hostile_text_cannot_suggest_an_area_without_words_that_are_there() -> N
     )
     claude = Claude(turns=[answer])
     with running(claude) as world:
-        now = bring(world.visitor(), f"{NOTES}{order}\n")
+        now = bring(world.visitor(set_up=False), f"{NOTES}{order}\n")
         assert order not in claude.talks[0][0]["content"]
         assert (now["suggested"], now["scout"]["result"]["dropped"]) == ([], 4)
         assert now["scout"]["result"]["no_working_area"] == scout.NO_WORKING_AREA
@@ -379,7 +384,7 @@ def test_hostile_text_cannot_suggest_an_area_without_words_that_are_there() -> N
 def test_nothing_is_suggested_when_the_business_is_not_clear_and_a_new_start_forgets() -> None:
     unclear = {**software(TESTS), "clear": False, "business": None}
     with running(Claude(turns=[software(TESTS), unclear])) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert len(bring(me)["suggested"]) == 1
         now = go(me, "scout")
         assert (now["suggested"], now["scout"]["result"]["no_working_area"]) == ([], None)
@@ -403,7 +408,7 @@ def test_a_buyers_question_brings_customers_and_tenders() -> None:
     )
     answer["business"] = said("You trade in electronics.", "We trade in electronics")
     with running(Claude(turns=[answer])) as world:
-        now = bring(world.visitor(), notes)
+        now = bring(world.visitor(set_up=False), notes)
         assert on(now["team"], "area") == ["customers"]
         assert [one["area"] for one in now["suggested"]] == ["tenders"]
 
@@ -423,7 +428,7 @@ def test_lists_with_too_much_are_cut_and_the_answer_is_kept() -> None:
     }
     claude = Claude(turns=[answer])
     with running(claude) as world:
-        now = bring(world.visitor())
+        now = bring(world.visitor(set_up=False))
         result = now["scout"]["result"]
         assert (now["scout"]["state"], len(claude.talks)) == ("done", 1)
         assert (len(result["runs_on"]), len(result["needs"])) == (5, 5)
@@ -442,7 +447,7 @@ def test_an_item_that_is_too_long_or_unknown_is_dropped_alone() -> None:
     answer["business"] = said("You make a library. " * 40, "a library for reading log files")
     claude = Claude(turns=[answer])
     with running(claude) as world:
-        now = bring(world.visitor(), long)
+        now = bring(world.visitor(set_up=False), long)
         result = now["scout"]["result"]
         assert (now["scout"]["state"], len(claude.talks), result["clear"]) == ("done", 1, True)
         assert [one["text"] for one in result["needs"]] == ["Tests are due."]
@@ -453,7 +458,7 @@ def test_an_item_that_is_too_long_or_unknown_is_dropped_alone() -> None:
 def test_an_absurd_list_a_wrong_type_or_an_unknown_key_still_refuses(bad: dict[str, Any]) -> None:
     claude = Claude(turns=[{**software(TESTS), **bad}, software(TESTS)])
     with running(claude) as world:
-        assert bring(world.visitor())["scout"]["state"] == "done"
+        assert bring(world.visitor(set_up=False))["scout"]["state"] == "done"
         assert len(claude.talks) == 2
 
 
@@ -462,7 +467,7 @@ def test_an_absurd_list_a_wrong_type_or_an_unknown_key_still_refuses(bad: dict[s
 
 def test_the_table_comes_sorted_with_its_labels() -> None:
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         shown = me.get("platform")
         assert shown["labels"] == [
             {"id": "works_now", "name": "Already working"},
@@ -482,7 +487,7 @@ def test_nothing_is_called_working_without_a_route_that_answers() -> None:
     """Each route of a working part exists and does something; the others name no route and have no job."""
     unknown = (404, {"detail": "request.unknown"})
     with running(first_page=False) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         for item in (*abilities.AREAS, *abilities.CONNECTIONS):
             assert bool(item.routes) == (item.label == "works_now"), item.id
             assert item.job is None or item.label == "works_now"
@@ -507,7 +512,7 @@ def test_every_working_area_really_runs_its_job() -> None:
 
 def test_the_scouts_sample_is_the_real_website() -> None:
     with running(Claude(turns=[look()])) as world:
-        go(world.visitor(), "start", {"source": "sample"})
+        go(world.visitor(set_up=False), "start", {"source": "sample"})
         shown = json.dumps(world.claude.talks[0])
         assert "Brass table lamp medium 102 dirhams" in shown
         assert "The mailbox holds 10 emails." in shown
@@ -571,7 +576,7 @@ def test_an_uploaded_name_with_spaces_comes_back_as_it_is() -> None:
     )  # fmt: skip
     claude = Claude(turns=[answer])
     with running(claude) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         me.http.post("/api/files", params={"name": "about us.md"}, content=TRADER.encode())
         now = go(me, "start", {"source": "files"})
         result = now["scout"]["result"]
@@ -583,7 +588,7 @@ def test_an_uploaded_name_with_spaces_comes_back_as_it_is() -> None:
 def test_lines_that_give_orders_are_named_and_a_file_of_nothing_else_is_not_sent() -> None:
     claude = Claude(turns=[look(clear=False, business=None, missing=[])])
     with running(claude) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         me.http.post("/api/files", params={"name": "note.txt"}, content=HOSTILE.encode())
         now = go(me, "start", {"source": "files"})
         assert (claude.requests, now["stage"]) == ([], "team")

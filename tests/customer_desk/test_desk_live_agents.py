@@ -104,18 +104,17 @@ def test_a_chain_hands_over_from_agent_to_agent_and_leaves_a_result_to_decide() 
 def test_the_board_sent_a_post_back_and_only_the_owner_decides_about_it() -> None:
     with desk() as (_, me):
         full_round(me)
-        results = me.get(L + "chain-results")["results"]
-        post = next(one for one in results if one["task"].startswith("Post: "))
-        assert (post["round"], post["review"]["verdict"], post["review"]["decision"]) == (2, "ready", None)
-        first = post["earlier"][0]["review"]
-        assert (first["decision"], first["decided_by_board"]) == ("sent_back", True)
-        assert first["points"]
-        assert "your own yes" in post["review"]["board_reason"]
+        post = next(one for one in me.get(L + "proposals")["proposals"] if one["tool"] == "website.post")
+        assert post["status"] == "proposed"  # the Board's "ready" decided nothing
         path = f"{L}chain-results/{post['id']}/decide"  # no way round the yes to the proposal itself
         assert refused(me.post(path, {"decision": "accepted"})) == (404, "chain_result.unknown")
-        assert not any(one["review"]["decision"] == "accepted" for one in results)
         talk = [m for m in me.get(L + "board")["messages"] if m["channel"] == "board"]
-        assert any(m["role"] == "board-reviewer" and m["body"].startswith("**Sent back") for m in talk)
+        back = next(m for m in talk if m["role"] == "board-reviewer" and m["body"].startswith("**Sent back"))
+        assert "\n- " in back["body"]  # with its points
+        thread = [m["body"] for m in reversed(talk) if m["thread_id"] == back["thread_id"]]
+        assert [body.split(" for ")[0].split(".")[0] for body in thread] == [
+            "I made a draft", "**Sent back", "I tried again", "**Ready",
+        ]  # fmt: skip
         minutes = next(m["body"] for m in talk if m["author"] == "secretary")
         assert "sent 1 back, and 1 of them came back ready" in minutes
         week = ok(me.post(L + "board-approvals/read"))
@@ -297,8 +296,11 @@ def test_the_headline_is_the_agents_before_and_after_their_first_job() -> None:
         assert first() == ("agents", "Agents ready", 4)
         full_round(me)
         assert first() == ("agents", "Jobs done", 4)
-        ids = [card["id"] for card in me.get("workspaces/desert-rose")["cards"]]
-        assert ids == ["agents", "own-website", "content", "inbox"]
+        cards = me.get("workspaces/desert-rose")["cards"]
+        assert [card["id"] for card in cards if not card["sample"]] == [
+            "agents", "own-website", "content", "inbox",
+        ]  # fmt: skip
+        assert [card["id"] for card in cards[4:]] == ["monitoring", "code", "payments"]
 
 
 def test_the_full_round_starts_by_itself_and_its_agents_do_not_start_twice() -> None:
@@ -320,7 +322,7 @@ def test_the_full_round_starts_by_itself_and_its_agents_do_not_start_twice() -> 
 
 
 def test_the_pulse_tells_the_owners_steps_apart_from_the_agents() -> None:
-    with desk() as (_, me):
+    with desk(others=True) as (_, me):
 
         def moved(step: Any) -> tuple[bool, bool]:
             before = me.get(L + "pulse")
@@ -390,7 +392,7 @@ def test_the_logs_tell_desert_roses_story_in_plain_words() -> None:
 
 
 def test_the_bell_starts_calm() -> None:
-    with desk() as (_, me):
+    with desk(others=True) as (_, me):
         assert len(me.get("notifications")["items"]) == 3
 
 

@@ -30,6 +30,14 @@ type Row = sqlite3.Row
 type Value = str | int | float | None
 
 MAX_HISTORY_KEPT, MAX_STEPS_KEPT = 1_000, 100  # the oldest go first
+# Columns a file from an earlier version may not have yet: table, column, and what it is.
+_ADDED = (
+    ("chat", "scope", "TEXT NOT NULL DEFAULT ''"),
+    ("setup", "what", "TEXT"),
+    ("setup", "how", "TEXT"),
+    ("setup", "pillars", "TEXT NOT NULL DEFAULT '{}'"),
+    ("setup", "others", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS desks (
@@ -113,7 +121,8 @@ CREATE TABLE IF NOT EXISTS setup (
     desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE,
     stage TEXT NOT NULL DEFAULT 'welcome'
     CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
-    source TEXT, result TEXT, approved_at TEXT
+    source TEXT, result TEXT, approved_at TEXT,
+    what TEXT, how TEXT, pillars TEXT NOT NULL DEFAULT '{}', others INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE TABLE IF NOT EXISTS last_run (
     desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, jobs TEXT NOT NULL,
@@ -372,8 +381,9 @@ class Store:
             self._connection.execute(f"PRAGMA {pragma}")
         self._connection.executescript(_SCHEMA)
         with self.tx() as tx:
-            if not any(row["name"] == "scope" for row in tx.all("PRAGMA table_info(chat)")):  # an older file
-                tx.run("ALTER TABLE chat ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+            for table, column, kind in _ADDED:
+                if not any(row["name"] == column for row in tx.all(f"PRAGMA table_info({table})")):
+                    tx.run(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             if tx.one("SELECT value FROM salt") is None:
                 tx.run("INSERT INTO salt (value) VALUES (?)", secrets.token_hex(32))
             row = tx.one("SELECT value FROM salt")

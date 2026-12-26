@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from desk.portal import live
 from desk.portal.data import empty
-from desk.portal.samples import SAMPLES, clock_of, daily, logs, story_of, views
+from desk.portal.samples import clock_of, daily, logs, shown_on, story_of, views
 from desk.portal.samples.story import Story
 from desk.store import Tx
 from desk.world import Mine, W, World
@@ -52,11 +52,11 @@ class Nothing(BaseModel):
 
 
 class Everything:
-    """All businesses of one desk at one moment."""
+    """All businesses one desk shows at one moment."""
 
     def __init__(self, tx: Tx, desk_id: str, now: datetime) -> None:
         self.now, self.clock = now, clock_of(tx, desk_id)
-        self.stories: list[Story] = [story_of(tx, desk_id, slug, now) for slug in SAMPLES]
+        self.stories: list[Story] = [story_of(tx, desk_id, slug, now) for slug in shown_on(tx, desk_id)]
         self.live = live.project(tx, desk_id, now)
         self.live_flags = [
             e for c in live.cards(tx, desk_id, now) for e in c["entries"] if e["tone"] in {"warn", "alert"}
@@ -85,6 +85,12 @@ class Everything:
             "health": self.live["health"],
             "line": f"{line}.",
         }  # fmt: skip
+
+    @property
+    def days(self) -> list[date]:
+        """The days there is something to tell of, the newest first. A desk without samples opened today."""
+        found = self.clock.summary_days(self.now)
+        return found if self.stories else found[:1]
 
     def lines(self, day: date) -> dict[str, Json]:
         """Each project's line for one day."""
@@ -141,7 +147,7 @@ def register(app: FastAPI) -> None:
         if asked.project in {None, every.live["id"]}:
             found += every.share("logs")
         if asked.project is None:
-            found += logs.briefings(every.clock, every.now)
+            found += logs.briefings(every.clock, every.now, every.days)
         midnight = every.clock.at(every.clock.day(every.now), "00:00")
         since = midnight - timedelta(days=asked.days - 1)
         return logs.page(found, level=asked.level, since=since, trace=asked.trace, limit=LINES)
@@ -169,8 +175,8 @@ def _summaries(app: FastAPI) -> None:
 
     @app.get("/api/summaries/days")
     async def days(mine: Mine, world: W) -> Json:
-        with world.store.tx() as tx:
-            return daily.days(clock_of(tx, mine), world.clock())
+        every = _all(world, mine)
+        return daily.days(every.clock, every.now, every.days)
 
     @app.get("/api/summaries/day/{day}")
     async def on(day: date, mine: Mine, world: W) -> Json:
@@ -189,16 +195,16 @@ def _summaries(app: FastAPI) -> None:
     @app.get("/api/briefings")
     async def briefings(mine: Mine, world: W) -> Json:
         every = _all(world, mine)
-        shown = every.clock.summary_days(every.now)[: daily.SHOWN]
+        shown = every.days[: daily.SHOWN]
         return {"connected": True, "briefings": [every.briefing(day) for day in shown]}
 
     @app.get("/api/briefings/days")
     async def briefing_days(mine: Mine, world: W) -> Json:
-        with world.store.tx() as tx:
-            return daily.days(clock_of(tx, mine), world.clock())
+        every = _all(world, mine)
+        return daily.days(every.clock, every.now, every.days)
 
     @app.get("/api/briefings/day/{day}")
     async def briefing_on(day: date, mine: Mine, world: W) -> Json:
         every = _all(world, mine)
-        known = day in every.clock.summary_days(every.now)
+        known = day in every.days
         return {"connected": True, "day": day.isoformat(), "briefing": every.briefing(day) if known else None}

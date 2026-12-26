@@ -76,6 +76,7 @@ def test_the_scripted_model_shows_the_whole_story_and_says_it_is_scripted(
         http.headers["Cookie"] = token
         for text in ("What colours are the lamps?", "Thank you, all is well"):
             http.post("/api/emails", json={"from_name": "a", "subject": "Hello", "body": text})
+        assert http.post("/api/setup/skip", json={}).status_code == 204
         assert http.post("/api/run", json={}).status_code == 202
         while (desk := http.get("/api/desk").json())["running"]:
             time.sleep(0.01)

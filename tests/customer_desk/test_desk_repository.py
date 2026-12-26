@@ -55,7 +55,7 @@ def bring(me: Visitor, address: str = "tide-works/tide") -> httpx.Response:
 def test_the_scout_reads_a_public_repository_as_data() -> None:
     hub, claude = GitHub(), Claude(turns=[LOOK])
     with running(claude, github=hub) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert me.get("platform")["repository"] is True
         assert bring(me, "https://github.com/tide-works/tide.git").status_code == 202
         now = me.finish()["setup"]
@@ -77,7 +77,7 @@ def test_the_scout_reads_a_public_repository_as_data() -> None:
 def test_what_was_read_is_kept_for_an_hour() -> None:
     hub = GitHub()
     with running(Claude(turns=[LOOK]), github=hub) as world:
-        me, other = world.visitor(), world.visitor()
+        me, other = world.visitor(set_up=False), world.visitor(set_up=False)
         for visitor, address in ((me, "tide-works/tide"), (other, "Tide-Works/TIDE")):
             assert bring(visitor, address).status_code == 202
             visitor.finish()
@@ -94,7 +94,7 @@ def test_only_a_few_files_are_read() -> None:
     many |= {"package.json": "{}", "Dockerfile": "FROM x", "app.json": "{}", "go.mod": "x", "eas.json": "{}"}
     hub = GitHub(many)
     with running(Claude(turns=[LOOK]), github=hub) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert bring(me).status_code == 202
         me.finish()
         assert sum("/contents/" in url for url in hub.asked) == repository.MAX_FILES
@@ -111,7 +111,7 @@ def test_only_a_few_files_are_read() -> None:
 def test_nothing_but_a_repositorys_name_is_taken(address: str) -> None:
     hub = GitHub()
     with running(github=hub) as world:
-        answer = bring(world.visitor(), address)
+        answer = bring(world.visitor(set_up=False), address)
         assert (answer.status_code, answer.json()) == (422, {"detail": "repository.address"})
         assert hub.asked == []
 
@@ -134,7 +134,7 @@ def test_nothing_but_a_repositorys_name_is_taken(address: str) -> None:
 def test_what_cannot_be_read_is_said_and_changes_nothing(odd: dict[str, Any], status: int, code: str) -> None:
     hub = GitHub(**odd)
     with running(github=hub) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         answer = bring(me)
         assert (answer.status_code, answer.json()) == (status, {"detail": code})
         assert me.desk()["setup"]["stage"] == "welcome"
@@ -150,15 +150,15 @@ def test_a_slow_github_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(repository, "_SECONDS", 0.05)
     with running(github=Asleep()) as world:
-        assert bring(world.visitor()).json() == {"detail": "repository.unavailable"}
+        assert bring(world.visitor(set_up=False)).json() == {"detail": "repository.unavailable"}
 
 
 def test_a_desk_may_bring_only_a_few_an_hour_and_the_option_can_be_off() -> None:
     with running(github=GitHub(status=404)) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert [bring(me, f"a/b{n}").status_code for n in range(6)] == [404] * 5 + [429]
     with running(github=GitHub(), public_repositories=False) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         assert me.get("platform")["repository"] is False
         assert bring(me).status_code == 503
 
@@ -167,7 +167,7 @@ def test_the_memory_stays_small(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repository, "_KEPT", 1)
     hub = GitHub()
     with running(Claude(turns=[LOOK]), github=hub) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         for name in ("a/one", "a/two", "a/one"):
             assert bring(me, name).status_code == 202
             me.finish()

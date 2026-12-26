@@ -11,11 +11,12 @@ from typing import Any
 from uuid import uuid4
 
 from desk.portal import state
-from desk.portal.live import notes, team
+from desk.portal.live import team
 from desk.portal.live.roles import BY_ROLE, WORKERS
 from desk.store import Tx, stamp
 
 CHAINS, RESULTS = "live:chains", "live:result:"
+FULL = "chain/full"  # what the full round's id is made from
 MOST_CHAINS, MOST_RESULTS = 6, 15
 FULL_ROUND = "The full round"
 NOT_REVIEWED = (
@@ -32,7 +33,7 @@ def all_of(tx: Tx, desk_id: str) -> list[Chain]:
     if kept is not None:
         return kept
     return [{
-        "id": team.made_id(desk_id, "chain/full"), "name": FULL_ROUND,
+        "id": team.made_id(desk_id, FULL), "name": FULL_ROUND,
         "task": "Look after the business: sort the inbox, check the website, write a post, then report.",
         "roles": [worker.role for worker in WORKERS], "state": "on", "last_run": None,
         "schedule": {"time": "07:00", "days": list(team.DAYS)},
@@ -133,19 +134,25 @@ def review(result: dict[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def undecided(tx: Tx, desk_id: str) -> int:
+    """How many results wait for the owner's decision."""
+    return sum(result["decision"] is None for result in results(tx, desk_id))
+
+
 def results_page(tx: Tx, desk_id: str) -> dict[str, Any]:
-    """The results as the page reads them (``ChainResults``)."""
+    """The results as the page reads them (``ChainResults``).
+
+    A reply or a post is not one of them: it is a proposal, listed once, and what the Board said to it is on
+    the Messages tab.
+    """
     kept = results(tx, desk_id)
     fields = ("id", "kind", "chain_id", "agent_id", "task", "chain_name", "chain_run", "answers")
     return {
         "connected": True,
-        "undecided": sum(result["decision"] is None for result in kept),
+        "undecided": undecided(tx, desk_id),
         "results": [
-            *(
-                {**{key: result[key] for key in fields}, "tainted": False, "review": review(result)}
-                for result in kept
-            ),
-            *notes.results(tx, desk_id),  # the owner's yes to these is a proposal's own
+            {**{key: result[key] for key in fields}, "tainted": False, "review": review(result)}
+            for result in kept
         ],
     }
 

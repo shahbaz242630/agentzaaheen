@@ -103,7 +103,7 @@ def world() -> Iterator[World]:
 
 @pytest.fixture
 def me(world: World) -> Visitor:
-    return world.visitor()
+    return world.visitor(others=True)
 
 
 def path(slug: str, rest: str) -> str:
@@ -124,7 +124,7 @@ def test_every_answer_has_the_platforms_shape(moment: datetime) -> None:
     clock = Clock()
     clock.now = moment
     with running(clock=clock, requests_per_minute=100_000) as world:
-        me = world.visitor()
+        me = world.visitor(others=True)
         for name, model in HOME.items():
             shaped(model, me.get(name))
         for slug in SLUGS:
@@ -400,7 +400,7 @@ def test_a_trusted_lesson_needs_no_passkey_and_can_be_set_aside(me: Visitor, wor
 
     at = path("palm-grove", f"lessons/{candidate(me)}")
     assert me.post(f"{at}/accept", {"text": None}).json()["status"] == "active"
-    other = world.visitor()
+    other = world.visitor(others=True)
     at = path("palm-grove", f"lessons/{candidate(other)}")
     assert other.post(f"{at}/set-aside").json()["status"] == "set_aside"
 
@@ -597,7 +597,7 @@ def test_what_a_sample_cannot_do_is_refused_in_words(me: Visitor) -> None:
 
 
 def test_desks_stay_apart(world: World) -> None:
-    one, two = world.visitor(), world.visitor()
+    one, two = world.visitor(others=True), world.visitor(others=True)
     before = {
         name: two.get(path("palm-grove", name)) for name in ("proposals", "board", "chain-results", "agents")
     }
@@ -612,7 +612,7 @@ def test_desks_stay_apart(world: World) -> None:
     # A yes asked on one desk is worth nothing on another.
     there = next(p for p in waiting(two, "palm-grove") if not p["held"])
     at = path("palm-grove", f"proposals/{there['id']}")
-    three = world.visitor()
+    three = world.visitor(others=True)
     asked = three.post(f"{at}/options").json()["options"]
     assert two.post(f"{at}/approve", {"credential": {"challenge": asked["challenge"]}}).status_code == 403
 
@@ -636,7 +636,7 @@ def test_nothing_unknown_and_nothing_long_is_taken(me: Visitor) -> None:
 def test_the_past_stays_put_while_a_visitor_looks(world: World) -> None:
     clock = Clock()
     with running(clock=clock, requests_per_minute=100_000) as other:
-        me = other.visitor()
+        me = other.visitor(others=True)
         before = me.get(path("palm-grove", "chain-results"))
         clock.pass_(hours=9)
         assert me.get(path("palm-grove", "chain-results")) == before
@@ -725,7 +725,7 @@ def test_making_the_summaries_now_waits_for_their_time_and_then_counts_every_bus
     clock = Clock()
     with running(clock=clock) as world:
         clock.now = datetime(2026, 12, 23, 20, 30, tzinfo=UTC)  # half past midnight in Dubai: none is due yet
-        me = world.visitor()
+        me = world.visitor(others=True)
         early = me.post("summaries/make")
         assert (early.status_code, early.json()) == (409, {"detail": "demo.not_yet"})
         clock.now = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)

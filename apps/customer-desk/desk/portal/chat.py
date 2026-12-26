@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
@@ -21,14 +21,14 @@ from pydantic import Field
 
 from desk import api
 from desk.chat import Choice, Place, Refused
-from desk.chat_facts import Facts, Known, gather
+from desk.chat_facts import Facts, Known
 from desk.limits import LimitError
 from desk.portal import state
-from desk.portal.live import chains, mail, pages, team
+from desk.portal.live import chains, pages, team, waits
 from desk.portal.live.common import Body, Credential, Empty, Id, Json
 from desk.portal.live.crew import ChatDoors, NoDoors, tasks
 from desk.portal.live.roles import WORKERS, mission_of
-from desk.portal.samples import LIVE, SAMPLES, daily, story_of, views
+from desk.portal.samples import LIVE, SAMPLES, daily, shown_on, story_of, views
 from desk.store import Row, Tx, stamp
 from desk.words import cleaned
 from desk.world import Mine, W, World
@@ -58,6 +58,7 @@ _REFUSED = {
     "email.unknown": "I could not find that email.",
     "email.not_preparable": "No reply may be prepared for that email, so it stays with you.",
     "ask.busy": "That agent already has five tasks waiting.",
+    "setup.unfinished": "The set-up is not finished yet. After it I can start the agents.",
     "run.agent_off": "That agent is switched off. You can switch it on on the Agents tab.",
     "run.workspace_off": "The project's agents are paused. You can switch them on on the Agents tab.",
 }
@@ -96,12 +97,20 @@ def _figure(value: Json) -> str:
     return str(value.get("value", "not known"))
 
 
+_HEALTH = {"ok": "all good", "warn": "needs a look", "alert": "urgent"}  # as the pages say it
+
+
+def _look(lines: Iterable[Json]) -> tuple[str, ...]:
+    """The businesses a page does not call all good, so that no answer calls them fine."""
+    return tuple(line["name"] for line in lines if line["health"] != "ok")
+
+
 def sample_facts(tx: Tx, desk_id: str, slug: str, now: datetime) -> list[Known]:
     """One sample business as facts: its line, its Overview, its agents, what waits and what they learned."""
     told = story_of(tx, desk_id, slug, now)
     line, team_page = views.summary(told), views.agents(told)
     name = line["name"]
-    health = {"ok": "all good", "warn": "needs a look", "alert": "urgent"}.get(line["health"], "unknown")
+    health = _HEALTH.get(line["health"], "unknown")
 
     def known(part: str, text: str, where: str) -> Known:
         return Known(f"{slug}{part}", text, where, SAMPLE_KIND)
@@ -159,34 +168,34 @@ def _team_facts(tx: Tx, desk_id: str) -> list[Known]:
     return found
 
 
+def _businesses(every: list[Json], wait: waits.Waits) -> str:
+    """How many businesses there are and how each stands, for the Board's chat."""
+    each = "; ".join(f"{one['name']} ({one['summary']}): {_HEALTH[one['health']]}" for one in every)
+    many = "1 business" if len(every) == 1 else f"{len(every)} businesses"
+    text = (
+        f"This is the Board's chat. The owner has {many} here: {each}. A business that needs a look is not "
+        f"fine: say that it needs a look. The desk, its emails, orders, website, files and costs belong to "
+        f"{pages.NAME}, where the agents work. What waits for the owner there: {wait.total} in all, of which "
+        f"{wait.emails} emails left to a person, {wait.severe} of them severe."
+    )
+    return text if len(every) == 1 else f"{text} The others are samples to tell about."
+
+
 def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str, str], Facts]:
     def facts(tx: Tx, desk_id: str, question: str) -> Facts:
         now = clock()
         if scope in SAMPLES:
-            return Facts(tuple(sample_facts(tx, desk_id, scope, now)))
-        here = [*gather(tx, desk_id, question).known, *_team_facts(tx, desk_id)]
+            line = views.summary(story_of(tx, desk_id, scope, now))
+            return Facts(tuple(sample_facts(tx, desk_id, scope, now)), _look([line]))
+        here = [*waits.known(tx, desk_id, question), *_team_facts(tx, desk_id)]
+        own = pages.project(tx, desk_id, now)
         if scope != BOARD:
-            return Facts(tuple(here))
-        waits = mail.waiting(tx, desk_id)
-        every = [
-            f"{line['name']} ({line['summary']})"
-            for line in [
-                pages.project(tx, desk_id, now),
-                *(sample.project(now) for sample in SAMPLES.values()),
-            ]
-        ]
-        about = Known(
-            "businesses",
-            f"This is the Board's chat, for all {len(every)} businesses: {'; '.join(every)}. The desk, its "
-            f"emails, "
-            f"orders, website, files and costs belong to {pages.NAME}, where the agents work: "
-            f"{waits['waiting']} of its emails wait for a person, {waits['severe']} of them severe. "
-            "The others are samples to tell about.",
-            "All businesses", "report",
-        )  # fmt: skip
-        return Facts(
-            (about, *here, *(one for slug in SAMPLES for one in sample_facts(tx, desk_id, slug, now)))
-        )
+            return Facts(tuple(here), _look([own]))
+        slugs = shown_on(tx, desk_id)
+        every = [own, *(views.summary(story_of(tx, desk_id, slug, now)) for slug in slugs)]
+        about = Known("businesses", _businesses(every, waits.waits(tx, desk_id)), "All businesses", "report")
+        others = [one for slug in slugs for one in sample_facts(tx, desk_id, slug, now)]
+        return Facts((about, *here, *others), _look(every))
 
     return facts
 

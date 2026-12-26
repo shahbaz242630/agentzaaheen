@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from desk.portal import chat
-from desk.portal.live import agents, folders, mail, pages, proposals, scout
+from desk.portal.live import agents, folders, journey, mail, pages, proposals, scout
 from desk.portal.live.pages import cards, home_items, project
 
 __all__ = ["cards", "home_items", "project", "register"]
@@ -18,5 +18,5 @@ __all__ = ["cards", "home_items", "project", "register"]
 
 def register(app: FastAPI) -> None:
     """The routes only the live business has, and the chat's."""
-    for part in (agents, scout, mail, proposals, pages, folders, chat):
+    for part in (journey, agents, scout, mail, proposals, pages, folders, chat):
         part.register(app)

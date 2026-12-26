@@ -48,7 +48,7 @@ def agree(me: Visitor, path: str, body: dict[str, Any], ask: str | None = None) 
 
 def test_no_answer_holds_a_key_or_a_real_address() -> None:
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(others=True)
         for path in READS:
             answer = me.http.get(f"/api/{path}")
             assert answer.status_code == 200, path
@@ -62,7 +62,7 @@ def test_no_answer_holds_a_key_or_a_real_address() -> None:
 
 def test_the_set_up_is_filled_for_every_business() -> None:
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(others=True)
         names = {one["id"]: one["name"] for one in me.get("workspaces")}
         projects = me.get("connections")["projects"]
         assert {one["slug"]: one["name"] for one in projects} == names
@@ -170,7 +170,7 @@ def test_switching_off_is_one_click_and_on_needs_a_yes() -> None:
 def test_the_board_may_do_less_at_once_and_more_after_a_yes() -> None:
     path = "workspaces/trailmate/board-approvals"
     with running() as world:
-        me = world.visitor()
+        me = world.visitor(others=True)
         assert me.post(f"{path}/read", {}).json()["on"] is True
         assert (
             me.post(path, {"on": False, "daily_cap": 5, "kinds": {"chain_result": False}}).status_code == 200

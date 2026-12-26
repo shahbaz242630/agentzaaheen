@@ -7,8 +7,8 @@ it is about and the Board's decision always agree.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
-from datetime import datetime, timedelta
+from collections.abc import Iterator, Sequence
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from desk.portal.samples.daily import line
@@ -202,15 +202,15 @@ def lines(story: Story) -> list[Json]:
     return found
 
 
-def briefings(clock: Clockwork, now: datetime) -> list[Json]:
-    """The lines about the briefing, which is for all projects together."""
+def briefings(clock: Clockwork, now: datetime, days: Sequence[date]) -> list[Json]:
+    """The lines about the briefings of these days, each for all projects together."""
     return [
         written(
             clock.sent_at(day), "briefing_sent", "summaries",
             "Sent the morning briefing to the owner's phone.",
             "It was time for it, and today's had not gone yet.",
         )
-        for day in clock.summary_days(now) if clock.sent_at(day) <= now
+        for day in days if clock.sent_at(day) <= now
     ]  # fmt: skip
 
 

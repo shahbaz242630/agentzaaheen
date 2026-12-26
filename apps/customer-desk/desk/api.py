@@ -61,6 +61,7 @@ from desk.limits import (
 from desk.list_reader import ListReader
 from desk.log import note
 from desk.model import Model
+from desk.portal.live.office import fill_folder
 from desk.repository import Repositories
 from desk.runner import BusyError, Runner
 from desk.scout import Scout
@@ -115,6 +116,8 @@ class StartBody(_Body):
 
     source: Literal["sample", "files", "repository"]
     repository: str | None = Field(default=None, max_length=200)
+    what: Literal["business", "website", "app"] | None = None
+    how: Literal["github", "folder"] | None = None
 
     @model_validator(mode="after")
     def _named(self) -> Self:
@@ -127,6 +130,16 @@ class TeamBody(_Body):
     """The areas the owner says yes to."""
 
     areas: list[str] = Field(min_length=1, max_length=20)
+
+
+class OptionBody(_Body):
+    """The service a pillar is connected with. There is no place for a key: it is a sample."""
+
+    option: str = Field(max_length=40)
+
+
+class NothingBody(_Body):
+    """No wish beyond the address."""
 
 
 class SwitchBody(_Body):
@@ -355,13 +368,17 @@ def _platform_routes(app: FastAPI) -> None:
         return {**abilities.shown(), "repository": world.repositories is not None}
 
 
-def _setup_routes(app: FastAPI) -> None:
+def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
+    """The set-up. ``any_source``: also a visitor's own files or repository, for the engine's tests only."""
+
     def scout(world: World, desk_id: str) -> None:
         world.runner.start(desk_id, Plan(("scout",)))
         _touch(world, desk_id)
 
     @app.post("/api/setup/start", status_code=202)
     async def start(body: StartBody, mine: Mine, world: W) -> None:
+        if body.source != "sample" and not any_source:
+            raise HTTPException(422, "request.invalid")
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
         world.model.check(mine)
@@ -371,7 +388,9 @@ def _setup_routes(app: FastAPI) -> None:
         with world.store.tx() as tx:
             if documents is not None:
                 repository.keep(tx, mine, documents)
-            setup.start(tx, mine, body.source, world.clock())
+            setup.start(tx, mine, body.source, world.clock(), what=body.what, how=body.how)
+            if body.source == "sample":  # its price list comes with it
+                fill_folder(tx, mine, world.clock())
         scout(world, mine)
 
     @app.post("/api/setup/scout", status_code=202)
@@ -390,6 +409,8 @@ def _setup_routes(app: FastAPI) -> None:
         with world.store.tx() as tx:
             setup.approve_team(tx, mine, body.areas, world.clock())
 
+    _pillar_routes(app)
+
     @app.post("/api/setup/finish", status_code=204)
     async def finish(mine: Mine, world: W) -> None:
         with world.store.tx() as tx:
@@ -406,6 +427,26 @@ def _setup_routes(app: FastAPI) -> None:
             )
             setup.skip(tx, mine, world.clock())
 
+
+def _pillar_routes(app: FastAPI) -> None:
+    @app.post("/api/setup/pillars", status_code=204)
+    async def connect_rest(body: NothingBody, mine: Mine, world: W) -> None:
+        del body
+        with world.store.tx() as tx:
+            setup.connect_rest(tx, mine, world.clock())
+
+    @app.post("/api/setup/pillars/{pillar}", status_code=204)
+    async def connect_one(pillar: str, body: OptionBody, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            setup.connect_pillars(tx, mine, {pillar: body.option}, world.clock())
+
+    @app.post("/api/setup/others", status_code=204)
+    async def others(mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            setup.show_others(tx, mine, world.clock())
+
+
+def _switch_routes(app: FastAPI) -> None:
     @app.post("/api/connections/{name}", status_code=204)
     async def connect(name: str, body: SwitchBody, mine: Mine, world: W) -> None:
         with world.store.tx() as tx:
@@ -749,7 +790,7 @@ def first_page_routes(app: FastAPI) -> None:
     _first_desk_routes(app)
     _first_file_routes(app)
     _work_routes(app)
-    _setup_routes(app)
+    _switch_routes(app)
     _chat_routes(app)
 
 
@@ -846,6 +887,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     _file_routes(app)
     _shop_routes(app)
     _platform_routes(app)
+    _setup_routes(app, any_source=first_page)
     if first_page:
         first_page_routes(app)
 

@@ -192,6 +192,12 @@ class Visitor:
         answer: httpx.Response = self.http.post(f"/api/{path}", json={} if body is None else dict(body))
         return answer
 
+    def set_up(self, *, others: bool = False) -> None:
+        """Go past the set-up with everything on, as "Skip, set it up for me" does."""
+        for step in ("skip", "others") if others else ("skip",):
+            if (answer := self.post(f"setup/{step}")).status_code != 204:
+                raise RuntimeError(answer.text)
+
     def desk(self) -> dict[str, Any]:
         desk: dict[str, Any] = self.get("desk")
         return desk
@@ -239,11 +245,20 @@ class World:
     def __init__(self, claude: Claude, settings: Settings, store: Store, clock: Clock, app: Any) -> None:
         self.claude, self.settings, self.store, self.clock, self.app = claude, settings, store, clock, app
 
-    def visitor(self, *, signed_in: bool = True) -> Visitor:
-        """Another browser on the same running app."""
-        visitor = Visitor(TestClient(self.app, base_url=SITE, headers=HEADERS))
+    def visitor(self, *, signed_in: bool = True, set_up: bool = True, others: bool = False) -> Visitor:
+        """Another browser on the same running app: past the set-up, unless a test wants to see it.
+
+        ``others``: with the three sample businesses shown too.
+        """
+        return self._ready(TestClient(self.app, base_url=SITE, headers=HEADERS), signed_in, set_up, others)
+
+    @staticmethod
+    def _ready(http: TestClient, signed_in: bool, set_up: bool, others: bool) -> Visitor:
+        visitor = Visitor(http)
         if signed_in and visitor.sign_in().status_code != 204:
             raise RuntimeError("could not sign in")
+        if signed_in and set_up:
+            visitor.set_up(others=others)
         return visitor
 
 
@@ -282,13 +297,10 @@ def running(
         world = World(claude, settings, kept, clock, app)
         portal = first.portal
 
-        def visitor(*, signed_in: bool = True) -> Visitor:
+        def visitor(*, signed_in: bool = True, set_up: bool = True, others: bool = False) -> Visitor:
             http = TestClient(app, base_url=SITE, headers=HEADERS)
             http.portal = portal  # the same event loop as the app's own tasks
-            made = Visitor(http)
-            if signed_in and made.sign_in().status_code != 204:
-                raise RuntimeError("could not sign in")
-            return made
+            return world._ready(http, signed_in, set_up, others)
 
         world.visitor = visitor  # type: ignore[method-assign]  # shares the first browser's loop
         yield world

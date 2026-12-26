@@ -85,7 +85,7 @@ def test_dropping_a_call_does_not_write_down_its_worst_case(path: str) -> None:
 
 def test_skipping_the_scout_settles_its_call_too() -> None:
     with running(Claude(turns=[ANSWER], wait=0.3)) as world:
-        me = world.visitor()
+        me = world.visitor(set_up=False)
         me.post("setup/start", {"source": "sample"})
         until(lambda: len(world.claude.requests) == 1)
         assert me.post("setup/skip").status_code == 204
@@ -366,6 +366,7 @@ def test_free_runs_are_counted_and_a_reset_gives_none_back() -> None:
         me = world.visitor()
         me.work("website")
         me.post("desk/reset")
+        me.set_up()
         me.work("report")
         answer = me.post("run", {"job": "report"})
         assert (answer.status_code, answer.json()) == (429, {"detail": "limit.desk"})

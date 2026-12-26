@@ -24,8 +24,7 @@ FIRST_PAGE = {
     ("POST", "/api/proposals/{proposal_id}/turn-down"), ("POST", "/api/emails"),
     ("POST", "/api/emails/{email_id}/prepare"), ("POST", "/api/emails/{email_id}/handled"),
     ("POST", "/api/emails/{email_id}/not-important"), ("POST", "/api/lessons/{lesson_id}"),
-    ("POST", "/api/setup/start"), ("POST", "/api/setup/scout"), ("POST", "/api/setup/team"),
-    ("POST", "/api/setup/finish"), ("POST", "/api/setup/skip"), ("POST", "/api/connections/{name}"),
+    ("POST", "/api/connections/{name}"),
     ("POST", "/api/desk/chat"), ("POST", "/api/desk/chat/clear"),
 }  # fmt: skip
 

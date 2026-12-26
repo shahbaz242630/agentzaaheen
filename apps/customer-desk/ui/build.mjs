@@ -42,7 +42,18 @@ const SWAPPED = new Map(
 const PATCHED = new Map(
   [
     // Home opens on its projects, not on an empty page.
-    ["components/BoardView.tsx", [["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")']]],
+    ["components/BoardView.tsx", [
+      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")'],
+      // What waits is one number everywhere, so Home counts replies and lessons too (ui/src/homeCounts.ts).
+      ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useSettings } from "../settings";'],
+      ["useEach(workspaces, api.emailsWaiting)", "useEach(workspaces, emailsAndReplies)"],
+      ["useEach(workspaces, readChainResults)", "useEach(workspaces, resultsAndLessons)"],
+    ]],
+    ["components/HomeSections.tsx", [
+      ["1 result in ${w.name} is waiting", "1 result or lesson in ${w.name} is waiting"],
+      ["results in ${w.name} are waiting", "results and lessons in ${w.name} are waiting"],
+      ["High priority or severe, with no reply approved and not marked dealt with", "Left to you, or with a reply that waits for your yes"],
+    ]],
     ["components/AppShell.tsx", [
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],

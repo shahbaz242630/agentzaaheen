@@ -48,7 +48,7 @@ def test_an_answer_names_its_sources_and_is_kept_with_its_own_chat() -> None:
 
 def test_the_board_knows_every_business_and_a_project_only_its_own() -> None:
     claude = Claude(turns=[say("All is well.", ("trailmate:revenue",))])
-    with desk(claude) as (_, me):
+    with desk(claude, others=True) as (_, me):
         answer = ask(me, "How is revenue this week?", BOARD)
         assert answer["from_sample"]  # it rests on a sample business
         names = [sample.ID for sample in SAMPLES.values()]
@@ -92,7 +92,7 @@ def test_work_nobody_asked_for_is_only_a_card_that_the_person_answers() -> None:
 
 def test_no_agent_works_in_a_sample_business() -> None:
     claude = Claude(turns=[say("I am starting it.", do="start", job="everything")])
-    with desk(claude) as (_, me):
+    with desk(claude, others=True) as (_, me):
         before = frozen(me)
         answer = ask(me, "Start the work now", "workspaces/trailmate/chat")
         assert "sample business" in answer["answer"]
