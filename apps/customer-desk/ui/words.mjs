@@ -11,6 +11,9 @@ const RUNS_NOT = "This business is a sample: its agents do not run here.";
 const again = (after) => [`  }, [slug]);\n${after}`, `  }, [slug, useFresh()]);\n${after}`];
 
 export const WORDS = {
+  "components/SiteAddressPanel.tsx": [
+    ["No site address yet: the dashboard opens only on this computer.", "No site address yet."],
+  ],
   // The real chat starts with the private model on the owner's own server. In the demo that one is not connected,
   // so the box starts with the first model that can answer: Claude, shown as the cloud model it is.
   "components/ChatPanel.tsx": [

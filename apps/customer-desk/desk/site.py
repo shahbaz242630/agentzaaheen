@@ -130,7 +130,7 @@ def answer(tx: Tx, desk_id: str, path: str) -> tuple[int, str]:
         parts += [
             f'<article class="post"><h2>{escape(row["title"])}</h2>{_paragraphs(row["body"])}</article>'
             for row in posts(tx, desk_id)
-        ]
+        ] or ["<p>No news yet.</p>"]
     return 200, _html(page["title"], "".join(parts), known, path)
 
 
