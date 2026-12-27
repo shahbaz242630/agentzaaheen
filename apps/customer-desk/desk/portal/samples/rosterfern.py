@@ -760,7 +760,7 @@ BUSINESS = Business(
                 "No card is asked for.\n",
             },
             blocked=("keys/billing.env",),
-            passages=(When(0, "05:22"), When(0, "21:42"), When(1, "07:46")),
+            passages=(When(0, "05:22"), When(0, "21:42"), When(1, "05:22")),
         ),
     ),
     slips=(
