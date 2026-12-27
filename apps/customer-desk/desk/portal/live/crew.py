@@ -28,7 +28,7 @@ from desk.limits import LimitError
 from desk.log import note
 from desk.model import ModelError
 from desk.portal import state
-from desk.portal.live import answers, chains, looks, notes, team, waits
+from desk.portal.live import answers, chains, looks, notes, progress, team, waits
 from desk.portal.live.answers import Outcome
 from desk.portal.live.office import fill_folder
 from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
@@ -263,6 +263,8 @@ class Crew:
             if not waiting:
                 return None
             task = {**waiting[-1], "state": "running", "started_at": stamp(self._world.clock())}
+            if task["chain"] is not None:  # a round's page follows its steps
+                task["trail"] = progress.begin(tx, desk_id, BY_ROLE[task["role"]])
             _keep(tx, desk_id, task)
             return task
 
@@ -281,6 +283,8 @@ class Crew:
                 "finished_at": stamp(self._world.clock()), "outcome": "done" if outcome.done else "failed",
                 "code": code, "seen": task["role"] == SCOUT,
             }  # fmt: skip
+            if "trail" in task:
+                ended["trail"] = progress.end(tx, task["trail"])
             _keep(tx, desk_id, ended)
             if task["by"] == "schedule":
                 chains.keep_result(tx, desk_id, ended, None, self._world.clock())
@@ -558,7 +562,10 @@ def settle(tx: Tx, desk_id: str, world: World) -> None:
         if task["state"] not in {"queued", "running"}:
             continue
         try:
-            _keep(tx, desk_id, {**task, "state": "failed", "code": "task.interrupted", "finished_at": at})
+            closed = {**task, "state": "failed", "code": "task.interrupted", "finished_at": at}
+            if "trail" in task:
+                closed["trail"] = progress.end(tx, task["trail"])
+            _keep(tx, desk_id, closed)
             if (run := task["chain"]) is not None:
                 chains.ran(tx, desk_id, run["id"], "stopped", int(run["step"]), world.clock())
         except HTTPException as exc:  # no room for the note: the page is read all the same

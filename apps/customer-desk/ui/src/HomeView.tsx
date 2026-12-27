@@ -15,7 +15,8 @@ import { openPlace, pointAt } from "./guideState";
 import { useHeld } from "./held";
 import { LIVE } from "./guideSteps";
 import { useTell } from "./homeTells";
-import { canRun, Mark, putRight, RoundActions, ShowOthers, Steps, stoppedWords, titleOf, unread } from "./RoundStrip";
+import { Doing, RoundLine, useDoing } from "./RoundProgress";
+import { canRun, Mark, putRight, RoundActions, ShowOthers, stoppedWords, titleOf, unread } from "./RoundStrip";
 import { Pic, Tick } from "./SetupParts";
 import { roleOf } from "./setupRoles";
 import { type Area, type Mate, type Round, type Setup, useHasRun, useSetup } from "./setupState";
@@ -41,6 +42,7 @@ export function BoardView(props: Props) {
         <div className="home-part">
           <h2 className="text-[15px] font-semibold text-ink">{LIVE}</h2>
           <p className="mt-0.5 text-[13px] text-body">Your agents work for this business. {setup.samples.filter((one) => one.added).length === 1 ? "The other one is a sample" : "The others are samples"} to look at.</p>
+          <RoundLine round={setup.round} />
         </div>
         {/* A phone's strip has room for one button, so the rest stands here. */}
         <div className="home-part min-[860px]:hidden">
@@ -109,8 +111,8 @@ function Head({ setup }: { setup: Setup }) {
         </h1>
         <p className="mt-1 max-w-[62ch] text-[13.5px] text-body">{held !== null && round.state !== "done" ? held : now(round)}</p>
       </div>
-      {round.state === "working" && <Steps at={round.step} of={round.steps} />}
       <RoundActions setup={setup} />
+      <RoundLine round={round} />
     </section>
   );
 }
@@ -204,6 +206,7 @@ function stateOf(mate: Mate, team: readonly Mate[], round: Round): State {
 
 function Team({ setup }: { setup: Setup }) {
   const team = setup.team.filter((one) => one.on);
+  const doing = useDoing(setup.round);
   return (
     <Part
       title="Your team"
@@ -227,7 +230,11 @@ function Team({ setup }: { setup: Setup }) {
               <Pic icon={agentIcon(roleOf(one.area))} done={state === "done"} />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-ink">{one.agent}</span>
-                <span className="block text-[13px] text-muted">{one.what}</span>
+                {state === "working" && doing?.agent === one.agent ? (
+                  <Doing round={setup.round} own className="text-[13px]" />
+                ) : (
+                  <span className="block text-[13px] text-muted">{one.what}</span>
+                )}
               </span>
               <span
                 className={`flex shrink-0 items-center gap-1.5 text-[13px] ${state === "done" ? "text-ok" : state === "working" ? "font-medium text-brand-ink" : "text-muted"}`}
