@@ -148,6 +148,10 @@ export async function openStep(n: number): Promise<boolean> {
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }
     point(box);
+  } else if ("home" in go) {
+    if ((await openPlace("Home")) === null) return false;
+    const part = await settled(go.home);
+    if (part !== null) point(part);
   } else {
     if ((await openPlace(go)) === null) return false;
     const part = go.part === undefined ? null : await settled(go.part);

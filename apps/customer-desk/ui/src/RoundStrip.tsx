@@ -1,4 +1,4 @@
-// One slim line over the app about the team's round: ready, at work, or what it did in the real numbers.
+// One slim line over the app (on Home the page itself says it, HomeView) about the team's round: ready, at work, or what it did in the real numbers.
 import { Check, ChevronRight, Play, Store, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
@@ -7,8 +7,9 @@ import { BUTTON, BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/con
 import { notDone } from "./demoWords";
 import { openPlace } from "./guideState";
 import { LIVE } from "./guideSteps";
+import { useHomeTells } from "./homeTells";
 import { SETUP_MOVED, useRounds } from "./live";
-import { type Round, forgetSetup, readSetup, useSetup } from "./setupState";
+import { type Round, type Setup, forgetSetup, readSetup, useSetup } from "./setupState";
 import { useSignedIn } from "./signedIn";
 
 const LOOK_MS = 1500; // while the team works, beside what the server tells by itself
@@ -40,8 +41,6 @@ export function RoundStrip() {
 function Strip() {
   const rounds = useRounds();
   const setup = useSetup();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
   const working = setup?.round.state === "working";
 
   useEffect(() => {
@@ -62,8 +61,47 @@ function Strip() {
     };
   }, [working]);
 
-  if (setup == null || setup.stage !== "workspace") return null;
+  const atHome = useHomeTells();
+  if (setup == null || setup.stage !== "workspace" || atHome) return null;
+  const { round } = setup;
+  if (!canRun(round)) return null;
+  return (
+    <section
+      aria-label="Your team's round"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 text-[13px] text-body"
+    >
+      <Mark state={round.state} />
+      <div role="status" className="min-w-0 flex-1 basis-52">
+        <strong className="font-semibold text-ink">{titleOf(round)}</strong> {saidOf(round)}
+      </div>
+      {round.state === "working" && <Steps at={round.step} of={round.steps} />}
+      <RoundActions setup={setup} />
+    </section>
+  );
+}
+
+// Nothing here to run: the visitor took the full round away before it ever ended.
+export const canRun = (round: Round) => round.chain_id !== null || round.state === "done";
+
+export function titleOf(round: Round): string {
+  if (round.state === "working") return `${round.agent ?? "Your team"} is at work.`;
+  if (round.state === "failed") return "Your team stopped before the end.";
+  return round.state === "done" ? "Your team is done." : "Your team is ready.";
+}
+
+function saidOf(round: Round): string {
+  if (round.state === "working") return `Step ${String(Math.max(1, round.step))} of ${String(round.steps)}`;
+  if (round.state === "failed") return "What is already done stays.";
+  if (round.state === "never") return "The agents work one after the other, and the Board checks each draft.";
+  const did = didWords(round);
+  return did.length > 0 ? `${did.join(", ")}.` : "Nothing new was found.";
+}
+
+// What the owner may do about the round now, and what went wrong with it.
+export function RoundActions({ setup }: { setup: Setup }) {
   const { round, others } = setup;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
   async function act(step: () => Promise<unknown>) {
     setBusy(true);
@@ -77,7 +115,6 @@ function Strip() {
     setBusy(false);
   }
   const chain = round.chain_id;
-  if (chain === null && round.state !== "done") return null; // nothing here to run
   const run = () => void act(() => api.runChain("desert-rose", chain ?? ""));
   const review = () => void openPlace({ project: LIVE, tab: "Proposals" });
   const showOthers = () =>
@@ -88,59 +125,32 @@ function Strip() {
       await openPlace("Home");
     });
 
-  const did = didWords(round);
+  if (round.state === "working" || !canRun(round)) return null;
   return (
-    <section
-      aria-label="Your team's round"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 text-[13px] text-body"
-    >
-      <Mark state={round.state} />
-      <div role="status" className="min-w-0 flex-1 basis-52">
-        {round.state === "never" && (
-          <Said title="Your team is ready.">The agents work one after the other, and the Board checks each draft.</Said>
-        )}
-        {round.state === "working" && (
-          <Said title={`${round.agent ?? "Your team"} is at work.`}>
-            Step {Math.max(1, round.step)} of {round.steps}
-          </Said>
-        )}
-        {round.state === "failed" && <Said title="Your team stopped before the end.">What is already done stays.</Said>}
-        {round.state === "done" && (
-          <Said title="Your team is done.">{did.length > 0 ? `${did.join(", ")}.` : "Nothing new was found."}</Said>
-        )}
-        {problem !== null && <span className="block text-alert">{problem}</span>}
-      </div>
-      {round.state === "working" && <Steps at={round.step} of={round.steps} />}
-      {round.state !== "working" && (
-        <div className="flex flex-wrap gap-2">
-          {round.state === "done" ? (
-            <Action onClick={review}>
-              Review
-              <ChevronRight className="size-4" aria-hidden="true" />
-            </Action>
-          ) : (
-            <Action onClick={run} busy={busy}>
-              <Play className="size-4" aria-hidden="true" />
-              {round.state === "failed" ? "Run again" : "Run now"}
-            </Action>
-          )}
-          {round.state === "done" && !others && (
-            <Action onClick={showOthers} busy={busy} plain>
-              <Store className="size-4" aria-hidden="true" />
-              See it with four businesses
-            </Action>
-          )}
-        </div>
+    <div className="flex flex-wrap items-center gap-2">
+      {problem !== null && (
+        <p role="alert" className="basis-full text-[13px] text-alert">
+          {problem}
+        </p>
       )}
-    </section>
-  );
-}
-
-function Said({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <>
-      <strong className="font-semibold text-ink">{title}</strong> {children}
-    </>
+      {round.state === "done" ? (
+        <Action onClick={review}>
+          Review
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </Action>
+      ) : (
+        <Action onClick={run} busy={busy} mark="run">
+          <Play className="size-4" aria-hidden="true" />
+          {round.state === "failed" ? "Run again" : "Run now"}
+        </Action>
+      )}
+      {round.state === "done" && !others && (
+        <Action onClick={showOthers} busy={busy} plain>
+          <Store className="size-4" aria-hidden="true" />
+          See it with four businesses
+        </Action>
+      )}
+    </div>
   );
 }
 
@@ -148,14 +158,16 @@ interface ActionProps {
   onClick: () => void;
   busy?: boolean;
   plain?: boolean;
+  mark?: string; // what the guide finds it by
   children: ReactNode;
 }
 
-function Action({ onClick, busy = false, plain = false, children }: ActionProps) {
+function Action({ onClick, busy = false, plain = false, mark, children }: ActionProps) {
   return (
     <button
       type="button"
       disabled={busy}
+      data-demo={mark}
       onClick={onClick}
       className={`${plain ? BUTTON : BUTTON_PRIMARY} min-h-9 whitespace-nowrap`}
     >
@@ -164,7 +176,7 @@ function Action({ onClick, busy = false, plain = false, children }: ActionProps)
   );
 }
 
-function Mark({ state }: { state: Round["state"] }) {
+export function Mark({ state }: { state: Round["state"] }) {
   const shape = "size-4 shrink-0 max-[859.98px]:hidden";
   if (state === "done") return <Check className={`${shape} text-ok`} strokeWidth={2.4} aria-hidden="true" />;
   if (state === "failed") return <TriangleAlert className={`${shape} text-warn`} aria-hidden="true" />;
@@ -176,7 +188,7 @@ function Mark({ state }: { state: Round["state"] }) {
 }
 
 // The steps as short bars: done, at work, still to come.
-function Steps({ at, of }: { at: number; of: number }) {
+export function Steps({ at, of }: { at: number; of: number }) {
   return (
     <span className="flex min-h-9 items-center gap-1" aria-hidden="true">
       {Array.from({ length: of }, (_, n) => (

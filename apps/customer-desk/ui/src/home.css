@@ -1,0 +1,75 @@
+/* Home: one framed window like the set-up's, its parts under each other on one left edge. */
+.home-window {
+  max-width: 66rem;
+  overflow: clip;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow:
+    0 1px 2px rgb(24 34 74 / 0.04),
+    0 18px 40px -18px rgb(24 34 74 / 0.18);
+}
+[data-theme="dark"] .home-window {
+  box-shadow: none;
+}
+.home-part,
+.home-real {
+  padding: 1.125rem 1.25rem;
+}
+.home-part + .home-part,
+.home-part + .home-real,
+.home-real + .home-part {
+  border-top: 1px solid var(--color-line);
+}
+
+/* The five areas: beside each other where all five have room, else one under the other. */
+.home-areas {
+  display: grid;
+  gap: 0.5rem;
+}
+.home-area {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  text-align: left;
+}
+.home-area-says {
+  margin-left: auto;
+  text-align: right;
+}
+@container (min-width: 40rem) {
+  .home-areas {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .home-area {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 0.75rem 0.625rem 0.75rem 0.75rem;
+  }
+  .home-area-says {
+    margin-top: auto;
+    margin-left: 0;
+    text-align: left;
+  }
+}
+
+/* The real Home inside the window, its greeting in the window's own size and on one line. */
+.home-real > section > header h1 {
+  font-size: 20px;
+  white-space: nowrap;
+}
+/* Under the round its greeting and figures would say the same again. */
+.home-real-below > section > header {
+  display: none;
+}
+@media (max-width: 859.98px) {
+  .home-part,
+  .home-real {
+    padding: 1rem;
+  }
+}

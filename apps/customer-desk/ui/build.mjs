@@ -31,6 +31,7 @@ const SWAPPED = new Map(
     ["components/ConnectionDetail.tsx", "demoConnection.tsx"],
     ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
     ["components/WorkspaceView.tsx", "WorkspaceView.tsx"], // follows running work
+    ["components/BoardView.tsx", "HomeView.tsx"], // after the set-up: where things stand, the areas, the team
     ["components/homeData.ts", "homeWords.ts"], // Home in two short sentences
     ["components/FoldersPanel.tsx", "FoldersPanel.tsx"], // a place to bring a file
   ].map(([theirs, ours]) => [
@@ -42,9 +43,9 @@ const SWAPPED = new Map(
 // A few words inside a bigger file. The build stops when one is not there exactly so often, so none is lost unseen.
 const PATCHED = new Map(
   [
-    // Home opens on its projects, not on an empty page.
+    // Home opens on its projects, not on an empty page; with one business, on what waits for the owner.
     ["components/BoardView.tsx", [
-      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")'],
+      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>(workspaces.length > 1 ? "projects" : "outstanding")'],
       // What waits is one number everywhere, so Home counts replies and lessons too (ui/src/homeCounts.ts).
       ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useSettings } from "../settings";'],
       ["useEach(workspaces, api.emailsWaiting)", "useEach(workspaces, emailsAndReplies)"],

@@ -1,13 +1,13 @@
 // "Start here": the steps a judge is led through. Change, add or reorder them here; nothing else knows them.
 //
 // `go`: the place "Show me" opens, by the names the menu and the tabs show. `part`: what it then scrolls to there,
-// the first of these that is on the page (none yet: only the tab opens). `ask` puts a question in the chat box on
+// the first of these that is on the page (none yet: only the tab opens). `home`: the same for a part of Home. `ask` puts a question in the chat box on
 // Home instead; the judge sends it. `done`: the call the page makes when the step really happened (method and
 // address), which ticks it. A step without one is only for looking, so opening it ticks it.
 export interface Step {
   title: string;
   text: string;
-  go: { project: string; tab: string; part?: readonly string[] } | { ask: string };
+  go: { project: string; tab: string; part?: readonly string[] } | { home: readonly string[] } | { ask: string };
   done?: RegExp;
 }
 
@@ -18,7 +18,7 @@ export const STEPS: readonly Step[] = [
   {
     title: "Run the team",
     text: "Desert Rose Trading has a team of agents. Press Run now and they work one after the other.",
-    go: { project: LIVE, tab: "Agents", part: ['button[aria-label^="Run now"]', "#chain-list"] },
+    go: { home: ['button[data-demo="run"]', 'section[aria-label="Your team\'s round"]'] },
     done: at("(?:agents/[^/]+/ask|chains/[^/]+/run)"),
   },
   {

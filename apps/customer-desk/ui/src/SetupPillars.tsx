@@ -1,19 +1,13 @@
 // Step 4: the five areas a business connects. Each opens in this same place and comes back here with its tick.
-import { Activity, ChevronRight, CodeXml, CreditCard, type LucideIcon, Mail, PenLine, Plug } from "lucide-react";
+import { ChevronRight, Plug } from "lucide-react";
 import { useState } from "react";
 
+import { areaIcon } from "./areaIcons";
 import type { Pillar } from "./setupApi";
 import { Connector } from "./SetupConnector";
 import { type Act, Body, Foot } from "./SetupFrame";
 import { Connected, Pic } from "./SetupParts";
 
-const ICON: Record<string, LucideIcon> = {
-  communication: Mail,
-  monitoring: Activity,
-  code: CodeXml,
-  content: PenLine,
-  payments: CreditCard,
-};
 const nameOf = (pillar: Pillar) => pillar.options.find((one) => one.id === pillar.connected)?.name ?? pillar.connected;
 
 interface Props {
@@ -48,7 +42,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
       <Connector
         key={shown.id}
         pillar={shown}
-        icon={ICON[shown.id] ?? Plug}
+        icon={areaIcon(shown.id)}
         busy={busy !== null}
         problem={problem}
         onBack={() => {
@@ -93,7 +87,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
       >
         <ul className="divide-y divide-line overflow-hidden rounded-[10px] border border-line">
           {pillars.map((one) => {
-            const Icon = ICON[one.id] ?? Plug;
+            const Icon = areaIcon(one.id);
             const done = one.connected !== null;
             const still = seen.includes(one.id);
             const after = connected.filter((id) => !seen.includes(id)).indexOf(one.id) * 90; // several: one after the other
