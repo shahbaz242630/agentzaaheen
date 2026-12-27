@@ -147,7 +147,12 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
   }, [change]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-canvas"
+      onMouseDown={(event) => {
+        if (event.detail > 1) event.preventDefault(); // the second of two quick clicks marks no words
+      }}
+    >
       {at !== "welcome" && <Top />}
       {at !== "welcome" && <Line at={at} part={parts[at]} />}
       {at === "welcome" && (

@@ -42,6 +42,10 @@ export function BoardView(props: Props) {
           <h2 className="text-[15px] font-semibold text-ink">{LIVE}</h2>
           <p className="mt-0.5 text-[13px] text-body">Your agents work for this business. {setup.samples.filter((one) => one.added).length === 1 ? "The other one is a sample" : "The others are samples"} to look at.</p>
         </div>
+        {/* A phone's strip has room for one button, so the rest stands here. */}
+        <div className="home-part min-[860px]:hidden">
+          <RoundActions setup={setup} />
+        </div>
         <Areas setup={setup} />
         <Team setup={setup} />
       </div>
@@ -50,7 +54,7 @@ export function BoardView(props: Props) {
   return (
     <div className="home-window">
       <Head setup={setup} />
-      {setup.round.state === "done" && <Did round={setup.round} />}
+      {setup.round.state === "done" && <Did round={setup.round} team={setup.team} />}
       <Several ran={hasRun} />
       <Areas setup={setup} />
       <Team setup={setup} />
@@ -112,7 +116,8 @@ function Head({ setup }: { setup: Setup }) {
 }
 
 // What the round did, in the numbers the project's own pages show.
-function Did({ round }: { round: Round }) {
+function Did({ round, team }: { round: Round; team: readonly Mate[] }) {
+  const checked = round.website_faults > 0 || team.some((one) => one.on && one.area === "website");
   const drafts = round.replies_waiting + round.posts_waiting;
   const figures = [
     { n: round.emails_read, name: round.emails_read === 1 ? "email read" : "emails read" },
@@ -121,7 +126,7 @@ function Did({ round }: { round: Round }) {
       n: round.left_to_you,
       name: round.emails_read === 0 && round.left_to_you > 0 ? unread(round.left_to_you).replace(/^\d+ /, "") : round.left_to_you === 1 ? "email left to you" : "emails left to you",
     },
-    { n: round.website_faults, name: `${round.website_faults === 1 ? "website fault found" : "website faults found"}${putRight(round)}` },
+    { n: checked ? round.website_faults : "–", name: !checked ? "website not checked: no agent for it" : `${round.website_faults === 1 ? "website fault found" : "website faults found"}${putRight(round)}` },
   ];
   return (
     <Part title="What was done">

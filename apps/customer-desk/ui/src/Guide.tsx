@@ -28,6 +28,7 @@ export function Guide() {
     setFound({ shown: now, round });
   };
   const at = steps.includes(kept) ? kept : (steps[0] ?? 0);
+  const again = round === "done" || round === "failed"; // so the button says
   const done = ticks.filter((n) => steps.includes(n));
   const step = STEPS[at];
   if (!signedIn || !inWorkspace || !open || step === undefined) return null;
@@ -73,7 +74,7 @@ export function Guide() {
       >
         {left === undefined && <strong className="font-semibold text-ok">All steps done. Look around as you like. </strong>}
         <strong className="font-semibold text-ink">{step.title}.</strong>{" "}
-        {shown === "lost" ? "This place did not open. Please open it from the menu." : shown === "empty" ? why(round) : <span className={next ? "max-[859.98px]:hidden" : ""}>{step.text}</span>}
+        {shown === "lost" ? "This place did not open. Please open it from the menu." : shown === "empty" ? why(round) : <span className={next ? "max-[859.98px]:hidden" : ""}>{again ? step.text.replace("Run now", "Run again") : step.text}</span>}
       </p>
       <div className="flex shrink-0 gap-2 max-[859.98px]:ml-auto">
         <button
