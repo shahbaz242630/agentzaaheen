@@ -117,7 +117,7 @@ function Head({ setup }: { setup: Setup }) {
 
 // What the round did, in the numbers the project's own pages show.
 function Did({ round, team }: { round: Round; team: readonly Mate[] }) {
-  const checked = round.website_faults > 0 || team.some((one) => one.on && one.area === "website");
+  const checked = round.website_faults > 0 || team.some((one) => one.on && one.area === "website" && wentIn(one, round));
   const drafts = round.replies_waiting + round.posts_waiting;
   const figures = [
     { n: round.emails_read, name: round.emails_read === 1 ? "email read" : "emails read" },
@@ -190,16 +190,21 @@ function Areas({ setup }: { setup: Setup }) {
   );
 }
 
-type State = "ready" | "waits" | "working" | "done";
-const STATE: Record<State, string> = { ready: "Ready", waits: "Waits for its turn", working: "At work", done: "Done" };
+type State = "ready" | "waits" | "working" | "done" | "next";
+const STATE: Record<State, string> = { ready: "Ready", waits: "Waits for its turn", working: "At work", done: "Done", next: "Joins the next round" };
+
+// An agent that was added since the round began did not work in it.
+const wentIn = (mate: Mate, { areas = [] }: Round) => areas.length === 0 || areas.includes(mate.area);
 
 // Where each agent is in the round. The owner may put them in another order: then only the one at work is known.
 function stateOf(mate: Mate, team: readonly Mate[], round: Round): State {
+  if (round.state !== "done" && round.state !== "working") return "ready";
+  if (!wentIn(mate, round)) return "next";
   if (round.state === "done") return "done";
-  if (round.state !== "working") return "ready";
   if (round.agent === mate.agent) return "working";
-  const inOrder = team[round.step - 1]?.agent === round.agent;
-  return inOrder && team.indexOf(mate) < round.step - 1 ? "done" : "waits";
+  const went = team.filter((one) => wentIn(one, round));
+  const inOrder = went[round.step - 1]?.agent === round.agent;
+  return inOrder && went.indexOf(mate) < round.step - 1 ? "done" : "waits";
 }
 
 function Team({ setup }: { setup: Setup }) {

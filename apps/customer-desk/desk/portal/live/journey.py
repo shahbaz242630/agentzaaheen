@@ -112,6 +112,7 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     shown: Json = {
         "state": "never", "step": 0, "steps": steps,
         "agent": None, "chain_id": None if chain is None else chain_id, "reason": None,
+        "areas": [],  # who set out in it: an agent added since did not work in it
         **dict.fromkeys(
             ("emails_read", "replies_waiting", "left_to_you", "website_faults", "faults_left",
              "posts_waiting"),
@@ -122,8 +123,11 @@ def first_round(tx: Tx, desk_id: str) -> Json:
         return shown
     newest = next((one for one in tasks(tx, desk_id) if (one["chain"] or {}).get("id") == chain_id), None)
     at_work = None
+    # Kept with the chain, for its tasks are forgotten in time.
+    went = chain.get("went") or (None if newest is None else newest["chain"].get("roles") or chain["roles"])
+    if went is not None:
+        shown["steps"], shown["areas"] = len(went), [BY_ROLE[role].area for role in went]
     if newest is not None:
-        shown["steps"] = len(newest["chain"].get("roles") or chain["roles"])
         at_work = BY_ROLE[newest["role"]].title if ran["state"] == "running" else None
     wait = waits(tx, desk_id)
     return {

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from desk.portal import live
 from desk.portal.data import empty
+from desk.portal.live import library
 from desk.portal.live.roles import ROLES
 from desk.portal.samples import LIVE, SAMPLES, daily, shown_on, steps, story_of, views
 from desk.portal.samples.parts import Folder
@@ -184,6 +185,12 @@ def _overview(app: FastAPI) -> None:
     async def roles(mine: Mine) -> list[Json]:
         del mine
         return list(ROLES)
+
+    @app.get("/api/agent-list")
+    async def agent_list(mine: Mine) -> Json:
+        """What "Connect more agents" offers. The same for every desk."""
+        del mine
+        return library.shown()
 
     @app.get("/api/workspaces")
     async def every(mine: Mine, world: W) -> list[Json]:

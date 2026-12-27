@@ -76,10 +76,12 @@ def remove(tx: Tx, desk_id: str, chain_id: str) -> None:
 
 
 def ran(  # noqa: PLR0913, PLR0917  # one field each
-    tx: Tx, desk_id: str, chain_id: str, said: str, step: int, now: datetime
+    tx: Tx, desk_id: str, chain_id: str, said: str, step: int, now: datetime, went: list[str] | None = None
 ) -> None:
-    """Note how far a chain's newest run is."""
+    """Note how far a chain's newest run is. ``went``: at its start, the roles that set out."""
     if (chain := one(tx, desk_id, chain_id)) is not None:
+        if went is not None:
+            chain = {**chain, "went": went}
         keep(tx, desk_id, {**chain, "last_run": {"state": said, "step": step, "at": stamp(now)}})
 
 

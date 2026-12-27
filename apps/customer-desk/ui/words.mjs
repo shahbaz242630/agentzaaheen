@@ -140,7 +140,7 @@ export const WORDS = {
       "This takes a minute or two here. You can leave this page.",
     ],
   ],
-  // Agents are chosen in the set-up, so no cards for roles that could not be added.
+  // No cards for roles that could not be added: one box opens the whole list (src/MoreAgents.tsx).
   "components/AgentsPanel.tsx": [
     // The full round goes without an agent that is off, so its steps are read again when one is switched.
     // Whether the project's agents are on: what cannot start then is off and says why (src/whyNot.ts).
@@ -157,6 +157,11 @@ export const WORDS = {
     ['import { EmailDraftGrant } from "./EmailDraftsPanel";\n', ""],
     ["          Set up {name} with the scout\n", `          {${LIVE} ? <>Set up {name} with the scout</> : "What the scout found"}\n`],
     [".filter((r) => !given.has(r.id))\n    .sort(", ".filter(() => false)\n    .sort("],
+    ['import { ScoutPanel } from "./ScoutPanel";', `import { MoreAgents } from "${OURS}/MoreAgents";\nimport { ScoutPanel } from "./ScoutPanel";`],
+    [
+      "                onAdd={() => void act(() => api.giveAgent(slug, role.id))}\n              />\n            </li>\n          ))}\n",
+      "                onAdd={() => void act(() => api.giveAgent(slug, role.id))}\n              />\n            </li>\n          ))}\n          <MoreAgents name={name} live={" + LIVE + "} on={data.enabled} agents={data.agents} roles={roles} busy={busy} problem={problem} onAdd={(one) => void setAgent(one, { enabled: true, cap_minor: one.cap_minor })} />\n",
+    ],
     [
       '"agents.not_allowed": "That is not allowed from here."',
       '"agents.not_allowed": "This role runs on our platform, not in this demo. The agents you see here really work."',

@@ -45,7 +45,7 @@ FIRST = {pillar.id: pillar.options[0].id for pillar in PILLARS}
 SAMPLE = {"source": "sample", "what": "website", "how": "github"}
 ROUND = {
     "state", "step", "steps", "agent", "chain_id", "emails_read", "replies_waiting", "left_to_you",
-    "website_faults", "faults_left", "posts_waiting", "reason",
+    "website_faults", "faults_left", "posts_waiting", "reason", "areas",
 }  # fmt: skip
 
 
