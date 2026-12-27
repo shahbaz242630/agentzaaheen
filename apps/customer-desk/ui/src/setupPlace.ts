@@ -36,18 +36,20 @@ function kept(): { at?: unknown; choice: Partial<Record<keyof Choice, unknown>> 
   }
 }
 
+// Whether a step can be shown: the team only after the scout (or without it, by hand), the areas only after the yes.
+export function canShow(at: unknown, { stage }: SetupState): at is At {
+  if (at === "team") return stage === "team" || stage === "connections";
+  if (at === "connect") return stage === "connections";
+  return at === "welcome" || at === "bring" || at === "scout";
+}
+
+// The step and the choice this tab showed last, also when the judge had gone back. Without them: as far as the server is.
 export function placeOf(setup: SetupState): Place {
   const { at, choice } = kept();
-  const from = setup.brought ?? choice;
+  const from = { ...setup.brought, ...choice };
+  const far = setup.stage === "connections" || setup.stage === "workspace" ? "connect" : setup.stage;
   return {
-    at:
-      setup.stage === "welcome"
-        ? at === "bring" || at === "scout"
-          ? at
-          : "welcome"
-        : setup.stage === "scout" || setup.stage === "team"
-          ? setup.stage
-          : "connect",
+    at: canShow(at, setup) ? at : far,
     choice: {
       what: WHATS.find((one) => one === from.what) ?? FIRST.what,
       how: HOWS.find((one) => one === from.how) ?? FIRST.how,

@@ -46,9 +46,9 @@ const PATCHED = new Map(
   [
     // Home opens on its projects, not on an empty page; with one business, on what waits for the owner.
     ["components/BoardView.tsx", [
-      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>(workspaces.length > 1 ? "projects" : "outstanding")'],
+      ["useState<HomeTab | null>(null)", 'useKeptTab<HomeTab | null>("home", workspaces.length > 1 ? "projects" : "outstanding")'],
       // What waits is one number everywhere, so Home counts replies and lessons too (ui/src/homeCounts.ts).
-      ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useSettings } from "../settings";'],
+      ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";\nimport { useSettings } from "../settings";'],
       ["useEach(workspaces, api.emailsWaiting)", "useEach(workspaces, emailsAndReplies)"],
       ["useEach(workspaces, readChainResults)", "useEach(workspaces, resultsAndLessons)"],
       // Each business with its own team and what waits there (ui/src/Businesses.tsx).
@@ -61,6 +61,14 @@ const PATCHED = new Map(
     ["components/AppShell.tsx", [
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
+    ]],
+    // Its tabs are places in the browser's history too (ui/src/places.ts). A Connect card opens the page anew.
+    ["components/CustomizeView.tsx", [
+      ['import { useEffect, useState } from "react";', 'import { useEffect, useState } from "react";\n\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";'],
+      ["useState<Tab>(", 'useKeptTab<Tab>("customize", '],
+      ["useState<SettingsPart>(", 'useKeptTab<SettingsPart>("settings", '],
+      ["useState<Shelf>(", 'useKeptTab<Shelf>("shelf", '],
+      ['    setTab("connector");\n    setShelf("yours");\n', ""],
     ]],
     ["components/SettingsPanel.tsx", [
       ["confirmed with Windows Hello.", "after your yes."],
