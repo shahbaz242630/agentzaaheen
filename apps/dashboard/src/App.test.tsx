@@ -375,6 +375,21 @@ describe("the UI enforces the API's rules too", () => {
     expect(screen.queryByText("$1,240")).not.toBeInTheDocument();
   });
 
+  it("reads a workspace again after a read that failed", async () => {
+    let broken = true;
+    serve((path) =>
+      path === "/api/workspaces/zaaheen" && broken ? new Response("{}", { status: 502 }) : undefined,
+    );
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
+    await userEvent.click(within(nav).getByRole("button", { name: /Zaaheen/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this workspace");
+    broken = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("tab", { name: /Overview/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Could not load this workspace/)).not.toBeInTheDocument();
+  });
+
   it("refuses a card that never synced but claims a last success", async () => {
     const eva = sample.details.eva;
     const odd = {

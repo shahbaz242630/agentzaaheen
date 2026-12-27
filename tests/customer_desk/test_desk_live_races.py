@@ -398,6 +398,7 @@ def test_a_slow_streamed_answer_is_kept_alive_and_tells_when_it_was_stopped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(chat, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(chat, "REOPEN_SECONDS", 0.01)
     beats, real = [0], Chat.wait
 
     async def counted(self: Chat, desk_id: str, seconds: float) -> bool:

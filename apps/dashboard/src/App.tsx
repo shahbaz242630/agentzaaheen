@@ -23,6 +23,7 @@ import { LogsView } from "./components/LogsView";
 import { OuterSignInNotice } from "./components/OuterSignInNotice";
 import { SignInScreen } from "./components/SignInScreen";
 import { StandbyBanner } from "./components/StandbyBanner";
+import { BUTTON } from "./components/ui/controlStyles";
 import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
 import { OuterSignInEndedContext, useOuterSignInEnded } from "./outerSignIn";
 import { DEFAULT_SETTINGS, SettingsContext } from "./settings";
@@ -147,6 +148,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   const [settings, setSettings] = useState<SettingsValues>(DEFAULT_SETTINGS);
 
   const slug = view.kind === "workspace" ? view.slug : null;
+  const [detailTry, setDetailTry] = useState(0); // "Try again" reads the workspace once more
   const outerEnded = useOuterSignInEnded();
 
   // The browser tab carries the product's name too (white label A3).
@@ -213,7 +215,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     return () => {
       live = false;
     };
-  }, [slug]);
+  }, [slug, detailTry]);
 
   // Home refreshes itself (V1 review, item 3): every minute while it shows, and when the browser tab is shown
   // or focused again. The old figures stay on screen until the new ones arrive (no flicker, and a read that
@@ -440,9 +442,21 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         <>
           {detail.state === "loading" && <p className="text-muted">Loading…</p>}
           {detail.state === "failed" && (
-            <p role="alert" className="text-alert">
-              Could not load this workspace.
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p role="alert" className="text-alert">
+                Could not load this workspace.
+              </p>
+              <button
+                type="button"
+                className={BUTTON}
+                onClick={() => {
+                  setDetail({ state: "loading" });
+                  setDetailTry((count) => count + 1);
+                }}
+              >
+                Try again
+              </button>
+            </div>
           )}
           {detail.state === "ready" && (
             <WorkspaceView

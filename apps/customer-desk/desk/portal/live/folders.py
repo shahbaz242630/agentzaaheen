@@ -17,7 +17,7 @@ from desk.portal.live.crew import tasks
 from desk.portal.live.office import FOLDER, documents, fill_folder, folder_id, folder_on
 from desk.portal.live.roles import BY_ROLE
 from desk.store import Tx, stamp
-from desk.words import item_words, plain_text
+from desk.words import plain_text, search_words
 from desk.world import Mine, W, who_is
 
 MOST_HITS = 20
@@ -194,7 +194,7 @@ def _reading_routes(app: FastAPI) -> None:
     @app.get(HERE + "/folders/{folder}/search")
     async def search(folder: str, mine: Mine, world: W, q: str = "") -> Json:
         mine_only(mine, folder)
-        wanted = item_words(q[:420])
+        wanted = search_words(q[:420])
         if not 1 <= len(wanted) <= 10:
             raise HTTPException(422, "bridge.bad_query")
         who = who_is(world, mine)

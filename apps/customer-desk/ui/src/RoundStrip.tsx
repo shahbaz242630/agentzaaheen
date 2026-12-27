@@ -87,7 +87,7 @@ function Strip() {
       <Mark state={round.state} />
       <div role="status" className="min-w-0 flex-1 basis-40">
         <strong className="font-semibold text-ink">{titleOf(round, held !== null).replace("Your team", `${LIVE}'s team`)}</strong>{" "}
-        <span className={held === null ? "max-[859.98px]:hidden" : ""}>{held ?? saidOf(round)}</span>
+        <span className={held === null && round.state !== "failed" ? "max-[859.98px]:hidden" : ""}>{held ?? saidOf(round)}</span>
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
       <RoundActions setup={setup} slim>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
@@ -105,9 +105,16 @@ export function titleOf(round: Round, held = false): string {
   return held ? "Your team cannot start now." : "Your team is ready.";
 }
 
+const STAYS = "What is already done stays.";
+// Why the round stopped, when the server knows it.
+export function stoppedWords({ reason }: Round): string {
+  if (reason == null) return STAYS;
+  return reason.includes(STAYS) ? reason : `${reason} ${STAYS}`;
+}
+
 function saidOf(round: Round): string {
   if (round.state === "working") return `Step ${String(Math.max(1, round.step))} of ${String(round.steps)}`;
-  if (round.state === "failed") return "What is already done stays.";
+  if (round.state === "failed") return stoppedWords(round);
   if (round.state === "never") return "The agents work one after the other, and the Board checks each draft.";
   const did = didWords(round);
   return did.length > 0 ? `${did.join(", ")}.` : "Nothing new was found.";

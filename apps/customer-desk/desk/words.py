@@ -203,6 +203,12 @@ def item_words(text: str) -> set[str]:
     return {word[:-1] if word.endswith("s") and len(word) > 3 else word for word in words} - _SMALL_WORDS
 
 
+def search_words(text: str) -> set[str]:
+    """Every word and number of a search, plural or not: "price" and "49" are words to look for too."""
+    words = re.findall(r"[^\W_]+", plain_text(text))
+    return {word[:-1] if word.endswith("s") and len(word) > 3 else word for word in words}
+
+
 def links_named(text: str) -> set[str]:
     """Every web address, domain and email address."""
     return {m.group().rstrip(".,;:!?/") for m in _LINK.finditer(plain_text(text))}
