@@ -1,5 +1,5 @@
 // "Add a project", where the real app has it. In the demo it adds one of the sample businesses: no name of one's own,
-// no repository, no key and no upload.
+// no repository, no key and no upload. With none left to add, a line says so where the button was.
 import { Building2, Plus } from "lucide-react";
 import { type FC, useState } from "react";
 
@@ -18,6 +18,15 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // The real page also hands over what to do once a project is there (``onAdded``); here the new card is shown.
 export const AddProject: FC<{ onAdded?: unknown }> = () => {
   const [open, setOpen] = useState(false);
+  const samples = useSetup()?.samples;
+  if (samples === undefined) return null;
+  if (samples.every((one) => one.added)) {
+    return (
+      <p className="text-[13px] text-muted">
+        All sample businesses of this demo are here. In your own install you add your own.
+      </p>
+    );
+  }
   return (
     <>
       <button
@@ -44,7 +53,7 @@ export const AddProject: FC<{ onAdded?: unknown }> = () => {
 function Choose({ onClose }: { onClose: () => void }) {
   const samples = useSetup()?.samples ?? [];
   const left = samples.filter((one) => !one.added);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(left.length === 1 ? (left[0]?.id ?? null) : null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const chosen = left.find((one) => one.id === picked);
@@ -70,36 +79,21 @@ function Choose({ onClose }: { onClose: () => void }) {
     }
   }
 
-  if (left.length === 0) {
-    return (
-      <Modal title="All sample businesses are added" onClose={onClose}>
-        <p className="mt-2 text-[13.5px] text-body">
-          This demo has no more of them. In your own install you add any project of yours, each with its own team and its
-          own data.
-        </p>
-        <div className="mt-5 flex justify-end">
-          <button type="button" className={`${BUTTON_PRIMARY} min-h-10`} onClick={onClose}>
-            Close
-          </button>
-        </div>
-      </Modal>
-    );
-  }
   return (
     <Modal
-      title="Which business do you want to add?"
+      title="Add a project"
       wide
       onClose={() => {
         if (!busy) onClose();
       }}
     >
       <p className="mt-1.5 text-[13.5px] text-body">
-        These are sample businesses with made-up data. Nothing real is connected. In your own install you add your own.
+        In this demo you add a sample business with made-up data. Nothing real is connected. In your own install you add your own.
       </p>
       <fieldset disabled={busy} className="mt-4">
         <legend className="sr-only">Sample businesses</legend>
         <div className="divide-y divide-line overflow-hidden rounded-[10px] border border-line">
-          {samples.map((one) => (
+          {[...left, ...samples.filter((one) => one.added)].map((one) => (
             <label
               key={one.id}
               className={`flex items-start gap-3 px-3.5 py-3 transition-colors has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-brand ${one.added ? "" : "cursor-pointer hover:bg-tile-hover"}`}

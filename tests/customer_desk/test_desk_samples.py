@@ -149,8 +149,7 @@ def test_every_answer_has_the_platforms_shape(moment: datetime) -> None:
 @pytest.mark.parametrize("slug", SLUGS)
 def test_the_chat_names_every_task_it_counts_and_every_business_without_payments(slug: str) -> None:
     with running(Claude(), first_page=False) as world:
-        me = world.visitor()
-        assert me.post("setup/others").status_code == 204
+        world.visitor(others=True)
         with world.store.tx() as tx:
             (desk_id,) = (row["id"] for row in tx.all("SELECT id FROM desks"))
             facts = {one.id: one.text for one in sample_facts(tx, desk_id, slug, NOON)}

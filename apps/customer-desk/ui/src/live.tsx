@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 import { useSignedIn } from "./signedIn";
+import { answered, awake } from "./wake";
 
 const PULSE = "/api/workspaces/desert-rose/pulse";
 // Said on the window after each step of the set-up, so what shows how far it is asks again (./setupState).
@@ -63,12 +64,19 @@ const plainFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
   const path = typeof input === "string" ? input : "";
   const step = init?.method !== undefined && init.method !== "GET" && !/\/(?:read|options|seen|chat|conversation)$/.test(path);
-  if (!step) return plainFetch(input, init);
+  if (!step) {
+    if (init?.method !== undefined && init.method !== "GET") await awake();
+    const read = await plainFetch(input, init);
+    answered();
+    return read;
+  }
   changes += 1;
   going += 1;
   let answer: Response;
   try {
+    await awake();
     answer = await plainFetch(input, init);
+    answered();
   } finally {
     changes += 1;
     going -= 1;

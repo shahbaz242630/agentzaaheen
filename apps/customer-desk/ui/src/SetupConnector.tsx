@@ -43,7 +43,9 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
         note="Sample connection"
         lead={pillar.what}
         explain={[
-          `Here a click connects a sample ${name} with made-up data.`,
+          option?.soon === true
+            ? `Our product cannot connect ${name} yet: it comes next. Here you see a sample with made-up data.`
+            : `Here a click connects a sample ${name} with made-up data.`,
           pillar.works_here ? "Your agents really work with this sample in the demo." : "It shows sample numbers in the demo. No agent works with them here.",
           "This page never asks for a password or a key.",
         ]}
@@ -65,6 +67,7 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
                     }}
                   />
                   {one.name}
+                  {one.soon && <span className="ml-1.5 text-[12px] text-muted">Coming next</span>}
                 </label>
               ))}
             </div>
@@ -80,7 +83,7 @@ export function Connector({ pillar, icon: Icon, busy, problem, onBack, onConnect
           line={<Thin done={same || waiting ? 1 : 0} going={!same} className={waiting && !calm ? "setup-connects" : "duration-200 ease-out-soft"} />}
         >
           <div key={picked} className="setup-rise px-4 pt-3.5">
-            <h3 className="text-[13px] font-semibold text-ink">How you do it in your own install</h3>
+            <h3 className="text-[13px] font-semibold text-ink">{option?.soon === true ? "How it will work in your own install" : "How you do it in your own install"}</h3>
             <ol className="mt-2.5">
               {option?.guide.map((line, n) => (
                 <li key={line} className={`relative flex setup-do gap-3 text-[14px] text-body ${n + 1 < option.guide.length ? "setup-wire" : ""}`}>

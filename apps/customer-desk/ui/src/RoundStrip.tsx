@@ -1,5 +1,5 @@
 // One slim line over the app (on Home the page itself says it, HomeView) about the team's round: ready, at work, or what it did in the real numbers.
-import { Check, ChevronRight, Play, RotateCcw, Store, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, Play, RotateCcw, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { ApiError, api } from "../../../dashboard/src/api";
@@ -11,6 +11,7 @@ import { useHomeTells } from "./homeTells";
 import { useOpenProject } from "./places";
 import { useHeld } from "./held";
 import { SETUP_MOVED, useRounds } from "./live";
+import { Bar, Doing } from "./RoundProgress";
 import { type Round, type Setup, forgetSetup, readSetup, useSetup } from "./setupState";
 import { useSignedIn } from "./signedIn";
 
@@ -82,15 +83,16 @@ function Strip() {
   return (
     <section
       aria-label="Your team's round"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 max-[859.98px]:py-1.5 text-[13px] text-body"
+      className="relative flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 max-[859.98px]:py-1.5 text-[13px] text-body"
     >
       <Mark state={round.state} />
-      <div role="status" className="min-w-0 flex-1 basis-40">
+      <div role="status" className={round.state === "working" ? "min-w-0 max-[859.98px]:basis-full" : "min-w-0 flex-1 basis-40"}>
         <strong className="font-semibold text-ink">{titleOf(round, held !== null).replace("Your team", `${LIVE}'s team`)}</strong>{" "}
         <span className={held === null && round.state !== "failed" ? "max-[859.98px]:hidden" : ""}>{held ?? saidOf(round)}</span>
       </div>
-      {round.state === "working" && <Steps at={round.step} of={round.steps} />}
-      <RoundActions setup={setup} slim>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
+      <Doing round={round} className="flex-1 basis-40 text-[13px]" />
+      <RoundActions setup={setup} slim />
+      <Bar round={round} edge />
     </section>
   );
 }
@@ -122,7 +124,7 @@ function saidOf(round: Round): string {
 
 // What the owner may do about the round now, and what went wrong with it.
 // ``slim``: the strip, where a phone has room for one button only.
-export function RoundActions({ setup, slim = false, children }: { setup: Setup; slim?: boolean; children?: ReactNode }) {
+export function RoundActions({ setup, slim = false }: { setup: Setup; slim?: boolean }) {
   const { round } = setup;
   const held = useHeld();
   const [busy, setBusy] = useState(false);
@@ -178,41 +180,6 @@ export function RoundActions({ setup, slim = false, children }: { setup: Setup; 
           {round.state === "failed" ? "Run again" : "Run now"}
         </Action>
       )}
-      {slim ? <span className="max-[859.98px]:hidden">{children}</span> : children}
-    </div>
-  );
-}
-
-// Adds the sample businesses that are not there yet, then shows all four on Home.
-export function ShowOthers() {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState(false);
-
-  async function show() {
-    setBusy(true);
-    setProblem(false);
-    try {
-      const answer = await fetch("/api/setup/others", { method: "POST", headers: { "X-AgentZaaheen-Request": "1" } });
-      if (!answer.ok) throw new Error(String(answer.status));
-      window.dispatchEvent(new Event("focus")); // Home and the menu read their projects again
-      await openPlace("Home");
-      await readSetup();
-    } catch {
-      setProblem(true);
-    }
-    setBusy(false);
-  }
-  return (
-    <div>
-      <Action onClick={() => void show()} busy={busy} plain>
-        <Store className="size-4" aria-hidden="true" />
-        See it with four businesses
-      </Action>
-      {problem && (
-        <p role="alert" className="mt-1 text-[13px] text-alert">
-          {FAILED}
-        </p>
-      )}
     </div>
   );
 }
@@ -246,22 +213,6 @@ export function Mark({ state }: { state: Round["state"] }) {
   return (
     <span className={`${shape} grid place-items-center`} aria-hidden="true">
       <span className={`size-2 rounded-full bg-brand ${state === "working" ? "motion-safe:animate-pulse" : ""}`} />
-    </span>
-  );
-}
-
-// The steps as short bars: done, at work, still to come.
-export function Steps({ at, of }: { at: number; of: number }) {
-  return (
-    <span className="flex min-h-9 items-center gap-1" aria-hidden="true">
-      {Array.from({ length: of }, (_, n) => (
-        <span
-          key={n}
-          className={`h-1.5 w-7 rounded-full ${
-            n + 1 < at ? "bg-brand" : n + 1 === Math.max(1, at) ? "bg-brand motion-safe:animate-pulse" : "bg-line-strong"
-          }`}
-        />
-      ))}
     </span>
   );
 }

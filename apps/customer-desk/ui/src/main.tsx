@@ -5,9 +5,9 @@ import "./demo.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { App } from "../../../dashboard/src/App";
 import { applyStoredTheme } from "../../../dashboard/src/theme";
 import { keepAnswersInSight } from "./answersInSight";
-import { Dashboard } from "./Dashboard";
 import { DemoBar } from "./DemoBar";
 import { Follow } from "./live";
 import { Guide } from "./Guide";
@@ -33,7 +33,7 @@ createRoot(root).render(
         <Guide />
         <RoundStrip />
         <div className="min-h-0 flex-1 overflow-auto">
-          <Dashboard />
+          <App />
         </div>
         <Follow />
       </SetupGate>

@@ -210,7 +210,6 @@ def test_a_spend_table_that_breaks_during_a_run_stops_it(monkeypatch: pytest.Mon
         httpx.ReadTimeout("x"),
         httpx.ConnectError("x"),
         httpx.Response(500),
-        httpx.Response(429),
         httpx.Response(401),
         httpx.Response(200, text="cut"),
         message("{}", usage={"output_tokens": 5}),
@@ -226,6 +225,18 @@ def test_a_call_without_usable_counts_keeps_its_whole_reservation(ending: httpx.
         assert row is not None
         assert row["settled_micro"] is None
         assert total_micro(world.store) == row["reserved_micro"] > 20_000
+
+
+@pytest.mark.parametrize("busy", [429, 529])
+def test_a_call_that_was_turned_away_costs_nothing_but_counts_as_a_call(busy: int) -> None:
+    with running(Claude(sort=httpx.Response(busy)), ask_again_seconds=(0.0, 0.0)) as world:
+        me = world.visitor()
+        me.run(SAM)
+        assert (total_micro(world.store), me.desk()["usage"]["calls"], len(world.claude.requests)) == (
+            0,
+            3,
+            3,
+        )
 
 
 def test_a_counted_call_settles_at_its_real_cost() -> None:

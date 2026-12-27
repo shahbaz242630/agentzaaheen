@@ -369,7 +369,7 @@ def test_nothing_is_said_to_be_older_than_the_desk() -> None:
 # ---- the chat's suggested questions
 
 
-@pytest.mark.parametrize("slug", ["", "desert-rose", "palm-grove", "trailmate", "clearwater"])
+@pytest.mark.parametrize("slug", ["", "desert-rose", "palm-grove", "trailmate", "clearwater", "rosterfern"])
 @pytest.mark.parametrize("ran", [False, True])
 def test_the_scripted_chat_answers_what_the_page_suggests(slug: str, *, ran: bool) -> None:
     path = f"workspaces/{slug}/chat" if slug else "chat"
@@ -439,7 +439,7 @@ def test_a_connector_switched_off_is_connected_nowhere() -> None:
 
 def test_privacy_names_the_payments_service_that_is_connected() -> None:
     with desk() as (_, me):
-        (mine,) = me.get("name-check")["projects"]
+        mine = me.get("name-check")["projects"][0]
         assert [one["label"] for one in mine["sources"]] == ["Stripe (sample)"]
         for word in ("refresh", "names"):
             assert refused(me.post(f"{L}name-check/{word}")) == (409, "demo.not_here")
@@ -447,7 +447,7 @@ def test_privacy_names_the_payments_service_that_is_connected() -> None:
 
 def test_a_sample_never_claims_a_model_that_is_not_there() -> None:
     with desk(others=True) as (_, me):
-        for slug in ("palm-grove", "trailmate", "clearwater"):
+        for slug in ("palm-grove", "trailmate", "clearwater", "rosterfern"):
             found = me.get(f"workspaces/{slug}/agents")["agents"]
             assert "local-gemma" not in {one["model"] for one in found}
             assert all(one["enabled"] for one in found)  # one that is off has no fresh result

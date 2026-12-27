@@ -126,6 +126,11 @@
      "slug": "clearwater",
      "name": "Clearwater Accounting",
      "role": "owner"
+    },
+    {
+     "slug": "rosterfern",
+     "name": "Rosterfern",
+     "role": "owner"
     }
    ],
    "people": [
@@ -442,9 +447,28 @@
      "sources": [],
      "email_at": "ago:1h",
      "typed_at": "ago:12d"
+    },
+    {
+     "slug": "rosterfern",
+     "name": "Rosterfern",
+     "prints": 231,
+     "refreshed_at": "ago:5h",
+     "sources": [
+      {
+       "source": "stripe",
+       "label": "Stripe",
+       "ok": true,
+       "outcome": "names.read",
+       "said": "Read 214 names.",
+       "names": 214,
+       "new": 1
+      }
+     ],
+     "email_at": null,
+     "typed_at": "ago:9d"
     }
    ],
-   "codes": 3157,
+   "codes": 3388,
    "replies_held": false,
    "no_names_at": null
   },
@@ -648,6 +672,43 @@
       "urls": [
        "https://clearwater-accounting.example",
        "https://upload.clearwater-accounting.example"
+      ]
+     }
+    },
+    {
+     "connector": "healthchecks"
+    }
+   ]
+  },
+  {
+   "slug": "rosterfern",
+   "name": "Rosterfern",
+   "also": [
+    "availability",
+    "expiry"
+   ],
+   "uses": [
+    {
+     "connector": "stripe",
+     "key_ends": "in:81d"
+    },
+    {
+     "connector": "github",
+     "key_ends": "in:66d",
+     "settings": {
+      "repo": "sample-rosterfern/app"
+     }
+    },
+    {
+     "connector": "supabase",
+     "key_ends": "in:57d"
+    },
+    {
+     "connector": "uptime",
+     "settings": {
+      "urls": [
+       "https://rosterfern.example",
+       "https://app.rosterfern.example"
       ]
      }
     },

@@ -20,6 +20,8 @@ from desk.api import create_app
 from desk.board import SYSTEM as BOARD_SYSTEM
 from desk.config import Settings
 from desk.list_reader import SYSTEM as LIST_SYSTEM
+from desk.portal.samples import SAMPLES
+from desk.setup import AT_START
 from desk.store import Store
 
 SITE = "https://desk.test"
@@ -194,7 +196,8 @@ class Visitor:
 
     def set_up(self, *, others: bool = False) -> None:
         """Go past the set-up with everything on, as "Skip, set it up for me" does."""
-        for step in ("skip", "others") if others else ("skip",):
+        left = [f"others/{slug}" for slug in SAMPLES if slug not in AT_START]
+        for step in ("skip", *left) if others else ("skip",):
             if (answer := self.post(f"setup/{step}")).status_code != 204:
                 raise RuntimeError(answer.text)
 
@@ -248,7 +251,7 @@ class World:
     def visitor(self, *, signed_in: bool = True, set_up: bool = True, others: bool = False) -> Visitor:
         """Another browser on the same running app: past the set-up, unless a test wants to see it.
 
-        ``others``: with the three sample businesses shown too.
+        ``others``: with the sample business added that is not there from the start.
         """
         return self._ready(TestClient(self.app, base_url=SITE, headers=HEADERS), signed_in, set_up, others)
 
@@ -280,6 +283,7 @@ def running(
     The first page's routes, which the real app does not have, are there to reach the engine by.
     """
     claude, clock = claude or Claude(), clock or Clock()
+    changes = {"ask_again_seconds": (), **changes}  # one try for each call, unless a test is about the others
     settings = Settings(site=SITE, web_folder=web or Path("no-such-folder"), **changes)
     kept = store or Store(":memory:")
     app = create_app(

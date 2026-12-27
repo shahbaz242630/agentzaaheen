@@ -209,6 +209,36 @@ def test_no_money_and_a_failing_model_are_said() -> None:
         assert go(me, "skip")["stage"] == "workspace"  # needs no money
 
 
+@pytest.mark.parametrize("passing", [httpx.ConnectError("x"), httpx.Response(529), httpx.Response(500)])
+def test_a_call_that_did_not_get_through_is_made_again_and_the_visitor_sees_nothing(passing: Any) -> None:
+    with running(Claude(turns=[passing, passing, look()]), ask_again_seconds=(0.0, 0.0)) as world:
+        me = world.visitor(set_up=False)
+        now = go(me, "start", {"source": "sample"})
+        assert (now["stage"], now["scout"]["state"]) == ("team", "done")
+        assert len(world.claude.requests) == 3
+        with world.store.tx() as tx:  # each try is counted
+            assert tx.number("SELECT COUNT(*) FROM spend") == 3
+            cost = tx.number("SELECT cost_micro FROM jobs WHERE job = 'scout'")
+            assert cost == tx.number("SELECT SUM(COALESCE(settled_micro, reserved_micro)) FROM spend")
+
+
+@pytest.mark.parametrize(
+    ("turn", "changes", "tries"),
+    [
+        (httpx.Response(500), {}, 3),
+        (httpx.Response(500), {"desk_calls": 2}, 2),  # no third try past a limit, and the first reason stands
+        (httpx.ReadTimeout("x"), {}, 1),  # the visitor has waited long enough
+        (httpx.Response(401), {}, 1),
+    ],
+)
+def test_the_tries_end_and_the_first_reason_is_told(turn: Any, changes: dict[str, Any], tries: int) -> None:
+    with running(Claude(turns=[turn]), ask_again_seconds=(0.0, 0.0), **changes) as world:
+        me = world.visitor(set_up=False)
+        now = go(me, "start", {"source": "sample"})
+        assert (now["scout"]["state"], len(world.claude.requests)) == ("failed", tries)
+        assert now["scout"]["steps"][-1]["text"] == "The look stopped: the AI gave no usable answer."
+
+
 def test_skipping_stops_the_scout_and_gives_the_sample_set_up() -> None:
     with running(Claude(turns=[look()], wait=5.0)) as world:
         me = world.visitor(set_up=False)

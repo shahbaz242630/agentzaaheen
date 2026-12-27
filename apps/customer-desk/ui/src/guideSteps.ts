@@ -19,7 +19,7 @@ const at = (rest: string) => new RegExp(`^POST /api/workspaces/desert-rose/${res
 export const STEPS: readonly Step[] = [
   {
     title: "Run the team",
-    text: "Desert Rose Trading has a team of agents. Press Run now and they work one after the other.",
+    text: "Desert Rose Trading, the business you set up, has a team of agents. Press Run now and they work one after the other.",
     go: { home: ['button[data-demo="run"]', 'section[aria-label="Your team\'s round"]'] },
     done: at("chains/[^/]+/run"),
   },
@@ -49,7 +49,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     title: "Ask the Board",
-    text: "The Board knows everything your agents did. A question is ready in the chat: change it or just send it.",
+    text: "The Board knows all your businesses and what their agents did. A question is ready in the chat: change it or just send it.",
     go: { ask: "What needs me first, and why?" },
     done: /^POST \/api\/chat$/,
   },

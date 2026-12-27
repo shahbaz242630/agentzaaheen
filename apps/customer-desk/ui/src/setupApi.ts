@@ -1,6 +1,8 @@
 // The set-up as the demo's server tells it, and the steps the judge takes.
 import { z } from "zod";
 
+import { GATEWAY, pause } from "./wake";
+
 const Why = { reason: z.string().nullable(), quote: z.string().nullable(), file: z.string().nullable() };
 const Setup = z.object({
   stage: z.enum(["welcome", "scout", "team", "connections", "workspace"]),
@@ -21,14 +23,14 @@ const Setup = z.object({
       what: z.string(),
       works_here: z.boolean(),
       connected: z.string().nullable(), // the id of the option
-      options: z.array(z.object({ id: z.string(), name: z.string(), what: z.string(), guide: z.array(z.string()) })),
+      options: z.array(z.object({ id: z.string(), name: z.string(), what: z.string(), guide: z.array(z.string()), soon: z.boolean() })),
     }),
   ),
 });
 export type SetupState = z.infer<typeof Setup>;
 export type Pillar = SetupState["pillars"][number];
 
-export const WHATS = ["business", "website", "app"] as const;
+export const WHATS = ["business", "website", "shop", "app", "saas"] as const;
 export const HOWS = ["github", "folder"] as const;
 export interface Choice {
   what: (typeof WHATS)[number];
@@ -44,10 +46,25 @@ export class Refused extends Error {
   }
 }
 
-const WAIT_MS = 15_000;
+const WAIT_MS = 10_000;
+const AGAIN_MS = [600, 1500]; // the pauses before the second and the third try
+
+// Every step of the set-up may be sent twice without harm, so one that got lost on the way is sent again.
+async function sent(path: string, init: RequestInit): Promise<Response> {
+  for (const wait of AGAIN_MS) {
+    try {
+      const answer = await fetch(path, { ...init, signal: AbortSignal.timeout(WAIT_MS) });
+      if (!GATEWAY.has(answer.status)) return answer;
+    } catch {
+      // Lost on the way.
+    }
+    await pause(wait);
+  }
+  return fetch(path, { ...init, signal: AbortSignal.timeout(WAIT_MS) });
+}
 
 async function call(path: string, init: RequestInit): Promise<Response> {
-  const answer = await fetch(`/api/setup${path}`, { ...init, signal: AbortSignal.timeout(WAIT_MS) });
+  const answer = await sent(`/api/setup${path}`, init);
   if (answer.status === 401) throw new SignedOut();
   if (answer.ok) return answer;
   const told: unknown = await answer.json().catch(() => null);
@@ -57,7 +74,7 @@ async function call(path: string, init: RequestInit): Promise<Response> {
 
 // Asked first by a page that opens: the set-up itself is for people who are signed in.
 export async function isSignedIn(): Promise<boolean> {
-  const answer = await fetch("/api/session", { signal: AbortSignal.timeout(WAIT_MS) });
+  const answer = await sent("/api/session", {});
   return z.object({ signed_in: z.boolean() }).parse(await answer.json()).signed_in;
 }
 

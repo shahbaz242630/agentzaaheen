@@ -12,18 +12,11 @@
 [data-theme="dark"] .home-window {
   box-shadow: none;
 }
-.home-part,
-.home-real {
+.home-part {
   padding: 1.125rem 1.25rem;
 }
-.home-part + .home-part,
-.home-part + .home-real,
-.home-real + .home-part {
+.home-part + .home-part {
   border-top: 1px solid var(--color-line);
-}
-
-.home-quiet {
-  padding-block: 0.625rem;
 }
 
 /* The five areas: beside each other where all five have room, else one under the other. */
@@ -72,18 +65,23 @@
   animation: add-fills 1s cubic-bezier(0.45, 0, 0.55, 1) both;
 }
 
-/* The real Home inside the window, its greeting in the window's own size and on one line. */
-.home-real > section > header h1 {
-  font-size: 20px;
-  white-space: nowrap;
+/* The real Home inside the window. The window's head stands above it, so its greeting is away. */
+.home-real > section > header {
+  margin-top: 0.375rem;
+  margin-bottom: 0;
+  padding: 0;
+  border: 0;
 }
-/* Under the round its greeting and figures would say the same again. */
-.home-real-below > section > header {
+.home-real > section > header h1 {
   display: none;
 }
+.home-real > section > header p {
+  margin-top: 0.125rem;
+  font-size: 13.5px;
+}
+
 @media (max-width: 859.98px) {
-  .home-part,
-  .home-real {
+  .home-part {
     padding: 1rem;
   }
 }
