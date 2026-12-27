@@ -30,6 +30,10 @@ const Setup = z.object({
     website_faults: Count,
     faults_left: Count.optional(), // of them, those still on the website
     posts_waiting: Count,
+    run: z.string().nullable().optional(), // which round this is, while it is not done
+    progress: z.number().min(0).max(1).optional(), // from the real steps; 1 only when the round is done
+    next: z.number().min(0).max(1).optional(), // where the next real step takes it at least
+    recent: z.array(z.object({ id: z.string(), agent: z.string(), text: z.string() })).optional(), // what the agents did last
   }),
 });
 export type Setup = z.infer<typeof Setup>;
