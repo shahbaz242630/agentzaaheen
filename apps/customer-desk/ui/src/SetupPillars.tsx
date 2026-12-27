@@ -1,11 +1,11 @@
 // Step 4: the five areas a business connects. Each opens in this same place and comes back here with its tick.
-import { Activity, Check, ChevronRight, CodeXml, CreditCard, type LucideIcon, Mail, PenLine, Plug } from "lucide-react";
+import { Activity, ChevronRight, CodeXml, CreditCard, type LucideIcon, Mail, PenLine, Plug } from "lucide-react";
 import { useState } from "react";
 
-import { FOCUS_RING } from "../../../dashboard/src/components/ui/controlStyles";
 import type { Pillar } from "./setupApi";
 import { Connector } from "./SetupConnector";
 import { type Act, Body, Foot } from "./SetupFrame";
+import { Connected, Pic } from "./SetupParts";
 
 const ICON: Record<string, LucideIcon> = {
   communication: Mail,
@@ -31,6 +31,8 @@ interface Props {
 export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnect, onRest, onFinish }: Props) {
   const [open, setOpen] = useState<string | null>(null);
   const [came, setCame] = useState(back); // back from one area
+  const connected = pillars.filter((one) => one.connected !== null).map((one) => one.id);
+  const [seen, setSeen] = useState(connected); // the ticks the judge has seen; only a new one is drawn
   const shown = pillars.find((one) => one.id === open);
   const left = pillars.filter((one) => one.connected === null);
   const next = left[0];
@@ -38,6 +40,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
   const show = (id: string | null) => {
     onOpen();
     setCame(id === null);
+    if (id !== null) setSeen(connected);
     setOpen(id);
   };
   if (shown !== undefined) {
@@ -73,52 +76,48 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
   return (
     <>
       <Body
-        key={all ? "all" : "some"}
+        icon={Plug}
+        note={`${connected.length} of ${pillars.length} connected`}
         title={all ? "Everything is connected" : "Connect the five areas of your business"}
         lead={
           all
             ? "Your team is ready. The dashboard shows what is connected and what the agents do."
             : "One service for each area is enough. You can add more later."
         }
-        back={came}
+        from={came ? "back" : "next"}
         explain={[
           "These connections are samples with made-up data. No account of yours is touched.",
           "Your agents really work with the sample emails and the sample website. The other areas show sample numbers.",
           "In your own install, you sign in to the service or paste a read-only key once.",
         ]}
       >
-        <ul className="divide-y divide-line rounded-lg border border-line bg-panel shadow-panel">
+        <ul className="divide-y divide-line overflow-hidden rounded-[10px] border border-line">
           {pillars.map((one) => {
             const Icon = ICON[one.id] ?? Plug;
             const done = one.connected !== null;
+            const still = seen.includes(one.id);
+            const after = connected.filter((id) => !seen.includes(id)).indexOf(one.id) * 90; // several: one after the other
             return (
               <li key={one.id}>
                 <button
                   type="button"
                   aria-disabled={busy !== null}
-                  className={`group flex w-full items-center gap-3.5 rounded-lg px-4 py-3 text-left transition-colors hover:bg-tile-hover ${FOCUS_RING}`}
+                  className="setup-area group flex w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-tile-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
                   onClick={() => {
                     if (busy === null) show(one.id);
                   }}
                 >
-                  <span className={`grid size-[34px] shrink-0 place-items-center rounded-[7px] transition-colors ${done ? "bg-ok-soft text-ok" : "bg-brand-soft text-brand"}`} aria-hidden="true">
-                    <Icon className="size-[18px]" strokeWidth={1.8} />
-                  </span>
+                  <Pic icon={Icon} done={done} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-[14px] font-medium text-ink">{one.name}</span>
-                    <span className="block text-[12.5px] text-muted">
+                    <span className="block truncate text-[13px] text-muted">
                       {done ? `${nameOf(one) ?? ""}, sample` : one.options.map((option) => option.name).join(", ")}
                     </span>
                   </span>
                   {done ? (
-                    <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ok">
-                      <span className="setup-land grid size-6 place-items-center rounded-full border border-ok-line bg-ok-soft">
-                        <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" />
-                      </span>
-                      <span className="max-[519.98px]:sr-only">Sample connected</span>
-                    </span>
+                    <Connected still={still} after={after} />
                   ) : (
-                    <span className="text-[12.5px] text-muted max-[519.98px]:sr-only">Not connected yet</span>
+                    <span className="text-[13px] text-muted max-[519.98px]:sr-only">Not connected yet</span>
                   )}
                   <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </button>
