@@ -229,7 +229,7 @@ class Crew:
         run = {"id": chain_id, "run": str(uuid4()), "step": 1, "by": by, "roles": roles}
         task_id = self.give(desk_id, BY_ROLE[roles[0]], chain["task"], by="chain", chain=run)
         with self._world.store.tx() as tx:
-            chains.ran(tx, desk_id, chain_id, "running", 1, self._world.clock())
+            chains.ran(tx, desk_id, chain_id, "running", 1, self._world.clock(), went=roles)
         return task_id
 
     # ---- doing it
