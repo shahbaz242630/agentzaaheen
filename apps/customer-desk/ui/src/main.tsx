@@ -6,6 +6,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { applyStoredTheme } from "../../../dashboard/src/theme";
+import { keepAnswersInSight } from "./answersInSight";
 import { Dashboard } from "./Dashboard";
 import { DemoBar } from "./DemoBar";
 import { Follow } from "./live";
@@ -19,6 +20,7 @@ import { RoundStrip } from "./RoundStrip";
 applyStoredTheme();
 installStandIn();
 watchSteps();
+keepAnswersInSight();
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root element");

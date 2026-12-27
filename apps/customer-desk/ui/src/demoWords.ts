@@ -26,6 +26,7 @@ const WORDS: Record<string, string> = {
   "ask.busy": "The first agent is busy with another task. Try again when it is done.",
   "request.too_many": "That was very quick. Please wait a moment, then try again.",
   "run.agent_off": "An agent that is needed is switched off. Switch it on under Agents, then try again.",
+  "agents.cap_too_big": "That cap is too high. The most is 100,000 dollars a month.",
   "demo.busy": "The demo is reading other files right now. Please try again in a moment.",
   "scout.cap": "The project's monthly cap is used up, so the scout did not look. You can raise it below.",
   "demo.full": "This demo keeps no more changes of this kind for this business. Sign out and in again for a fresh one.",

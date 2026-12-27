@@ -1,6 +1,6 @@
 // Where the visitor is, kept in the browser's own history: its Back goes one place back inside the demo, and a page
 // that is loaded again opens where it was. The address stays as it is; nothing about the business stands in it.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 // ``in``: the set-up or the app. The rest is what that one needs to open the place again.
 export type Spot = { in: "setup" | "app" } & Record<string, unknown>;
@@ -145,6 +145,18 @@ export function useBackView<View>(show: (view: View) => void): void {
     return true;
   });
 }
+
+// The project whose page is open, or null.
+export const useOpenProject = () =>
+  useSyncExternalStore(
+    (listener) => {
+      onMove.add(listener);
+      return () => {
+        onMove.delete(listener);
+      };
+    },
+    () => (spotIn("app")?.view as { slug?: string } | undefined)?.slug ?? null,
+  );
 
 const tabsOf = () => (spotIn("app")?.tabs ?? {}) as Record<string, unknown>;
 

@@ -28,6 +28,15 @@ const RULES = [
   ["master key or Windows Hello is not set up", "master key or your passkey is not set up"],
   ["(?:choose Set up|Set one up with Set up) Windows Hello on the sign-in page", "it is made on the sign-in page"],
   ["Windows Hello can only be set up", "A passkey can only be set up"],
+  // The same yes, where the page calls it a passkey.
+  ["(Save and accept|Accept) with passkey", "$1"],
+  ["owner and passkey to accept", "it needs the owner's yes"],
+  ["asks for the owner's passkey", "asks for your yes"],
+  [", with their (?:own )?passkey", ", with your yes"],
+  ["Your passkey did not confirm it", "Your yes was not given"],
+  ["Confirm with your passkey", "Say yes"],
+  ["The passkey check did not pass", "Your yes was not given"],
+  ["needs the database and your passkey", "needs your yes"],
 ].map(([from, to]) => [new RegExp(from.replaceAll(/ (?!\))/g, "\\s+"), "g"), to]);
 
 export function sayYes(code) {

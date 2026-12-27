@@ -1,5 +1,5 @@
 // One slim line over the app (on Home the page itself says it, HomeView) about the team's round: ready, at work, or what it did in the real numbers.
-import { Check, ChevronRight, Play, Store, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, Play, RotateCcw, Store, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { ApiError, api } from "../../../dashboard/src/api";
@@ -8,6 +8,8 @@ import { notDone } from "./demoWords";
 import { openPlace } from "./guideState";
 import { LIVE } from "./guideSteps";
 import { useHomeTells } from "./homeTells";
+import { useOpenProject } from "./places";
+import { useHeld } from "./held";
 import { SETUP_MOVED, useRounds } from "./live";
 import { type Round, type Setup, forgetSetup, readSetup, useSetup } from "./setupState";
 import { useSignedIn } from "./signedIn";
@@ -16,6 +18,15 @@ const LOOK_MS = 1500; // while the team works, beside what the server tells by i
 const FAILED = "That did not work. Please try again.";
 
 const count = (n: number, one: string, more = `${one}s`) => `${String(n)} ${n === 1 ? one : more}`;
+
+// How many of the faults it found are put right since.
+export function putRight({ website_faults, faults_left = website_faults }: Round): string {
+  const right = website_faults - faults_left;
+  return right <= 0 ? "" : right === website_faults ? ", all put right" : `, ${String(right)} put right`;
+}
+
+// Nobody in the team reads them, so they are not left over from its work.
+export const unread = (n: number) => `${count(n, "email")} not read: no agent for emails`;
 
 // What the round did, in the numbers the project's own pages show. A part with nothing in it is left out.
 export function didWords(round: Round): string[] {
@@ -28,8 +39,8 @@ export function didWords(round: Round): string[] {
   return [
     ...(emails_read > 0 ? [`${count(emails_read, "email")} read`] : []),
     ...(drafts.length > 0 ? [`${drafts.join(" and ")} ${one ? "waits" : "wait"} for your yes`] : []),
-    ...(left_to_you > 0 ? [`${count(left_to_you, "email")} left to you`] : []),
-    ...(website_faults > 0 ? [`${count(website_faults, "website fault")} found`] : []),
+    ...(left_to_you > 0 ? [emails_read > 0 ? `${count(left_to_you, "email")} left to you` : unread(left_to_you)] : []),
+    ...(website_faults > 0 ? [`${count(website_faults, "website fault")} found${putRight(round)}`] : []),
   ];
 }
 
@@ -62,20 +73,24 @@ function Strip() {
   }, [working]);
 
   const atHome = useHomeTells();
+  const open = useOpenProject();
+  const held = useHeld();
   if (setup == null || setup.stage !== "workspace" || atHome) return null;
+  if (open !== null && open !== "desert-rose") return null; // a sample's page is about that one
   const { round } = setup;
   if (!canRun(round)) return null;
   return (
     <section
       aria-label="Your team's round"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 text-[13px] text-body"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-brand-soft px-4 py-2 max-[859.98px]:py-1.5 text-[13px] text-body"
     >
       <Mark state={round.state} />
-      <div role="status" className="min-w-0 flex-1 basis-52">
-        <strong className="font-semibold text-ink">{titleOf(round)}</strong> {saidOf(round)}
+      <div role="status" className="min-w-0 flex-1 basis-40">
+        <strong className="font-semibold text-ink">{titleOf(round, held !== null).replace("Your team", `${LIVE}'s team`)}</strong>{" "}
+        <span className="max-[859.98px]:hidden">{held ?? saidOf(round)}</span>
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
-      <RoundActions setup={setup}>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
+      <RoundActions setup={setup} slim>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
     </section>
   );
 }
@@ -83,10 +98,11 @@ function Strip() {
 // Nothing here to run: the visitor took the full round away before it ever ended.
 export const canRun = (round: Round) => round.chain_id !== null || round.state === "done";
 
-export function titleOf(round: Round): string {
+export function titleOf(round: Round, held = false): string {
   if (round.state === "working") return `${round.agent ?? "Your team"} is at work.`;
   if (round.state === "failed") return "Your team stopped before the end.";
-  return round.state === "done" ? "Your team is done." : "Your team is ready.";
+  if (round.state === "done") return "Your team is done.";
+  return held ? "Your team cannot start now." : "Your team is ready.";
 }
 
 function saidOf(round: Round): string {
@@ -98,8 +114,10 @@ function saidOf(round: Round): string {
 }
 
 // What the owner may do about the round now, and what went wrong with it.
-export function RoundActions({ setup, children }: { setup: Setup; children?: ReactNode }) {
+// ``slim``: the strip, where a phone has room for one button only.
+export function RoundActions({ setup, slim = false, children }: { setup: Setup; slim?: boolean; children?: ReactNode }) {
   const { round } = setup;
+  const held = useHeld();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -127,8 +145,23 @@ export function RoundActions({ setup, children }: { setup: Setup; children?: Rea
         </p>
       )}
       {round.state === "done" ? (
-        <Action onClick={review}>
-          Review
+        <>
+          {held === null && (
+            <span className={slim ? "max-[859.98px]:hidden" : "contents"}>
+              <Action onClick={run} busy={busy} plain>
+                <RotateCcw className="size-4" aria-hidden="true" />
+                Run again
+              </Action>
+            </span>
+          )}
+          <Action onClick={review}>
+            Review
+            <ChevronRight className="size-4" aria-hidden="true" />
+          </Action>
+        </>
+      ) : held !== null ? (
+        <Action onClick={() => void openPlace({ project: LIVE, tab: "Agents" })}>
+          Open the agents
           <ChevronRight className="size-4" aria-hidden="true" />
         </Action>
       ) : (
@@ -137,7 +170,7 @@ export function RoundActions({ setup, children }: { setup: Setup; children?: Rea
           {round.state === "failed" ? "Run again" : "Run now"}
         </Action>
       )}
-      {children}
+      {slim ? <span className="max-[859.98px]:hidden">{children}</span> : children}
     </div>
   );
 }

@@ -11,7 +11,7 @@ import { forgetPlace } from "./setupPlace";
 import { setSignedIn, useSettingUp, useSignedIn } from "./signedIn";
 import { WhatWorks } from "./WhatWorks";
 
-const SMALL = `${BUTTON_GHOST} min-h-8 whitespace-nowrap max-[859.98px]:min-h-9 max-[859.98px]:px-2 max-[859.98px]:[&_svg]:hidden`;
+const SMALL = `${BUTTON_GHOST} min-h-8 whitespace-nowrap max-[859.98px]:min-h-8 max-[859.98px]:px-2 max-[859.98px]:[&_svg]:hidden`;
 
 export function DemoBar() {
   const signedIn = useSignedIn();
@@ -41,11 +41,16 @@ export function DemoBar() {
   return (
     <aside
       aria-label="About this demo"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line-strong bg-raised px-4 py-1.5 text-[12.5px] text-body"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line-strong bg-raised px-4 py-1.5 max-[859.98px]:py-1 text-[12.5px] text-body"
     >
       <p className="min-w-0 flex-1 basis-56">
         <strong className="font-semibold text-ink">This is a demo with made-up data.</strong>{" "}
-        {scripted && <span className="text-ink">Its answers are scripted, not a real AI.</span>}
+        {scripted && (
+          <span className="text-ink">
+            <span className="max-[859.98px]:hidden">Its answers are scripted, not a real AI.</span>
+            <span className="min-[860px]:hidden">Scripted answers.</span>
+          </span>
+        )}
       </p>
       {signedIn && (
         <div className="flex gap-2">

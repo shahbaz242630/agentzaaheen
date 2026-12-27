@@ -26,6 +26,7 @@ const Setup = z.object({
     replies_waiting: Count,
     left_to_you: Count,
     website_faults: Count,
+    faults_left: Count.optional(), // of them, those still on the website
     posts_waiting: Count,
   }),
 });

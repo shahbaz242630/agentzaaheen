@@ -3,6 +3,10 @@
 const OURS = "../../../customer-desk/ui/src";
 const FRESH = `import { useFresh } from "${OURS}/live";\n`;
 
+// Only the agents of Desert Rose Trading run here; what the others would refuse is away or switched off beforehand.
+const LIVE = 'slug === "desert-rose"';
+const RUNS_NOT = "This business is a sample: its agents do not run here.";
+
 // Parts that read once, when they open, read again in place on every change (src/live.tsx).
 const again = (after) => [`  }, [slug]);\n${after}`, `  }, [slug, useFresh()]);\n${after}`];
 
@@ -75,11 +79,20 @@ export const WORDS = {
     ["<RemoveButton slug={project.id} name={project.name} onRemoved={onRemoved} />", "{null}"],
     ['import { RemoveButton } from "./RemoveProject";\n', ""],
     ["  onRemoved,\n", ""],
+    [
+      '<span className="text-faint">Everything on this page belongs to {project.name} only.</span>\n          </p>\n',
+      '<span className="text-faint">Everything on this page belongs to {project.name} only.</span>\n          </p>\n          {project.id !== "desert-rose" && (\n            <p className="mt-1.5 text-[13px] text-body"><b className="font-medium text-ink">Sample business:</b> you can approve, reject, teach and switch. Its agents do not run here.</p>\n          )}\n',
+    ],
   ],
   // The heads here are Claude, so nothing is kept from a cloud model.
   "components/BoardPanel.tsx": [["Customer side: kept from cloud-model heads", "About a customer"]],
   // Two or four cards side by side, never three and one.
   "components/HomeSections.tsx": [
+    ['import { Panel } from "./ui/Panel";', `import { askedIn } from "${OURS}/homeCounts";\nimport { Panel } from "./ui/Panel";`],
+    // The agents' questions have a line of their own.
+    ['found === undefined || found === "failed" ? 0 : chainResultsWaiting(found);\n    return n === 0 ? [] : [{ w, n }];\n  });\n', 'found === undefined || found === "failed" ? 0 : chainResultsWaiting(found) - askedIn(found);\n    return n === 0 ? [] : [{ w, n }];\n  });\n  const asks = workspaces.map((w) => ({ w, n: askedIn(chains[w.id]) })).filter((one) => one.n > 0);\n'],
+    ["    results.reduce((sum, r) => sum + r.n, 0) +\n", "    results.reduce((sum, r) => sum + r.n, 0) +\n    asks.reduce((sum, one) => sum + one.n, 0) +\n"],
+    ["          {results.map(({ w, n }) => (\n", '          {asks.map(({ w, n }) => (\n            <Item key={`asks-${w.id}`} tone="brand" icon={<ListChecks className="size-4" strokeWidth={1.6} />}>\n              <b className="block font-medium text-ink">{n === 1 ? `1 agent of ${w.name} asks you something.` : `${String(n)} agents of ${w.name} ask you something.`}</b>\n              <small className="mt-px block text-[12.5px] text-muted">Your answer goes back to the agent, on the Messages tab.</small>\n              <div className="mt-2">\n                <button type="button" onClick={() => { onOpen(w.id, "messages"); }} className={BUTTON}>\n                  Open {w.name}\'s Messages\n                </button>\n              </div>\n            </Item>\n          ))}\n          {results.map(({ w, n }) => (\n'],
     ["1 result in ${w.name} is waiting", "1 result or lesson in ${w.name} is waiting"],
     ["results in ${w.name} are waiting", "results and lessons in ${w.name} are waiting"],
     ["High priority or severe, with no reply approved and not marked dealt with", "Not sorted yet, left to you, or with a reply that waits for your yes"],
@@ -93,6 +106,10 @@ export const WORDS = {
   "components/DayPicker.tsx": [
     ['import type { DaysWithData, TimelineChange } from "../api";', `import { DayField } from "${OURS}/dates";\nimport type { DaysWithData, TimelineChange } from "../api";`],
     ['<input\n        type="date"', "<DayField"],
+    // A day outside the kept ones: the nearest is shown, and it says so.
+    ["  const icon = \"size-4\";\n", '  const icon = "size-4";\n  const [outside, setOutside] = useState(false);\n'],
+    ["          pick(event.target.value);\n", '          const day = event.target.value;\n          setOutside(day !== "" && (day < min || day > max));\n          pick(day);\n'],
+    ['        <ChevronRight className={icon} aria-hidden="true" />\n      </button>\n    </div>', '        <ChevronRight className={icon} aria-hidden="true" />\n      </button>\n      {outside && <span role="status" className="text-[13px] text-muted">That day is not kept. The nearest one is shown.</span>}\n    </div>'],
   ],
   "components/ChainScheduleControl.tsx": [
     ['import { useId, useState } from "react";', `import { useId, useState } from "react";\n\nimport { TimeField } from "${OURS}/dates";`],
@@ -100,18 +117,23 @@ export const WORDS = {
   ],
   "components/connectHelpers.ts": [["new Intl.DateTimeFormat(undefined, ", 'new Intl.DateTimeFormat("en-GB", ']],
   "format.ts": [["formatValue(value: Value, locale?: string)", 'formatValue(value: Value, locale = "en-US")']],
+  "components/AgentScheduleSection.tsx": [['{schedules !== "failed" && schedules.may_change', `{schedules !== "failed" && ${LIVE} && schedules.may_change`]],
   "components/AgentTasks.tsx": [
+    ["          maxLength={2000}\n          rows={3}", `          maxLength={2000}\n          disabled={!(${LIVE})}\n          rows={3}`],
+    ['disabled={sending || task.trim() === ""}', `disabled={sending || !(${LIVE}) || task.trim() === ""}`],
+    ["            It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you.\n", `            {${LIVE} ? "It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you." : "${RUNS_NOT}"}\n`],
+    ['"No tasks yet. Give it one above."', `(${LIVE} ? "No tasks yet. Give it one above." : "No tasks yet.")`],
     [
       "A local model can take 10 to 20 minutes for a research task. You can leave this page.",
       "This takes a minute or two here. You can leave this page.",
     ],
   ],
-  // Only the four agents of Desert Rose run here, so no cards for roles that could not be added.
+  // Agents are chosen in the set-up, so no cards for roles that could not be added.
   "components/AgentsPanel.tsx": [
     // Fixed in the demo: the agent that answers customers keeps its drafts.
     ['              {tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}\n', ""],
     ['import { EmailDraftGrant } from "./EmailDraftsPanel";\n', ""],
-    [".filter((r) => !given.has(r.id))\n    .sort(", '.filter((r) => slug !== "desert-rose" && !given.has(r.id))\n    .sort('],
+    [".filter((r) => !given.has(r.id))\n    .sort(", ".filter(() => false)\n    .sort("],
     [
       '"agents.not_allowed": "That is not allowed from here."',
       '"agents.not_allowed": "This role runs on our platform, not in this demo. The agents you see here really work."',
@@ -150,9 +172,38 @@ export const WORDS = {
     ["<span>{needs.waiting_today} need you</span>", '<span>{needs.waiting_today} {needs.waiting_today === 1 ? "needs" : "need"} you</span>'],
     ['      <div>\n        <button\n          type="button"\n          className={BUTTON}\n          aria-expanded={settings}', '      <div hidden>\n        <button\n          type="button"\n          className={BUTTON}\n          aria-expanded={settings}'],
   ],
+  "components/McpPanel.tsx": [
+    ['import { Panel } from "./ui/Panel";', `import { LookNote } from "${OURS}/LookOnly";\nimport { Panel } from "./ui/Panel";`],
+    ['    <div className="flex flex-col gap-3">\n      <Panel title={<KeyTitle icon={Plug}>Add custom MCP', '    <div className="flex flex-col gap-3">\n      <LookNote />\n      <Panel title={<KeyTitle icon={Plug}>Add custom MCP'],
+    ['        <form\n          className="flex flex-wrap items-center gap-2"\n          onSubmit={(event) => {\n            event.preventDefault();\n            if (!nameOk', '        <form\n          hidden\n          className="flex flex-wrap items-center gap-2"\n          onSubmit={(event) => {\n            event.preventDefault();\n            if (!nameOk'],
+    ["        <div>\n          <button\n            type=\"button\"\n            disabled={busy}\n            onClick={() => {\n              onTest(", '        <div hidden>\n          <button\n            type="button"\n            disabled={busy}\n            onClick={() => {\n              onTest('],
+    ['{server.status !== "approved" && server.test?.tools != null', '{false && server.test?.tools != null'],
+    ['      <div className="flex flex-wrap items-center gap-2">\n        {server.status !== "requested"', '      <div hidden className="flex flex-wrap items-center gap-2">\n        {server.status !== "requested"'],
+    ['                  server.status === "approved" ? (\n                    <button', "                  false ? (\n                    <button"],
+  ],
+  "components/CustomPluginsPanel.tsx": [
+    ['import { mcpProblem } from "./McpPanel";', `import { LookNote } from "${OURS}/LookOnly";\nimport { mcpProblem } from "./McpPanel";`],
+    ['  const waiting = plugin.status === "requested";', '  const waiting = false;'],
+    ['        {plugin.status === "approved" && (\n          <button', "        {false && (\n          <button"],
+    ["          className={BUTTON_GHOST}\n          disabled={busy}\n          onClick={() => {\n            onRemove(", "          hidden\n          className={BUTTON_GHOST}\n          disabled={busy}\n          onClick={() => {\n            onRemove("],
+    ['    <section aria-label="Custom plugins" className="flex flex-col gap-3">\n', '    <section aria-label="Custom plugins" className="flex flex-col gap-3">\n      <LookNote />\n'],
+    ["            Upload a plugin as a .zip", "            In your own install you upload a plugin as a .zip"],
+    ["        <label\n          className={`${button} cursor-pointer", "        <label\n          hidden\n          className={`${button} cursor-pointer"],
+    ['                  plugin.status === "approved" ? (\n                    <button', "                  false ? (\n                    <button"],
+  ],
+  // A connection here is a sample: it shows how it stands, and Connect tells how it is done.
+  "components/ProjectConnections.tsx": [
+    ["  if (working) {\n    items.push({ label: \"Disconnect\"", '  if (false) {\n    items.push({ label: "Disconnect"'],
+    ["  items.push({\n    label: \"Remove\",", '  if (false) items.push({\n    label: "Remove",'],
+    ["control={<ManageMenu id={manageId} name={`Manage ${where}`} items={items} disabled={busy} />}", "control={items.length > 0 ? <ManageMenu id={manageId} name={`Manage ${where}`} items={items} disabled={busy} /> : null}"],
+  ],
   "components/ProjectSetup.tsx": [["Claude reviews each result on your own key: it", "It reads each result: it"]],
   // Codes the demo's server also sends when a chain cannot start.
   "components/ChainsSection.tsx": [
+    ["change: loaded.data.may_change }", `change: loaded.data.may_change && ${LIVE} }`],
+    ["{!on && may.change && (", "{!on && may.pause && ("],
+    ["className={BTN_PRIMARY} disabled={busy} aria-label={`Run now: ${chain.name}`}", "className={BTN_PRIMARY} disabled={busy || !may.change} aria-label={`Run now: ${chain.name}`}"],
+    ["              </>\n            )}\n          </div>\n        )\n      )}\n    </article>", `              </>\n            )}\n            {!may.change && <p className="basis-full text-[12.5px] text-muted">${RUNS_NOT}</p>}\n          </div>\n        )\n      )}\n    </article>`],
     [
       '  "run.agent_off": "An agent in this chain is switched off. Switch it on first.",',
       '  "run.agent_off": "An agent in this chain is switched off. Switch it on first.",\n  "run.workspace_off": "This project\'s agents are switched off. Switch them on above first.",\n  "run.workspace_cap_used": "The spending limit is used up, so nothing was started. What is already done stays.",\n  "run.agent_cap_used": "An agent\'s monthly cap is used up. Raise it on the agent\'s page first.",\n  "run.no_workspace_cap": "Set a monthly cap for this project first.",\n  "run.no_agent_cap": "Set a monthly cap for each agent in this chain first.",\n  "run.no_agent": "An agent in this chain is not in this project any more.",\n  "run.busy": "The agents are at work. Try again when they are done.",',
@@ -165,6 +216,12 @@ export const WORDS = {
     ["        {card.sample && (\n          <p", '        {card.id === "own-website" && <ShopLink className="mt-3" />}\n        {card.sample && (\n          <p'],
   ],
   "components/ScoutPanel.tsx": [
+    // A sample's report is there to read: nothing on it can be approved.
+    ["      <ProjectSetup\n        slug={slug}\n", `      <div className="contents" hidden={!(${LIVE})}>\n      <ProjectSetup\n        slug={slug}\n`],
+    ["        onApproved={onApproved}\n      />\n      {canAsk && (", `        onApproved={onApproved}\n      />\n      </div>\n      {canAsk && ${LIVE} && (`],
+    ["                  {!has && (\n", `                  {!has && ${LIVE} && (\n`],
+    ['          <button type="button" className={BTN_PRIMARY} disabled={asking} onClick={ask}>', `          <button type="button" className={BTN_PRIMARY} hidden={!(${LIVE})} disabled={asking} onClick={ask}>`],
+    ['            <button type="button" className={BTN} disabled={asking} onClick={ask}>', `            <button type="button" className={BTN} hidden={!(${LIVE})} disabled={asking} onClick={ask}>`],
     [".filter((r) => !advised.get(r.id)?.recommend)", '.filter((r) => slug !== "desert-rose" && !advised.get(r.id)?.recommend)'],
     ["Reading the repository (read-only)…", "Reading what the project holds (read-only)…"],
     [
@@ -194,7 +251,9 @@ export const WORDS = {
     ],
     // No folder of the visitor's own, and no choice that is only refused.
     ['          <PickForm onPick={(path, setting) => act(() => signed.pick(slug, path, setting), "Folder connected.")} />\n', ""],
-    ['          {(["off", "local_only", "our_server"] as const).map((s) =>\n            s === folder.setting', '          {(["off", "our_server"] as const).map((s) =>\n            s === folder.setting'],
+    ['          {(["off", "local_only", "our_server"] as const).map((s) =>\n            s === folder.setting', '          {(slug === "desert-rose" ? (["off", "our_server"] as const) : [folder.setting]).map((s) =>\n            s === folder.setting'],
+    ["        <button\n          type=\"button\"\n          className={BUTTON_DANGER}", '        <button\n          type="button"\n          hidden={slug !== "desert-rose"}\n          className={BUTTON_DANGER}'],
+    ['{entry.refused === "bridge.blocked_name" && entry.kind === "file" && (', "{false && ("],
     ['          <button type="button" disabled className={MODE_CHIP}>\n            Cloud (later)\n          </button>\n', ""],
     ["Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and\n        nothing outside the folder is ever read. ", "What the agents of {name} may read. In your own install you connect folders here: keys, passwords and databases\n        are blocked, and nothing outside a folder is ever read. "],
     ['our_server: "Your model host (private)"', 'our_server: "The demo\'s model"'],

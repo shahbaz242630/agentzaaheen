@@ -5,12 +5,12 @@ import { z } from "zod";
 
 import { LINK_BUTTON } from "../../../dashboard/src/components/ui/controlStyles";
 
-const Desk = z.object({ emails: z.array(z.object({ id: z.string(), body: z.string() })) });
+const Email = z.object({ text: z.string() });
 
-async function wordsOf(id: string): Promise<string | null> {
-  const answer = await fetch("/api/desk", { headers: { Accept: "application/json" } });
+async function wordsOf(id: string): Promise<string> {
+  const answer = await fetch(`/api/workspaces/desert-rose/emails/${encodeURIComponent(id)}/text`, { headers: { Accept: "application/json" } });
   if (!answer.ok) throw new Error(String(answer.status));
-  return Desk.parse(await answer.json()).emails.find((one) => one.id === id)?.body ?? null;
+  return Email.parse(await answer.json()).text;
 }
 
 // ``open``: a reply to it is being written, so its words stand there by themselves.
@@ -24,7 +24,7 @@ export function EmailWords({ slug, id, open: writing = false }: { slug: string; 
     let live = true;
     wordsOf(id).then(
       (found) => {
-        if (live) setWords(found ?? "failed");
+        if (live) setWords(found);
       },
       () => {
         if (live) setWords("failed");

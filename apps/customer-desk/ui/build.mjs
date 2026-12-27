@@ -64,11 +64,18 @@ const PATCHED = new Map(
     ]],
     // Its tabs are places in the browser's history too (ui/src/places.ts). A Connect card opens the page anew.
     ["components/CustomizeView.tsx", [
-      ['import { useEffect, useState } from "react";', 'import { useEffect, useState } from "react";\n\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";'],
+      ['import { useEffect, useState } from "react";', 'import { useEffect, useState } from "react";\n\nimport { LookOnly } from "../../../customer-desk/ui/src/LookOnly";\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";'],
       ["useState<Tab>(", 'useKeptTab<Tab>("customize", '],
       ["useState<SettingsPart>(", 'useKeptTab<SettingsPart>("settings", '],
       ["useState<Shelf>(", 'useKeptTab<Shelf>("shelf", '],
       ['    setTab("connector");\n    setShelf("yours");\n', ""],
+      // What can only be looked at says so first, and offers no button that would be refused (ui/src/LookOnly.tsx).
+      // Uploaded plugins have a list of their own, which this number leaves out.
+      ["{counts[kind]}", '{kind === "plugin" && counts[kind] === 0 ? "" : counts[kind]}'],
+      ["<SiteAddressPanel canSign={canSign} />", "<LookOnly><SiteAddressPanel canSign={canSign} /></LookOnly>"],
+      ["<ModelHostsPanel canSign={canSign} />", "<LookOnly><ModelHostsPanel canSign={canSign} /></LookOnly>"],
+      ["<NameCheckPanel focus={focusNames} />", "<LookOnly><NameCheckPanel focus={focusNames} /></LookOnly>"],
+      ["{passkey?.enrolled === true && <YourPasskeysPanel />}\n          <MembersPanel />", "<LookOnly>{passkey?.enrolled === true && <YourPasskeysPanel />}<MembersPanel /></LookOnly>"],
     ]],
     ["components/SettingsPanel.tsx", [
       ["confirmed with Windows Hello.", "after your yes."],
@@ -79,6 +86,7 @@ const PATCHED = new Map(
     ["components/ModelHostsPanel.tsx", [
       ["found.switches && !adding ? (", "false ? ("],
       ["{adding && (", "{false && ("],
+      ['                disabled={busy}\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove', '                disabled\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove'],
     ]],
     ["components/PublishingSetup.tsx", [
       ["{page.may_connect && !replacing && (", "{false && ("],
