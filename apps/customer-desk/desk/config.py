@@ -66,6 +66,8 @@ class Settings(BaseModel):
     sort_effort: str = "low"
     answer_effort: str = "medium"
     call_timeout_seconds: float = Field(default=90.0, gt=0)
+    # The pauses before a call that did not get through is made again. Each try counts against the limits.
+    ask_again_seconds: tuple[float, ...] = Field(default=(1.0, 3.0), max_length=3)
 
     # Work at once.
     emails_at_once: int = Field(default=3, ge=1, le=10)

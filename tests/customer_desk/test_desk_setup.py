@@ -13,7 +13,7 @@ import pytest
 
 from agentzaaheen.core.api import chain_results, views
 from agentzaaheen.core.api.summary import DailySummary
-from desk import setup
+from desk import abilities, setup
 from desk.abilities import PILLARS
 from desk.chat import called_fine
 from desk.portal.live import crew, journey
@@ -486,7 +486,29 @@ def test_every_option_can_be_chosen_and_its_page_has_the_platforms_shape(option:
         step(me, f"pillars/{pillar.id}", {"option": option.id})
         shaped(views.ProjectDetail, me.get(f"workspaces/{LIVE}"))
         live = [one for one in me.get("connections")["projects"][0]["services"] if one["status"] == "live"]
-        assert len(live) == (option.id != "website")
+        assert len(live) == (option.id != "website" and not option.soon)
+        cards = {one["id"]: one["source"] for one in me.get(f"workspaces/{LIVE}")["cards"] if one["sample"]}
+        assert cards == ({} if pillar.turns_on else {pillar.id: f"{option.name} (sample)"})
+
+
+def test_what_our_product_cannot_connect_yet_says_so() -> None:
+    soon = {one.id for pillar in PILLARS for one in pillar.options if one.soon}
+    assert soon == {"aws", "azure", "google_cloud", "vercel"}
+    with running(first_page=False) as world:
+        shown = world.visitor(set_up=False).get("setup")["pillars"]
+        assert {one["id"] for pillar in shown for one in pillar["options"] if one["soon"]} == soon
+        planned = {one.id for one in abilities.CONNECTIONS if one.label == "planned"}
+        assert soon <= planned
+
+
+@pytest.mark.parametrize("what", ["business", "website", "shop", "app", "saas"])
+def test_each_kind_of_business_can_be_brought(what: str) -> None:
+    with running(Claude(turns=[look()]), first_page=False) as world:
+        me = world.visitor(set_up=False)
+        assert scouted(me, {"source": "sample", "what": what, "how": "folder"})["brought"] == {
+            "what": what,
+            "how": "folder",
+        }
 
 
 def test_the_daily_summary_leaves_the_samples_out_and_says_so() -> None:

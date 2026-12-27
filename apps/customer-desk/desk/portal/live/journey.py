@@ -80,7 +80,7 @@ def _pillar(pillar: Pillar, chosen: dict[str, str]) -> Json:
         "id": pillar.id, "name": pillar.name, "what": pillar.what,
         "works_here": pillar.turns_on is not None, "connected": chosen.get(pillar.id),
         "options": [
-            {"id": one.id, "name": one.name, "what": one.what, "guide": list(one.guide)}
+            {"id": one.id, "name": one.name, "what": one.what, "guide": list(one.guide), "soon": one.soon}
             for one in pillar.options
         ],
     }  # fmt: skip

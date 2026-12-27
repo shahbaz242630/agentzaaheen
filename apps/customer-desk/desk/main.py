@@ -36,6 +36,9 @@ STREAM_SECONDS = 2  # what an open page's live updates get when the app stops; t
 # Connections taken in at one go. Each may bring 100 KB at once, so in a rush the others wait outside,
 # where they cost next to nothing, until these are looked at.
 BACKLOG = 128
+# How long a quiet connection stays open. Longer than the tunnel keeps one for its next request (90 s), or the
+# tunnel may send a visitor's click down a connection that is just being closed, and the click is lost.
+KEEP_ALIVE_SECONDS = 180
 
 
 def _demo_login() -> list[tuple[SecretStr, SecretStr]]:
@@ -109,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     uvicorn.run(
         app, host=ns.host, port=settings.port, access_log=False, server_header=False, proxy_headers=False,
         timeout_graceful_shutdown=STREAM_SECONDS, backlog=BACKLOG,
+        timeout_keep_alive=KEEP_ALIVE_SECONDS,
     )  # fmt: skip
     return 0
 

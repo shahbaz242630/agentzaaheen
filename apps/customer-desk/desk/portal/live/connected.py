@@ -18,7 +18,8 @@ from desk.words import SHOP_ZONE
 type Json = dict[str, Any]
 
 _CONNECTOR = {"health_checks": "healthchecks"}  # the option's own name on Customize, where it is another
-_NO_CONNECTOR = "website"  # the made-up website is part of the demo, not a service on Customize
+# Not a service on Customize: the made-up website is part of the demo, and the others we do not have yet.
+_NO_CONNECTOR = {"website"} | {one.id for pillar in PILLARS for one in pillar.options if one.soon}
 _ADDRESS = "hello@desert-rose.example.com"
 _SETTINGS: dict[str, Json] = {
     "uptime": {"urls": ["https://www.desert-rose.example.com"]},
@@ -37,6 +38,22 @@ _NUMBERS: dict[str, tuple[list[Json], str]] = {
     "supabase": (
         [metric("Services healthy", count(4), "of 4"), metric("Disk used", percent(2_300))],
         "The database answers.",
+    ),
+    "aws": (
+        [metric("Servers running", count(3), "of 3"), metric("Alarms open", count(0))],
+        "Every server is running.",
+    ),
+    "azure": (
+        [metric("Services healthy", count(5), "of 5"), metric("Alerts open", count(0))],
+        "Every service is healthy.",
+    ),
+    "google_cloud": (
+        [metric("Services healthy", count(4), "of 4"), metric("Alerts open", count(0))],
+        "Every service is healthy.",
+    ),
+    "vercel": (
+        [metric("Releases, 7 days", count(6)), metric("Failed releases", count(0))],
+        "The newest release is live.",
     ),
     "github": (
         [
@@ -131,7 +148,7 @@ def uses(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     """The services on Customize and Tech stack (a ``uses`` list as in ``data/customize.json``)."""
     found: list[Json] = []
     for pillar, option in setup.pillars_of(tx, desk_id).items():
-        if option == _NO_CONNECTOR:
+        if option in _NO_CONNECTOR:
             continue
         use: Json = {"connector": _CONNECTOR.get(option, option), "settings": _SETTINGS.get(option, {})}
         if pillar == "communication":

@@ -1,5 +1,5 @@
 // Step 1: what the judge brings and from where, then a pretend upload of our own sample.
-import { AppWindow, Building2, Folder, GitBranch, Globe, type LucideIcon } from "lucide-react";
+import { AppWindow, Building2, Folder, GitBranch, Globe, Layers, type LucideIcon, ShoppingBag } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { Choice } from "./setupApi";
@@ -10,7 +10,9 @@ import { useCalm } from "./useCalm";
 const WHAT: Record<Choice["what"], { icon: LucideIcon; name: string; text: string }> = {
   business: { icon: Building2, name: "A business", text: "Emails, orders and prices" },
   website: { icon: Globe, name: "A website", text: "Pages, prices and news" },
+  shop: { icon: ShoppingBag, name: "An online store", text: "Products, orders and customers" },
   app: { icon: AppWindow, name: "An app", text: "Code, uptime and payments" },
+  saas: { icon: Layers, name: "A SaaS product", text: "Subscriptions, support and uptime" },
 };
 const HOW: Record<Choice["how"], { icon: LucideIcon; name: string; text: string }> = {
   github: { icon: GitBranch, name: "From GitHub", text: "A repository, only ever read" },

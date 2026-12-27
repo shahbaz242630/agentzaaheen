@@ -187,7 +187,9 @@ async def run(  # noqa: PLR0913  # each is a separate, explicit part
 
 def limits_for(max_usd: float, at_once: int) -> Settings:
     """The demo's own settings, with one money limit for the whole run and none on calls per desk."""
-    return Settings(desk_usd=max_usd, day_usd=max_usd, month_usd=max_usd, calls_at_once=at_once)
+    return Settings(
+        desk_usd=max_usd, day_usd=max_usd, month_usd=max_usd, calls_at_once=at_once, ask_again_seconds=()
+    )
 
 
 def _finished(store: Store, email_id: str) -> bool:

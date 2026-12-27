@@ -116,7 +116,7 @@ class StartBody(_Body):
 
     source: Literal["sample", "files", "repository"]
     repository: str | None = Field(default=None, max_length=200)
-    what: Literal["business", "website", "app"] | None = None
+    what: Literal["business", "website", "shop", "app", "saas"] | None = None
     how: Literal["github", "folder"] | None = None
 
     @model_validator(mode="after")
