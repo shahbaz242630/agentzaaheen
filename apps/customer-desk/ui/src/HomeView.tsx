@@ -11,10 +11,11 @@ import { BoardView as RealBoardView } from "../../../dashboard/src/components/Bo
 import { FOCUS_RING, LINK_BUTTON } from "../../../dashboard/src/components/ui/controlStyles";
 import { AddProject } from "./AddProject";
 import { areaIcon } from "./areaIcons";
-import { openPlace } from "./guideState";
+import { openPlace, pointAt } from "./guideState";
+import { useHeld } from "./held";
 import { LIVE } from "./guideSteps";
 import { useTell } from "./homeTells";
-import { canRun, Mark, RoundActions, ShowOthers, Steps, titleOf } from "./RoundStrip";
+import { canRun, Mark, putRight, RoundActions, ShowOthers, Steps, titleOf, unread } from "./RoundStrip";
 import { Pic, Tick } from "./SetupParts";
 import { roleOf } from "./setupRoles";
 import { type Area, type Mate, type Round, type Setup, useHasRun, useSetup } from "./setupState";
@@ -93,15 +94,16 @@ function now(round: Round): string {
 
 function Head({ setup }: { setup: Setup }) {
   const { round } = setup;
+  const held = useHeld();
   return (
     <section aria-label="Your team's round" className="home-part flex flex-wrap items-center gap-x-5 gap-y-3">
       <div role="status" className="min-w-0 flex-1 basis-72">
         <p className="text-[13px] text-muted">{LIVE}</p>
         <h1 className="mt-0.5 flex items-center gap-2 text-[20px] leading-tight font-semibold tracking-[-0.015em] text-ink">
           {round.state !== "never" && <Mark state={round.state} />}
-          {titleOf(round)}
+          {titleOf(round, held !== null)}
         </h1>
-        <p className="mt-1 max-w-[62ch] text-[13.5px] text-body">{now(round)}</p>
+        <p className="mt-1 max-w-[62ch] text-[13.5px] text-body">{held !== null && round.state !== "done" ? held : now(round)}</p>
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
       <RoundActions setup={setup} />
@@ -115,8 +117,11 @@ function Did({ round }: { round: Round }) {
   const figures = [
     { n: round.emails_read, name: round.emails_read === 1 ? "email read" : "emails read" },
     { n: drafts, name: drafts === 1 ? "reply or post waits for your yes" : "replies and posts wait for your yes" },
-    { n: round.left_to_you, name: round.left_to_you === 1 ? "email left to you" : "emails left to you" },
-    { n: round.website_faults, name: round.website_faults === 1 ? "website fault found" : "website faults found" },
+    {
+      n: round.left_to_you,
+      name: round.emails_read === 0 && round.left_to_you > 0 ? unread(round.left_to_you).replace(/^\d+ /, "") : round.left_to_you === 1 ? "email left to you" : "emails left to you",
+    },
+    { n: round.website_faults, name: `${round.website_faults === 1 ? "website fault found" : "website faults found"}${putRight(round)}` },
   ];
   return (
     <Part title="What was done">
@@ -142,6 +147,13 @@ function areaSays(area: Area, team: readonly Mate[]): { text: string; works: boo
   return { text: works ? "Agents work here" : "No agent chosen", works };
 }
 
+// Each area opens where it stands: the mailbox has a tab of its own, the others a card on Overview.
+async function openArea(area: string): Promise<void> {
+  const mail = area === "communication";
+  await openPlace({ project: LIVE, tab: mail ? "Email" : "Overview" });
+  if (!mail) await pointAt(`article[aria-labelledby="card-${area}"]`);
+}
+
 function Areas({ setup }: { setup: Setup }) {
   return (
     <Part title="Your five areas" note="All connected as samples. No account of yours is touched.">
@@ -154,7 +166,7 @@ function Areas({ setup }: { setup: Setup }) {
               <button
                 type="button"
                 className={`home-area transition-colors hover:border-line-strong hover:bg-tile-hover ${FOCUS_RING}`}
-                onClick={() => void openPlace({ project: LIVE, tab: one.id === "communication" ? "Email" : "Overview" })}
+                onClick={() => void openArea(one.id)}
               >
                 <Pic icon={Icon} />
                 <span className="min-w-0">

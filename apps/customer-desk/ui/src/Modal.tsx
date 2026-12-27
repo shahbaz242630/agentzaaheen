@@ -44,6 +44,10 @@ export function Modal({ title, onClose, shape = "ask", wide = false, children }:
         event.preventDefault();
         onClose();
       }}
+      onMouseDown={(event) => {
+        // Beside a sheet, that is on the page behind it. An "ask" waits for an answer.
+        if (shape === "sheet" && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
+      }}
       className={`${SHAPE[shape]} ${wide ? "w-[min(34rem,calc(100vw-2rem))]!" : ""} border-line bg-panel p-5 text-ink shadow-float backdrop:bg-black/45`}
     >
       <h2 id={heading} className="pr-10 text-[17px] font-semibold tracking-[-0.015em]">
