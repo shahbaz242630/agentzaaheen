@@ -5,7 +5,8 @@ import { z } from "zod";
 const Count = z.number().int().nonnegative();
 const Setup = z.object({
   stage: z.enum(["welcome", "scout", "team", "connections", "workspace"]),
-  others: z.boolean(), // the three sample businesses are shown
+  others: z.boolean(), // every sample business is shown
+  samples: z.array(z.object({ id: z.string(), name: z.string(), kind: z.string(), team: z.array(z.string()), added: z.boolean() })),
   team: z.array(z.object({ area: z.string(), agent: z.string(), what: z.string(), on: z.boolean() })),
   pillars: z.array(
     z.object({

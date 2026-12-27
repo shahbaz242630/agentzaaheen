@@ -7,9 +7,10 @@ that is loaded again comes back to the right step.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from desk import setup
 from desk.abilities import AREAS, LATER_AREAS, PILLARS, WORKING_AREAS, Pillar
@@ -18,6 +19,8 @@ from desk.portal.live.common import Json
 from desk.portal.live.crew import settle, tasks
 from desk.portal.live.roles import BY_AREA, BY_ROLE, WORKERS
 from desk.portal.live.waits import waits
+from desk.portal.samples import SAMPLES, shown_on
+from desk.portal.samples.parts import Business
 from desk.scout import sample_documents
 from desk.store import Row, Tx
 from desk.world import Mine, W, World
@@ -83,6 +86,14 @@ def _pillar(pillar: Pillar, chosen: dict[str, str]) -> Json:
     }  # fmt: skip
 
 
+def _sample(about: Business, shown: tuple[str, ...]) -> Json:
+    """A business the owner may add to look at."""
+    return {
+        "id": about.id, "name": about.name, "kind": about.summary,
+        "team": [agent.title for agent in about.agents if agent.on], "added": about.id in shown,
+    }  # fmt: skip
+
+
 def first_round(tx: Tx, desk_id: str) -> Json:
     """The newest full round, in the numbers the project's own pages show."""
     chain_id = team.made_id(desk_id, chains.FULL)
@@ -120,7 +131,8 @@ def view(tx: Tx, desk_id: str, world: World) -> dict[str, Any]:
     if row is None:
         raise LookupError(desk_id)
     found: Json | None = None if row["result"] is None else json.loads(row["result"])
-    chosen = setup.pillars_of(tx, desk_id)
+    chosen, shown = setup.pillars_of(tx, desk_id), shown_on(tx, desk_id)
+    offered = SAMPLES.values() if row["stage"] == "workspace" else ()  # the window on Home names them
     return {
         "stage": row["stage"],
         "brought": None if row["what"] is None else {"what": row["what"], "how": row["how"]},
@@ -129,16 +141,32 @@ def view(tx: Tx, desk_id: str, world: World) -> dict[str, Any]:
         "team": _team(tx, desk_id, row),
         "suggested": _suggested(found),
         "pillars": [_pillar(pillar, chosen) for pillar in PILLARS],
-        "others": bool(row["others"]),
+        "others": set(SAMPLES) <= set(shown),
+        "samples": [_sample(one.about, shown) for one in offered],
         "round": first_round(tx, desk_id),
     }
 
 
 def register(app: FastAPI) -> None:
-    """The one read; the steps are in ``desk.api``."""
+    """The one read, and the sample businesses the owner adds; the other steps are in ``desk.api``."""
 
     @app.get("/api/setup")
     async def read(mine: Mine, world: W) -> dict[str, Any]:
         with world.store.tx() as tx:
             settle(tx, mine, world)
             return view(tx, mine, world)
+
+    def add(world: World, mine: str, slugs: Iterable[str]) -> None:
+        with world.store.tx() as tx:
+            setup.add_samples(tx, mine, {slug: SAMPLES[slug].about.name for slug in slugs}, world.clock())
+
+    @app.post("/api/setup/others", status_code=204)
+    async def others(mine: Mine, world: W) -> None:
+        """All that are not there yet."""
+        add(world, mine, SAMPLES)
+
+    @app.post("/api/setup/others/{business}", status_code=204)
+    async def one(business: str, mine: Mine, world: W) -> None:
+        if business not in SAMPLES:
+            raise HTTPException(404, "workspace.unknown")
+        add(world, mine, (business,))

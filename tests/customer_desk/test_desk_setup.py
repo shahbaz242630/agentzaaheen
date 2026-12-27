@@ -73,7 +73,8 @@ def test_a_fresh_desk_stands_at_the_welcome_and_nothing_runs() -> None:
         me = world.visitor(set_up=False)
         now = me.get("setup")
         assert set(now) == {
-            "stage", "brought", "documents", "scout", "team", "suggested", "pillars", "others", "round",
+            "stage", "brought", "documents", "scout", "team", "suggested", "pillars", "others", "samples",
+            "round",
         }  # fmt: skip
         assert (now["stage"], now["brought"], now["others"], now["suggested"]) == ("welcome", None, False, [])
         assert now["scout"] == {"state": "idle", "error": None, "about": None, "dropped": 0}
@@ -228,7 +229,7 @@ def test_an_older_file_gets_the_new_columns(tmp_path: Path) -> None:
     file = tmp_path / "desk.sqlite3"
     Store(file).close()
     old = sqlite3.connect(file)
-    for column in ("what", "how", "pillars", "others"):
+    for column in ("what", "how", "pillars", "samples"):
         old.execute(f"ALTER TABLE setup DROP COLUMN {column}")
     old.execute("INSERT INTO desks (id, token_hash, created_at, ends_at) VALUES ('d', 'h', '', '')")
     old.execute("INSERT INTO setup (desk_id) VALUES ('d')")
@@ -236,7 +237,7 @@ def test_an_older_file_gets_the_new_columns(tmp_path: Path) -> None:
     old.close()
     store = Store(file)
     with store.tx() as tx:
-        assert (setup.pillars_of(tx, "d"), setup.others_shown(tx, "d")) == ({}, False)
+        assert (setup.pillars_of(tx, "d"), setup.samples_of(tx, "d")) == ({}, ())
     store.close()
 
 
@@ -310,7 +311,10 @@ def walk(world: World, me: Visitor) -> int:
                 query = {"days": "30", "level": "info"}
             answer = me.http.get(address, params=query) if method == "GET" else me.http.post(address, json={})
             assert answer.status_code < 500, address
-            assert not HIDDEN.search(answer.text), (address, HIDDEN.findall(answer.text)[:3])
+            text = answer.text
+            if address == "/api/setup":  # what may be added is offered there by name, and nothing else
+                text = json.dumps({key: value for key, value in answer.json().items() if key != "samples"})
+            assert not HIDDEN.search(text), (address, HIDDEN.findall(text)[:3])
             answered += answer.status_code == 200
     return answered
 
@@ -359,6 +363,68 @@ def test_the_others_come_when_asked_for_and_stay_until_the_desk_starts_again() -
         assert refused(me.http.get("/api/workspaces/trailmate")) == (404, "workspace.unknown")
 
 
+def added(me: Visitor) -> list[str]:
+    return [one["id"] for one in me.get("setup")["samples"] if one["added"]]
+
+
+def test_sample_businesses_are_added_one_at_a_time() -> None:
+    with running(first_page=False) as world:
+        me, other = world.visitor(), world.visitor()
+        offered = me.get("setup")["samples"]
+        assert [one["id"] for one in offered] == list(SAMPLES)
+        assert all(one["name"] and one["kind"] and len(one["team"]) > 1 for one in offered)
+        assert added(me) == []
+        for n, slug in enumerate(("trailmate", "trailmate", *SAMPLES), start=1):  # twice the same: once
+            now = step(me, f"others/{slug}")
+            assert now["others"] is (len(added(me)) == len(SAMPLES)), n
+        assert added(me) == list(SAMPLES)
+        assert [one["id"] for one in me.get("workspaces")][:2] == [LIVE, "trailmate"]  # as they were added
+        assert len(me.get("workspaces")) == 4
+        assert refused(me.post("setup/others/nobody")) == (404, "workspace.unknown")
+        assert refused(me.post(f"setup/others/{LIVE}")) == (404, "workspace.unknown")
+        # Another desk has none of it, and a new start goes back to none.
+        assert (added(other), [one["id"] for one in other.get("workspaces")]) == ([], [LIVE])
+        assert refused(other.http.get("/api/workspaces/trailmate")) == (404, "workspace.unknown")
+        assert me.post("desk/reset").status_code == 204
+        assert added(me) == []
+        assert refused(me.post("setup/others/trailmate")) == (409, "setup.unfinished")
+
+
+def test_one_added_business_shows_only_itself_and_the_quick_way_adds_the_rest() -> None:
+    with running(first_page=False) as world:
+        me = world.visitor()
+        step(me, "others/trailmate")
+        assert me.get("workspaces/trailmate")["project"]["name"] == "Trailmate"
+        for slug in set(SAMPLES) - {"trailmate"}:
+            assert refused(me.http.get(f"/api/workspaces/{slug}")) == (404, "workspace.unknown")
+        assert {one["slug"] for one in me.get("connections")["projects"]} == {LIVE, "trailmate"}
+        assert me.get("briefings")["briefings"][0]["message"].startswith("2 projects;")
+        assert step(me, "others")["others"] is True
+        ids = [one["id"] for one in me.get("workspaces")]
+        assert (ids[:2], set(ids)) == ([LIVE, "trailmate"], {LIVE, *SAMPLES})
+
+
+def test_the_team_can_be_chosen_by_hand_when_the_scout_cannot_run() -> None:
+    with running(Claude(turns=["no json"]), first_page=False, desk_calls=1) as world:
+        me = world.visitor(set_up=False)
+        assert scouted(me)["scout"]["error"] == "scout.limit"
+        assert refused(me.post("setup/scout")) == (429, "limit.desk")
+        now = step(me, "by-hand", {"source": "sample", "what": "app"})
+        assert (now["stage"], now["brought"]["what"], now["suggested"]) == ("team", "app", [])
+        assert all(one["on"] and one["reason"] is None for one in now["team"])
+        step(me, "team", {"areas": ["customers", "website"]})
+        step(me, "pillars", {})
+        now = step(me, "finish")
+        assert (now["stage"], [one["on"] for one in now["team"]].count(True)) == ("workspace", 2)
+        assert refused(me.post("setup/by-hand", {"source": "sample"})) == (409, "setup.finished")
+    with running(Claude(turns=[look()], wait=5.0), first_page=False) as world:
+        me = world.visitor(set_up=False)
+        assert me.post("setup/start", SAMPLE).status_code == 202
+        until(me, "setup", lambda now: now["scout"]["state"] == "working")
+        assert refused(me.post("setup/by-hand", {"source": "sample"})) == (409, "run.busy")
+        assert refused(me.post("setup/by-hand", {"source": "files"})) == (422, "request.invalid")
+
+
 def test_the_boards_chat_knows_how_many_businesses_there_are() -> None:
     claude = Claude(turns=[say("There is work waiting.", ("businesses",))])
     with desk(claude) as (_, me):
@@ -366,6 +432,12 @@ def test_the_boards_chat_knows_how_many_businesses_there_are() -> None:
         shown = str(claude.talks[-1][0]["content"])
         assert "The owner has 1 business here: Desert Rose Trading" in shown
         assert not HIDDEN.search(shown)
+        step(me, "others/trailmate")
+        ask(me, "Which business needs me first?", "chat")
+        two = str(claude.talks[-1][0]["content"])
+        assert "The owner has 2 businesses here" in two
+        assert "The other one is a sample" in two
+        assert "Palm Grove" not in two
         step(me, "others")
         ask(me, "Which business needs me first?", "chat")
         assert "The owner has 4 businesses here" in str(claude.talks[-1][0]["content"])

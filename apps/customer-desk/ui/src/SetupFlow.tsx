@@ -114,14 +114,10 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
-      {at !== "welcome" && <Top busy={busy === "skip"} off={busy !== null} onSkip={at === "connect" && connected === pillars.length ? null : () => void act("skip", steps.skip, true)} />}
+      {at !== "welcome" && <Top />}
       {at !== "welcome" && <Line at={at} part={parts[at]} />}
       {at === "welcome" && (
         <Welcome
-          busy={busy !== null}
-          skipping={busy === "skip"}
-          problem={problem}
-          onSkip={() => void act("skip", steps.skip, true)}
           onStart={() => {
             if (busy === null) change({ at: "bring" });
           }}
@@ -152,7 +148,7 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               documents={setup.documents}
               fresh={fresh}
               back={back}
-              busy={busy === "scout"}
+              busy={busy}
               lost={lost && working}
               problem={problem}
               onBack={() => {
@@ -162,6 +158,11 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               onAgain={() => void act("scout", steps.lookAgain)}
               onReport={() => {
                 change({ at: "team" });
+              }}
+              onByHand={() => {
+                void act("hand", () => steps.byHand(choice)).then((done) => {
+                  if (done) change({ at: "team" });
+                });
               }}
             />
           )}

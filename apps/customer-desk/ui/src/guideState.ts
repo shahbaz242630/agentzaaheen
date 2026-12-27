@@ -119,6 +119,12 @@ function point(part: HTMLElement): void {
   }, 2600);
 }
 
+// Shows a part of the page once it is there.
+export async function pointAt(selector: string): Promise<void> {
+  const part = await settled([selector]);
+  if (part !== null) point(part);
+}
+
 // Opens a place the way a person would: through the menu, then the tab. Null when it is not there.
 export async function openPlace(go: "Home" | { project: string; tab: string }): Promise<HTMLElement | null> {
   const menu = await find("nav button", go === "Home" ? go : go.project);
@@ -133,21 +139,27 @@ export async function openPlace(go: "Home" | { project: string; tab: string }): 
   return tab;
 }
 
+// Puts a question in Home's chat box, unless something is typed there already; the judge sends it.
+export async function askOnHome(question: string): Promise<boolean> {
+  await openPlace("Home");
+  const box = await find<HTMLTextAreaElement>('section[aria-label="Ask Agent Zaaheen"] textarea');
+  if (box === null) return false;
+  if (box.value === "") {
+    // React only hears of a value that is set the browser's own way.
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, question);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  point(box);
+  return true;
+}
+
 // Opens the step's place, and there the part it is about. False when the place is not there.
 export async function openStep(n: number): Promise<boolean> {
   const step: Step | undefined = STEPS[n];
   if (step === undefined) return false;
   const { go } = step;
   if ("ask" in go) {
-    await openPlace("Home");
-    const box = await find<HTMLTextAreaElement>('section[aria-label="Ask Agent Zaaheen"] textarea');
-    if (box === null) return false;
-    if (box.value === "") {
-      // React only hears of a value that is set the browser's own way.
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, go.ask);
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    point(box);
+    if (!(await askOnHome(go.ask))) return false;
   } else if ("home" in go) {
     if ((await openPlace("Home")) === null) return false;
     const part = await settled(go.home);

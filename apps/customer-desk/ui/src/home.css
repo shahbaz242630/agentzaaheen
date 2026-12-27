@@ -22,6 +22,10 @@
   border-top: 1px solid var(--color-line);
 }
 
+.home-quiet {
+  padding-block: 0.625rem;
+}
+
 /* The five areas: beside each other where all five have room, else one under the other. */
 .home-areas {
   display: grid;
@@ -56,6 +60,16 @@
     margin-left: 0;
     text-align: left;
   }
+}
+
+/* The pretend connection of a sample business (AddProject). */
+@keyframes add-fills {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+.add-fills {
+  animation: add-fills 1s cubic-bezier(0.45, 0, 0.55, 1) both;
 }
 
 /* The real Home inside the window, its greeting in the window's own size and on one line. */

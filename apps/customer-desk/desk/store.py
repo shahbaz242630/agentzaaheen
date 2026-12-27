@@ -36,7 +36,7 @@ _ADDED = (
     ("setup", "what", "TEXT"),
     ("setup", "how", "TEXT"),
     ("setup", "pillars", "TEXT NOT NULL DEFAULT '{}'"),
-    ("setup", "others", "INTEGER NOT NULL DEFAULT 0"),
+    ("setup", "samples", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 _SCHEMA = """
@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS setup (
     stage TEXT NOT NULL DEFAULT 'welcome'
     CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
     source TEXT, result TEXT, approved_at TEXT,
-    what TEXT, how TEXT, pillars TEXT NOT NULL DEFAULT '{}', others INTEGER NOT NULL DEFAULT 0
+    what TEXT, how TEXT, pillars TEXT NOT NULL DEFAULT '{}',
+    samples TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 CREATE TABLE IF NOT EXISTS last_run (
     desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, jobs TEXT NOT NULL,

@@ -1,4 +1,4 @@
-// What stays while the steps change: the product's name and the way out above, the line that shows how far the judge
+// What stays while the steps change: the product's name above, the line that shows how far the judge
 // is, and one window of a steady size with Back and the one main button always in the same place.
 import { ArrowDown, ArrowLeft, LoaderCircle, type LucideIcon, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -28,7 +28,7 @@ export interface Act {
   off?: boolean; // not possible yet
 }
 
-export function Top({ busy, off, onSkip }: { busy: boolean; off: boolean; onSkip: (() => void) | null }) {
+export function Top() {
   return (
     <header className="shrink-0 border-b border-line bg-panel">
       <div className="setup-wide flex min-h-14 items-center gap-2.5 py-2">
@@ -36,12 +36,6 @@ export function Top({ busy, off, onSkip }: { busy: boolean; off: boolean; onSkip
         <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink max-[519.98px]:sr-only">Agent Zaaheen</span>
         <span className="ml-auto" />
         <ThemeToggle compact />
-        {onSkip !== null && (
-          <button type="button" aria-disabled={off} className={`${QUIET} min-h-9 px-3 text-[13px] aria-disabled:opacity-60`} onClick={onSkip}>
-            {busy && <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-            {busy ? "Setting it up…" : "Skip, set it up for me"}
-          </button>
-        )}
       </div>
     </header>
   );

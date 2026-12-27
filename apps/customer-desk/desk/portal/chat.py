@@ -178,7 +178,10 @@ def _businesses(every: list[Json], wait: waits.Waits) -> str:
         f"{pages.NAME}, where the agents work. What waits for the owner there: {wait.total} in all, of which "
         f"{wait.emails} emails left to a person, {wait.severe} of them severe."
     )
-    return text if len(every) == 1 else f"{text} The others are samples to tell about."
+    if len(every) == 1:
+        return text
+    rest = "The other one is a sample" if len(every) == 2 else "The others are samples"
+    return f"{text} {rest} to tell about."
 
 
 def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str, str], Facts]:

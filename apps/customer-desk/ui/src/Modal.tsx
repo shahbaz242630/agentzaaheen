@@ -12,6 +12,7 @@ interface Props {
   onClose: () => void;
   // "ask": a small box in the middle. "sheet": a tall one at the right edge, the whole screen on a phone.
   shape?: "ask" | "sheet";
+  wide?: boolean; // an "ask" with a list in it
   children: ReactNode;
 }
 
@@ -20,7 +21,7 @@ const SHAPE = {
   sheet: "my-0 mr-0 ml-auto h-dvh max-h-none w-full max-w-none overflow-y-auto border-l sm:w-[34rem]",
 } as const;
 
-export function Modal({ title, onClose, shape = "ask", children }: Props) {
+export function Modal({ title, onClose, shape = "ask", wide = false, children }: Props) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -43,7 +44,7 @@ export function Modal({ title, onClose, shape = "ask", children }: Props) {
         event.preventDefault();
         onClose();
       }}
-      className={`${SHAPE[shape]} border-line bg-panel p-5 text-ink shadow-float backdrop:bg-black/45`}
+      className={`${SHAPE[shape]} ${wide ? "w-[min(34rem,calc(100vw-2rem))]!" : ""} border-line bg-panel p-5 text-ink shadow-float backdrop:bg-black/45`}
     >
       <h2 id={heading} className="pr-10 text-[17px] font-semibold tracking-[-0.015em]">
         {title}

@@ -25,6 +25,7 @@ interface Props {
 export function Team({ setup, back, busy, problem, onBack, onApprove }: Props) {
   const { team, suggested, scout } = setup;
   const [chosen, setChosen] = useState(() => team.filter((one) => one.on).map((one) => one.area));
+  const scouted = scout.state === "done";
   const dropped =
     scout.dropped === 0
       ? "Every quote here was found in the file by our code, word for word."
@@ -33,12 +34,12 @@ export function Team({ setup, back, busy, problem, onBack, onApprove }: Props) {
     <>
       <Body
         icon={UsersRound}
-        title="The scout suggests this team"
+        title={scouted ? "The scout suggests this team" : "Choose your team"}
         note={`${chosen.length} of ${team.length} chosen`}
         lead={scout.about ?? "Choose the agents you want. You can change this later."}
         from={back ? "back" : "next"}
         explain={[
-          dropped,
+          scouted ? dropped : "The scout did not finish, so nothing here is its advice. You choose.",
           "An agent starts only after you approve it here. You can switch it off again later.",
           "These agents really work in this demo: they read, compare and write.",
         ]}

@@ -408,6 +408,17 @@ def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
         world.model.check(mine)
         scout(world, mine)
 
+    @app.post("/api/setup/by-hand", status_code=204)
+    async def by_hand(body: StartBody, mine: Mine, world: W) -> None:
+        """On to the team without the scout: it cannot run at the spending limit, or it failed."""
+        if body.source != "sample":
+            raise HTTPException(422, "request.invalid")
+        _not_while_scouting(world, mine)
+        with world.store.tx() as tx:
+            setup.start(tx, mine, body.source, world.clock(), what=body.what, how=body.how)
+            fill_folder(tx, mine, world.clock())
+            setup.by_hand(tx, mine, world.clock())
+
     @app.post("/api/setup/team", status_code=204)
     async def team(body: TeamBody, mine: Mine, world: W) -> None:
         _not_while_scouting(world, mine)
@@ -415,7 +426,10 @@ def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
             setup.approve_team(tx, mine, body.areas, world.clock())
 
     _pillar_routes(app)
+    _way_out_routes(app)
 
+
+def _way_out_routes(app: FastAPI) -> None:
     @app.post("/api/setup/finish", status_code=204)
     async def finish(mine: Mine, world: W) -> None:
         _not_while_scouting(world, mine)
@@ -424,6 +438,7 @@ def _setup_routes(app: FastAPI, *, any_source: bool) -> None:
 
     @app.post("/api/setup/skip", status_code=204)
     async def skip(mine: Mine, world: W) -> None:
+        """A shortcut for tests and tools. No page offers it: a visitor walks through the set-up."""
         if world.runner.job(mine) == "scout":
             await world.runner.stop(mine)
         with world.store.tx() as tx:
@@ -447,11 +462,6 @@ def _pillar_routes(app: FastAPI) -> None:
         _not_while_scouting(world, mine)
         with world.store.tx() as tx:
             setup.connect_pillars(tx, mine, {pillar: body.option}, world.clock())
-
-    @app.post("/api/setup/others", status_code=204)
-    async def others(mine: Mine, world: W) -> None:
-        with world.store.tx() as tx:
-            setup.show_others(tx, mine, world.clock())
 
 
 def _switch_routes(app: FastAPI) -> None:

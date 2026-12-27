@@ -318,6 +318,12 @@ def test_the_guides_first_step_finds_the_button_on_home() -> None:
     assert all('aria-label="Your team\'s round"' in one for one in (strip, home))
 
 
+def test_no_page_offers_to_skip_the_set_up() -> None:
+    for file in (APP / "ui").rglob("*.*"):
+        if file.suffix in {".ts", ".tsx", ".css", ".html"} and "node_modules" not in file.parts:
+            assert not re.search(r"\bskip", file.read_text(encoding="utf-8"), re.IGNORECASE), file
+
+
 def test_nobody_is_asked_for_windows_hello() -> None:
     build = (APP / "ui" / "build.mjs").read_text(encoding="utf-8")
     assert "NOT_SAID" in build[build.index("const NEVER") : build.index("function checkBuilt")]

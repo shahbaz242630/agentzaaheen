@@ -32,6 +32,7 @@ const SWAPPED = new Map(
     ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
     ["components/WorkspaceView.tsx", "WorkspaceView.tsx"], // follows running work
     ["components/BoardView.tsx", "HomeView.tsx"], // after the set-up: where things stand, the areas, the team
+    ["components/AddProject.tsx", "AddProject.tsx"], // adds a sample business, nothing of the visitor's own
     ["components/homeData.ts", "homeWords.ts"], // Home in two short sentences
     ["components/FoldersPanel.tsx", "FoldersPanel.tsx"], // a place to bring a file
   ].map(([theirs, ours]) => [
@@ -50,6 +51,9 @@ const PATCHED = new Map(
       ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useSettings } from "../settings";'],
       ["useEach(workspaces, api.emailsWaiting)", "useEach(workspaces, emailsAndReplies)"],
       ["useEach(workspaces, readChainResults)", "useEach(workspaces, resultsAndLessons)"],
+      // Each business with its own team and what waits there (ui/src/Businesses.tsx).
+      ['import { type Added, AddProject } from "./AddProject";', 'import { Businesses } from "../../../customer-desk/ui/src/Businesses";\nimport { type Added, AddProject } from "./AddProject";'],
+      ["<ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />", "<Businesses workspaces={workspaces} agents={agents} proposals={proposals} emails={emails} chains={chains} onOpen={onOpen} />"],
       // The figures stand beside the words only where both have room; the chat takes a part of the width.
       ["min-[860px]:grid-cols-[minmax(0,1fr)_auto] min-[860px]:items-end", "min-[1400px]:grid-cols-[minmax(0,1fr)_auto] min-[1400px]:items-end"],
       ["flex-col-reverse min-[860px]:text-right", "flex-col-reverse min-[1400px]:text-right"],

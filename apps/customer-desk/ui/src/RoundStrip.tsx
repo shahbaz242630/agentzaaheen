@@ -75,7 +75,7 @@ function Strip() {
         <strong className="font-semibold text-ink">{titleOf(round)}</strong> {saidOf(round)}
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
-      <RoundActions setup={setup} />
+      <RoundActions setup={setup}>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
     </section>
   );
 }
@@ -98,8 +98,8 @@ function saidOf(round: Round): string {
 }
 
 // What the owner may do about the round now, and what went wrong with it.
-export function RoundActions({ setup }: { setup: Setup }) {
-  const { round, others } = setup;
+export function RoundActions({ setup, children }: { setup: Setup; children?: ReactNode }) {
+  const { round } = setup;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -117,13 +117,6 @@ export function RoundActions({ setup }: { setup: Setup }) {
   const chain = round.chain_id;
   const run = () => void act(() => api.runChain("desert-rose", chain ?? ""));
   const review = () => void openPlace({ project: LIVE, tab: "Proposals" });
-  const showOthers = () =>
-    void act(async () => {
-      const answer = await fetch("/api/setup/others", { method: "POST", headers: { "X-AgentZaaheen-Request": "1" } });
-      if (!answer.ok) throw new Error(String(answer.status));
-      window.dispatchEvent(new Event("focus")); // Home and the menu read their projects again
-      await openPlace("Home");
-    });
 
   if (round.state === "working" || !canRun(round)) return null;
   return (
@@ -144,11 +137,40 @@ export function RoundActions({ setup }: { setup: Setup }) {
           {round.state === "failed" ? "Run again" : "Run now"}
         </Action>
       )}
-      {round.state === "done" && !others && (
-        <Action onClick={showOthers} busy={busy} plain>
-          <Store className="size-4" aria-hidden="true" />
-          See it with four businesses
-        </Action>
+      {children}
+    </div>
+  );
+}
+
+// Adds the sample businesses that are not there yet, then shows all four on Home.
+export function ShowOthers() {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(false);
+
+  async function show() {
+    setBusy(true);
+    setProblem(false);
+    try {
+      const answer = await fetch("/api/setup/others", { method: "POST", headers: { "X-AgentZaaheen-Request": "1" } });
+      if (!answer.ok) throw new Error(String(answer.status));
+      window.dispatchEvent(new Event("focus")); // Home and the menu read their projects again
+      await openPlace("Home");
+      await readSetup();
+    } catch {
+      setProblem(true);
+    }
+    setBusy(false);
+  }
+  return (
+    <div>
+      <Action onClick={() => void show()} busy={busy} plain>
+        <Store className="size-4" aria-hidden="true" />
+        See it with four businesses
+      </Action>
+      {problem && (
+        <p role="alert" className="mt-1 text-[13px] text-alert">
+          {FAILED}
+        </p>
       )}
     </div>
   );

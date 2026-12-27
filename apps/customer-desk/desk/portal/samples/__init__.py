@@ -51,8 +51,8 @@ SAMPLES: dict[str, Sample] = {
 
 
 def shown_on(tx: Tx, desk_id: str) -> tuple[str, ...]:
-    """The samples this desk shows: none until its owner asked for them. Every list and count starts here."""
-    return tuple(SAMPLES) if setup.others_shown(tx, desk_id) else ()
+    """The samples this desk shows: none until its owner added them. Every list and count starts here."""
+    return tuple(slug for slug in setup.samples_of(tx, desk_id) if slug in SAMPLES)
 
 
 def clock_of(tx: Tx, desk_id: str) -> Clockwork:
