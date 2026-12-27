@@ -10,11 +10,11 @@ from datetime import datetime
 from fastapi import FastAPI, HTTPException
 from pydantic import Field
 
-from desk import files
+from desk import api, files
 from desk.portal import state
-from desk.portal.live.common import HERE, Body, Json, Signed, options, signed
+from desk.portal.live.common import HERE, Body, Empty, Json, Signed, options, signed
 from desk.portal.live.crew import tasks
-from desk.portal.live.office import FOLDER, add_list, documents, fill_folder, folder_id, folder_on
+from desk.portal.live.office import FOLDER, documents, fill_folder, folder_id, folder_on
 from desk.portal.live.roles import BY_ROLE
 from desk.store import Tx, stamp
 from desk.words import item_words, plain_text
@@ -60,12 +60,12 @@ def folders(tx: Tx, desk_id: str, now: datetime) -> Json:
     return {"here": True, "folders": [one]}
 
 
-def _left(tx: Tx, desk_id: str) -> list[Json]:
+def _left(tx: Tx, desk_id: str, destination: str) -> list[Json]:
     """When lines of the files went to the AI: at each task of an agent that uses both."""
     short = folder_id(desk_id)[:8]
     return [
         {
-            "folder_short_id": short, "kind": "Lines", "destination": "Claude, by Anthropic",
+            "folder_short_id": short, "kind": "Lines", "destination": destination,
             "why": f"for {BY_ROLE[task['role']].title}'s task", "approved_by": "you", "scan": "passed",
             "at": task["started_at"],
         }
@@ -99,10 +99,23 @@ def mine_only(desk_id: str, wanted: str) -> None:
 
 
 def _close(tx: Tx, desk_id: str, now: datetime) -> None:
-    """The agents may not read the folder any more, so every file in it goes: nothing of it is used again."""
-    for row in files.all_of(tx, desk_id):
-        files.remove(tx, desk_id, row["id"], now)
+    """Nothing in the folder is read any more. The files stay in it, for when the owner opens it again."""
+    if folder_on(tx, desk_id):
+        files.close_all(tx, desk_id)
+        tx.history(desk_id, now, "you", "You closed the folder: the agents read nothing in it.")
     state.keep(tx, desk_id, FOLDER, "off")
+
+
+def _held(tx: Tx, desk_id: str) -> Json:
+    """The files the owner may take out one by one, for the page's own list."""
+    return {
+        "files": [
+            {**{key: row[key] for key in ("id", "name", "size", "lines", "prices")},
+             "sample": row["source"] == "sample"}
+            for row in files.all_of(tx, desk_id)
+        ],
+        "most": files.MAX_FILES,
+    }  # fmt: skip
 
 
 def register(app: FastAPI) -> None:
@@ -140,7 +153,9 @@ def register(app: FastAPI) -> None:
             else:
                 signed(tx, mine, now, action="folder", about=body.setting, credential=body.credential,
                        failed="folders.passkey_failed")  # fmt: skip
-                add_list(tx, mine, now)
+                if not folder_on(tx, mine):
+                    files.open_all(tx, mine)
+                    tx.history(mine, now, "you", "You opened the folder: the agents may read it.")
                 state.keep(tx, mine, FOLDER, "on")
             return folders(tx, mine, now)
 
@@ -190,7 +205,21 @@ def _reading_routes(app: FastAPI) -> None:
             hits = await asyncio.to_thread(_search, found, wanted)
         return {"hits": hits[:MOST_HITS], "cut": len(hits) > MOST_HITS}
 
+    @app.get(f"{HERE}/files")
+    async def held(mine: Mine, world: W) -> Json:
+        with world.store.tx() as tx:
+            fill_folder(tx, mine, world.clock())
+            return _held(tx, mine)
+
+    @app.post(HERE + "/files/{file_id}/remove")
+    async def take_out(file_id: str, body: Empty, mine: Mine, world: W) -> Json:
+        """One file goes for good. What the website check said because of it goes at the next check."""
+        del body
+        with world.store.tx() as tx:
+            files.remove(tx, mine, file_id, world.clock())
+            return _held(tx, mine)
+
     @app.get(f"{HERE}/left-laptop")
     async def left(mine: Mine, world: W) -> Json:
         with world.store.tx() as tx:
-            return {"here": True, "records": _left(tx, mine)}
+            return {"here": True, "records": _left(tx, mine, api.model_of(world)["label"])}

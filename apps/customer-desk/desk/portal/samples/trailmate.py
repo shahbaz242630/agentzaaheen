@@ -278,7 +278,6 @@ COSTS = Agent(
     cap=200,
     cost=8,
     minutes=3,
-    on=False,
     every=Every("06:05", ("sunday",)),
     task="Compare the map server and backend bills with last month. Warn me before a plan's limit.",
     works=(

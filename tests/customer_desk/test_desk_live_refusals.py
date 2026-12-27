@@ -292,9 +292,8 @@ def test_the_summary_pages_are_empty_before_the_first_report_and_name_only_its_d
         }
 
 
-def test_the_project_has_no_repository_and_cannot_be_archived() -> None:
+def test_the_project_cannot_be_archived() -> None:
     with desk() as (_, me):
-        assert me.get(L + "profile")["state"] == "no_repo"
         for path in ("archive", "archive/options"):
             assert refused(me.post(L + path)) == (409, "demo.not_here")
 

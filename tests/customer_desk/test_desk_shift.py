@@ -377,7 +377,8 @@ def test_start_again_brings_the_first_website_back_and_keeps_the_limits() -> Non
 
 
 def test_a_post_waits_for_a_yes_and_then_stands_on_the_news_page() -> None:
-    with running(Claude(turns=[post()])) as world:
+    # Asked for one more it first writes the same again: refused, as that title is published already.
+    with running(Claude(turns=[post(), post(), post(title="Open on Saturday")])) as world:
         me = world.visitor()
         me.post("files/sample")
         job = me.work("content", topic="presents")["content"]
@@ -401,7 +402,9 @@ def test_a_post_waits_for_a_yes_and_then_stands_on_the_news_page() -> None:
         assert GOOD["title"] in me.http.get(site.NEWS).text
         content_now = me.desk()["content"]
         assert (content_now["state"], content_now["proposal"], len(content_now["posts"])) == ("done", None, 1)
-        assert me.work("content")["content"]["proposal"]["subject"] == GOOD["title"]  # asked for: one more
+        assert (
+            me.work("content")["content"]["proposal"]["subject"] == "Open on Saturday"
+        )  # asked for: one more
         assert "Titles already published: A present, wrapped." in world.claude.talks[-1][0]["content"]
 
 

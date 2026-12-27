@@ -21,7 +21,7 @@ from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, opt
 from desk.portal.live.team import made_id
 from desk.rules import SHOP_ADDRESS
 from desk.store import Row, Tx, stamp, strings
-from desk.words import SHOP_ZONE, cleaned, links_named, orders_named
+from desk.words import SHOP_ZONE, cleaned, links_named, orders_named, shortened
 from desk.world import Mine, W
 
 MAILBOX = "sample-mailbox"
@@ -279,6 +279,14 @@ def _unmark(tx: Tx, desk_id: str, now: datetime, fits: Callable[[str, Json], boo
 
 
 def _mark_routes(app: FastAPI) -> None:
+    @app.get(HERE + "/emails/{email_id}/text")
+    async def text(email_id: str, mine: Mine, world: W) -> dict[str, str]:
+        with world.store.tx() as tx:
+            row = tx.one("SELECT body FROM emails WHERE id = ? AND desk_id = ?", email_id, mine)
+        if row is None:
+            raise HTTPException(404, "email.unknown")
+        return {"text": row["body"]}
+
     @app.post(f"{HERE}/emails/needs-you/read")
     async def needs(body: Empty, mine: Mine, world: W) -> Json:
         del body
@@ -419,13 +427,19 @@ def drafts(tx: Tx, desk_id: str, *, whole: bool = True) -> Json:
 
 def sends(tx: Tx, desk_id: str) -> Json:
     """The newest sends (``EmailSends``), from the made-up outbox."""
-    rows = tx.all("SELECT * FROM outbox WHERE desk_id = ? ORDER BY rowid DESC LIMIT 20", desk_id)
+    rows = tx.all(
+        "SELECT o.*, e.from_name FROM outbox o JOIN emails e ON e.id = o.email_id WHERE o.desk_id = ? "
+        "ORDER BY o.rowid DESC LIMIT 20",
+        desk_id,
+    )
     return {
         "may_read": True, "senders": {MAILBOX: True}, "shared_senders": {},
         "sends": [
             {
                 "action_id": row["id"], "connector": MAILBOX, "email_id": row["email_id"], "state": "sent",
-                "reached": "yes", "code": None, "says": SENT, "approved_at": row["sent_at"],
+                "reached": "yes", "code": None,
+                "says": f"To {row['from_name']}: “{shortened(row['subject'], 80)}”. {SENT}",
+                "approved_at": row["sent_at"],
                 "finished_at": row["sent_at"],
             }
             for row in rows

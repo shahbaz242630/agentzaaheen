@@ -120,6 +120,8 @@ def set_state(tx: Tx, desk_id: str, lesson_id: str, state: str, now: datetime) -
         return
     tx.run("UPDATE lessons SET state = ? WHERE id = ? AND desk_id = ?", state, lesson_id, desk_id)
     said = "accepted this lesson" if state == "active" else "switched this lesson off"
+    if row["state"] == "proposed" and state == "off":
+        said = "set this lesson aside"
     tx.history(desk_id, now, "you", f"You {said}: {row['text']}")
     offer = seed.NEXT_OFFER
     here = tx.one(

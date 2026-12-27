@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from desk import board
+from desk.portal import state
 from desk.portal.live.answers import plain
 from desk.portal.live.roles import BY_AREA, Worker
 from desk.portal.live.team import made_id
@@ -20,6 +21,7 @@ from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
 MOST = 12  # pieces of work shown
+DECIDED = "live:decided"  # when the owner answered each fix and post, by its id
 
 
 def works(tx: Tx, desk_id: str) -> list[list[Json]]:
@@ -131,7 +133,13 @@ def week(tx: Tx, desk_id: str, now: datetime) -> Json:
     """The real counts for the Board's page: it closes nothing here, so what is closed the owner closed."""
     today = now.astimezone(SHOP_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     count = "SELECT COUNT(*) FROM proposals WHERE desk_id = ? AND "
-    people = tx.number(f"{count}state != 'open' AND kind != 'reply'", desk_id)
+    decided = state.read(tx, desk_id, DECIDED) or {}
+    people = sum(
+        row["id"] in decided
+        for row in tx.all(
+            "SELECT id FROM proposals WHERE desk_id = ? AND state != 'open' AND kind != 'reply'", desk_id
+        )
+    )
     return {
         "today": sum(
             one["verdict"] == "needs_changes" and datetime.fromisoformat(one["at"]) >= today

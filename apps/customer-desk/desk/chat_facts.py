@@ -156,7 +156,8 @@ def _orders(tx: Tx, desk_id: str) -> list[Known]:
 def _website(tx: Tx, desk_id: str) -> list[Known]:
     rows = tx.all("SELECT * FROM findings WHERE desk_id = ? ORDER BY rowid", desk_id)
     states = {"waiting": "a fix waits for your yes", "fixed": "fixed after your yes",
-              "turned_down": "you turned the fix down", "owner": "no safe fix, so it is yours"}  # fmt: skip
+              "turned_down": "still wrong, and left as it is: you turned the fix down",
+              "owner": "no safe fix, so it is yours"}  # fmt: skip
     found = [
         Known(
             f"website:{number}", f"{row['text']} Now: {states[row['state']]}.",
@@ -215,7 +216,7 @@ def _work(tx: Tx, desk_id: str) -> list[Known]:
     used = usage_of(tx, desk_id)
     cost = (
         f"All work on this desk so far, this chat included, cost {_money(used.micro)} for "
-        f"{used.calls} AI calls."
+        f"{used.calls} AI {'call' if used.calls == 1 else 'calls'}."
     )
     last = tx.one("SELECT * FROM last_run WHERE desk_id = ?", desk_id)
     work = (

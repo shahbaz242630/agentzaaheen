@@ -17,6 +17,7 @@ from desk.portal.live.roles import BY_AREA, BY_ROLE
 from desk.portal.samples import LIVE
 from desk.portal.samples.logs import written
 from desk.store import Tx
+from desk.words import shortened
 
 type Json = dict[str, Any]
 MOST_STEPS = 100
@@ -43,7 +44,7 @@ def _task(task: Json) -> Iterator[Json]:
         return
     yield written(
         _at(task["started_at"]), "agent_run_started", "agent runner",
-        f"{title} started: {plain(task['text'])[:160]}",
+        f"{title} started: {shortened(plain(task['text']), 160)}",
         f"{_BY[task['by']]}. The agent is switched on and inside its monthly cap.",
         trace=trace, fields=about,
     )  # fmt: skip

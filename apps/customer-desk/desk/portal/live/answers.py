@@ -145,6 +145,9 @@ def _website(tx: Tx, desk_id: str) -> Outcome:
     found = tx.all(
         "SELECT * FROM findings WHERE desk_id = ? AND state IN ('waiting', 'owner') ORDER BY rowid", desk_id
     )
+    left = tx.all(
+        "SELECT * FROM findings WHERE desk_id = ? AND state = 'turned_down' ORDER BY rowid", desk_id
+    )
     parts = [f"Read {many(len(pages), 'page', 'pages')} and followed every link on them."]
     lists = [name for name, _ in files.price_lists(tx, desk_id)]
     if lists:
@@ -158,10 +161,17 @@ def _website(tx: Tx, desk_id: str) -> Outcome:
         }
         lines = [f"- {plain(row['text'])} {said[row['state']]}" for row in found[:MAX_LISTED]]
         parts.append("**Found**\n" + "\n".join(lines))
-    else:
+    if left:
+        lines = [f"- {plain(row['text'])}" for row in left[:MAX_LISTED]]
+        parts.append("**Left as it is, because you turned the fix down**\n" + "\n".join(lines))
+    if not found and not left:
         parts.append("Nothing is wrong now.")
     sources = [f"Page: {row['title']} ({row['path']})" for row in pages] + [f"File: {name}" for name in lists]
-    title = f"{many(len(found), 'thing', 'things')} to put right" if found else "The website is in order"
+    title = "The website is in order"
+    if found:
+        title = f"{many(len(found), 'thing', 'things')} to put right"
+    elif left:
+        title = f"{many(len(left), 'thing is', 'things are')} still wrong, left as you decided"
     return Outcome([answer(title, "\n\n".join(parts), sources)])
 
 

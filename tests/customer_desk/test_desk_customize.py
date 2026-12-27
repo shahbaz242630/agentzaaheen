@@ -207,8 +207,8 @@ def test_what_works_is_said_with_the_exact_words_and_can_be_pressed() -> None:
             for label, _ in abilities.LABELS
         }
         assert by_label["being_built"] == {
-            "gmail", "outlook", "github", "supabase", "stripe", "paddle", "uptime", "health_checks",
-            "code_review", "private_models",
+            "gmail", "outlook", "github", "supabase", "stripe", "paddle", "revenuecat", "uptime",
+            "health_checks", "code_review", "private_models",
         }  # fmt: skip
         assert by_label["planned"] == {"writing_code", "social", "tenders", "live_pricing"}
         for one in abilities.ABILITIES:

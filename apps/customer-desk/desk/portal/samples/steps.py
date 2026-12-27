@@ -252,10 +252,15 @@ def _move(step: Step, lesson_id: str, state: str, only: Collection[str], text: s
             mark["status"] = state
             return _shown(step.keep("taught"), lesson_id)
     one = lesson(step.story, lesson_id)
-    was, words, _ = step.story.lesson(one)
+    was, words, decided = step.story.lesson(one)
     if was not in only:
         raise HTTPException(409, "lesson.changed")
-    step.marks.lessons[lesson_id] = {"status": state, "text": text or words, "at": step.now.isoformat()}
+    at = (
+        step.now if was == "candidate" or decided is None else decided
+    )  # its record counts from the first yes
+    step.marks.lessons[lesson_id] = {
+        "status": state, "text": text or words, "at": at.isoformat(), "moved": step.now.isoformat(),
+    }  # fmt: skip
     return _shown(step.keep("lessons"), lesson_id)
 
 

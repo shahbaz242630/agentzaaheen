@@ -145,8 +145,8 @@ def line(story: Story, day: date) -> Json | None:
 
 
 def activity(story: Story, day: date) -> list[Json]:
-    """What went down, came back or changed colour that day, the oldest first."""
-    found = []
+    """What went down, came back or changed colour that day, and what the owner did, the oldest first."""
+    found: list[tuple[datetime, str, str | None, str, str]] = []
     for page, start, end in story.outages(story.now - timedelta(days=40), story.now):
         minutes = int((end - start).total_seconds() // 60)
         found.append((start, "site.down", "up", "down", f"{page} stopped answering."))
@@ -154,15 +154,15 @@ def activity(story: Story, day: date) -> list[Json]:
     for at, before, after, why in story.health_changes():
         words = {"ok": "All good", "warn": "Needs a look", "alert": "Urgent"}
         found.append((at, "health.changed", before, after, f"Health is now {words[after]}. {why}"))
+    found += [(at, "desk.you", None, "ok", told) for at, told in story.yours()]
     return [
         {"at": at.isoformat(), "kind": kind, "from_state": before, "to_state": after, "line": told}
-        for at, kind, before, after, told in sorted(found) if story.clock.day(at) == day
+        for at, kind, before, after, told in sorted(found, key=lambda one: one[0])
+        if story.clock.day(at) == day
     ]  # fmt: skip
 
 
-def briefing(
-    lines: Sequence[tuple[str, Json, tuple[int, int]]], day: date, now: datetime, clock: Clockwork
-) -> Json:
+def briefing(lines: Sequence[tuple[str, Json, tuple[int, int]]], day: date, clock: Clockwork) -> Json:
     """The Board's message of one day. ``lines``: each project's name, its line, what the Board did."""
     order = {"alert": 0, "warn": 1, "unknown": 2, "ok": 3}
     look = sum(1 for _, one, _ in lines if one["health"] in {"warn", "alert"})
@@ -174,10 +174,9 @@ def briefing(
             did += [f"{back} sent back for a better try"] if back else []
             told.append(f"{name}, Board approvals: {', '.join(did)}.")
     told.append("Details on the dashboard.")
-    sent = now >= clock.sent_at(day)
+    made = max((datetime.fromisoformat(one["made_at"]) for _, one, _ in lines), default=clock.made_at(day))
     return {
-        "day": day.isoformat(), "made_at": clock.made_at(day).isoformat(),
+        "day": day.isoformat(), "made_at": made.isoformat(),
         "title": f"Agent Zaaheen briefing, {day:%a} {day.day} {day:%b}", "message": "\n".join(told),
-        "state": "sent" if sent else "waiting", "sent_at": clock.sent_at(day).isoformat() if sent else None,
-        "reason": None,
+        "state": "not_sent", "sent_at": None, "reason": "briefing.no_topic",  # a demo sends to no phone
     }  # fmt: skip

@@ -180,6 +180,18 @@ def test_summaries_are_worded_and_judged_as_the_platform_does(me: Visitor, slug:
         assert all(len(source.metrics) <= MAX_METRICS for source in summary.sources)
 
 
+def waits_for_owner(me: Visitor, slug: str) -> int:
+    """What the project's own head adds up: proposals, results, lessons and the agents' questions."""
+    learned = me.post(path(slug, "lessons/read")).json()["lessons"]
+    last: dict[str, dict[str, Any]] = {}
+    for one in me.get(path(slug, "board"))["messages"]:  # the newest first
+        last.setdefault(one["thread_id"], one)
+    asks = [one for one in last.values() if one["author"] == "agent" and one["kind"] == "request"]
+    candidates = [one for one in learned if one["status"] == "candidate"]
+    results = int(me.get(path(slug, "chain-results"))["undecided"])
+    return len(waiting(me, slug)) + results + len(candidates) + len(asks)
+
+
 def test_every_page_says_the_same_numbers(me: Visitor) -> None:
     home = {one["id"]: one for one in me.get("workspaces")}
     bell = Counter(one["workspace"] for one in me.get("notifications")["items"])
@@ -195,7 +207,7 @@ def test_every_page_says_the_same_numbers(me: Visitor) -> None:
         assert results["undecided"] == len(waiting)
         the_board = next(card for card in detail["cards"] if card["id"] == "board")
         numbers = {m["label"]: m["value"]["value"] for m in the_board["metrics"]}
-        assert numbers["Waiting for you"] == len(waiting)
+        assert numbers["Waiting for you"] == waits_for_owner(me, slug)
         tasks = [
             task
             for one in found["agents"]
@@ -368,7 +380,7 @@ def test_a_result_is_decided_once_and_the_counts_follow(me: Visitor, slug: str, 
     assert told.undecided == found["undecided"] - 1
     assert me.post(at, {"decision": decision}).json()["detail"] == "chain_result.decided"
     card = next(c for c in me.get(f"workspaces/{slug}")["cards"] if c["id"] == "board")
-    assert card["metrics"][2]["value"]["value"] == told.undecided
+    assert card["metrics"][2]["value"]["value"] == waits_for_owner(me, slug)
 
 
 @pytest.mark.parametrize("slug", SLUGS)
@@ -665,7 +677,8 @@ def test_the_owners_settings_move_the_clock(me: Visitor) -> None:
     wish = {name: kept[name] for name in names}
     wish |= {"time_zone": "Asia/Karachi", "briefing_gather_time": "06:30", "weekly_meeting_day": "sunday"}
     assert signed(me, "settings/options", "settings", wish).status_code == 200
-    made = datetime.fromisoformat(me.get("briefings")["briefings"][0]["made_at"])
+    newest = me.get(path("trailmate", "summaries"))["days"][0]
+    made = datetime.fromisoformat(newest["made_at"])
     assert f"{made:%H:%M %z}" == "06:30 +0500"
     assert me.get(path("trailmate", "agent-schedules"))["zone"] == "Asia/Karachi"
     minutes = next(m for m in me.get(path("trailmate", "board"))["messages"] if m["author"] == "secretary")

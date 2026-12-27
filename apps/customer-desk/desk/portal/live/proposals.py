@@ -15,13 +15,14 @@ from desk.portal import state, yes
 from desk.portal.live import notes
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, signed
 from desk.portal.live.mail import MARKS
+from desk.portal.live.notes import DECIDED
 from desk.portal.live.roles import BY_JOB, Worker
 from desk.portal.live.team import agent_id, made_id
 from desk.store import Row, Tx, stamp
 from desk.words import cleaned, links_named
 from desk.world import Mine, W
 
-DECIDED, SET_ASIDE = "live:decided", "live:lessons-aside"
+SET_ASIDE = "live:lessons-aside"
 SITE = "the made-up website"
 MAX_LESSON, MOST_LESSONS = 300, 20
 TAUGHT = ":taught:"
@@ -66,21 +67,16 @@ def _what(row: Row) -> tuple[str, Json]:
     return name, {**shown, "before": action["before"], "after": action["after"]}
 
 
-def _shown(tx: Tx, desk_id: str, row: Row, decided: dict[str, str]) -> Json:
+def _shown(desk_id: str, row: Row, decided: dict[str, str]) -> Json:
     name, arguments = _what(row)
     worker = BY_JOB["content" if row["kind"] == "post" else "website"]
-    kind = "draft" if row["kind"] == "post" else "wait"
-    made = tx.one(
-        "SELECT MAX(at) AS at FROM job_steps WHERE desk_id = ? AND job = ? AND kind IN (?, 'draft')",
-        desk_id, worker.job, kind,
-    )  # fmt: skip
     at, status = decided.get(row["id"]), _STATUS[row["state"]]
     return {
         "id": row["id"], "run_id": made_id(desk_id, f"run/{row['id']}"), "tool": f"website.{row['kind']}",
         "server": SITE, "server_tool": name, "arguments": arguments, "status": status, "held": False,
         "tainted": False, "approved_at": at if status == "sent" else None, "finished_at": at,
         "outcome": "mcp_call.done" if status == "sent" else None,
-        "created_at": None if made is None else made["at"], "reached": "yes" if status == "sent" else None,
+        "created_at": row["made_at"], "reached": "yes" if status == "sent" else None,
         "agent": agent_id(desk_id, worker),
     }  # fmt: skip
 
@@ -92,10 +88,15 @@ def _turn(row: Row) -> tuple[bool, int]:
 
 
 def listed(tx: Tx, desk_id: str) -> list[Json]:
-    """What agents propose for the website (``Proposal``), what waits first."""
+    """What agents propose for the website (``Proposal``), what waits first.
+
+    A fix an agent took back, because its reason was gone at the next check, is left out: nobody decided it.
+    """
     decided: dict[str, str] = state.read(tx, desk_id, DECIDED) or {}
     rows = sorted(tx.all(f"{_OTHERS} ORDER BY rowid DESC LIMIT 40", desk_id), key=_turn)
-    return [_shown(tx, desk_id, row, decided) for row in rows]
+    return [
+        _shown(desk_id, row, decided) for row in rows if row["state"] != "turned_down" or row["id"] in decided
+    ]
 
 
 def _open(tx: Tx, desk_id: str, proposal_id: str) -> Row:

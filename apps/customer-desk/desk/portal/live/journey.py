@@ -104,7 +104,9 @@ def first_round(tx: Tx, desk_id: str) -> Json:
         "state": "never", "step": 0, "steps": steps,
         "agent": None, "chain_id": None if chain is None else chain_id,
         **dict.fromkeys(
-            ("emails_read", "replies_waiting", "left_to_you", "website_faults", "posts_waiting"), 0
+            ("emails_read", "replies_waiting", "left_to_you", "website_faults", "faults_left",
+             "posts_waiting"),
+            0,
         ),
     }  # fmt: skip
     if chain is None or ran is None:
@@ -121,6 +123,9 @@ def first_round(tx: Tx, desk_id: str) -> Json:
             "SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id
         ),
         "website_faults": tx.number("SELECT COUNT(*) FROM findings WHERE desk_id = ?", desk_id),
+        "faults_left": tx.number(
+            "SELECT COUNT(*) FROM findings WHERE desk_id = ? AND state != 'fixed'", desk_id
+        ),
         "replies_waiting": wait.replies, "left_to_you": wait.emails, "posts_waiting": wait.posts,
     }  # fmt: skip
 

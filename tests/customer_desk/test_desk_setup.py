@@ -45,7 +45,7 @@ FIRST = {pillar.id: pillar.options[0].id for pillar in PILLARS}
 SAMPLE = {"source": "sample", "what": "website", "how": "github"}
 ROUND = {
     "state", "step", "steps", "agent", "chain_id", "emails_read", "replies_waiting", "left_to_you",
-    "website_faults", "posts_waiting",
+    "website_faults", "faults_left", "posts_waiting",
 }  # fmt: skip
 
 
@@ -247,7 +247,7 @@ def test_the_guides_ask_for_nothing_and_make_no_wrong_claim() -> None:
             assert len(one.guide) == 3
             text = " ".join([pillar.what, one.what, *one.guide])
             assert "—" not in text
-            assert "In your own install" in text
+            assert "your own install" not in one.guide[0]  # the page's heading over it says so already
             assert not re.search(r"\b(night|sleep|small shop|pdpl|cheaper|pilots?)\b", text, re.IGNORECASE)
 
 

@@ -182,6 +182,13 @@ def _told(tx: Tx, desk_id: str, now: datetime) -> Json:
             people.append({**person, "roles": roles})
     members["people"] = people
     names["projects"] = [one for one in names["projects"] if one["slug"] in shown]
+    if (paid := connected.payments(tx, desk_id)) is not None:
+        for one in names["projects"]:
+            if one["slug"] == LIVE:
+                one["sources"] = [{
+                    "source": paid[0], "label": paid[1], "ok": True, "outcome": "names.read",
+                    "said": f"Read {one['prints']} names.", "names": one["prints"], "new": 0,
+                }]  # fmt: skip
     names["codes"] = sum(one["prints"] for one in names["projects"])
     return told
 
@@ -203,6 +210,8 @@ def _registry(tx: Tx, desk_id: str, now: datetime) -> Json:
     for kind in ("connector", "skill"):
         for item in page[f"{kind}s"]:
             item["state"] = changed["states"].get(f"{kind}:{item['id']}", item["state"])
+            if kind == "connector" and item["state"] != "on":
+                item["uses"] = []  # switched off, so no page may call it connected
     page["requests"] = changed["requests"]
     return page
 
@@ -245,7 +254,7 @@ def _switch_routes(app: FastAPI) -> None:
                 raise HTTPException(409, "registry.not_on")
             item["state"] = "off"
             _keep(tx, mine, page)
-            return page
+            return _registry(tx, mine, world.clock())
 
     @app.post("/api/registry/requests")
     async def ask_for(body: SwitchBody, mine: Mine, world: W) -> Json:
@@ -295,7 +304,7 @@ def _switch_routes(app: FastAPI) -> None:
             _item(page, SwitchBody(kind=one["kind"], id=one["item_id"]))["state"] = "on"
             page["requests"].remove(one)
             _keep(tx, mine, page)
-            return page
+            return _registry(tx, mine, now)
 
 
 # ---- what the Board may decide by itself
@@ -510,5 +519,6 @@ def _not_here(app: FastAPI) -> None:
         "settings/site/options",
         *AREAS,
         *(f"{area}/{{rest:path}}" for area in AREAS),
+        "workspaces/{slug}/name-check/{rest:path}",
     ):
         app.post(f"/api/{path}", name=f"not here: {path}")(refuse)

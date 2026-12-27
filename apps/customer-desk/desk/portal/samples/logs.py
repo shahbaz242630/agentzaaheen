@@ -207,8 +207,8 @@ def briefings(clock: Clockwork, now: datetime, days: Sequence[date]) -> list[Jso
     return [
         written(
             clock.sent_at(day), "briefing_sent", "summaries",
-            "Sent the morning briefing to the owner's phone.",
-            "It was time for it, and today's had not gone yet.",
+            "The morning briefing is on Home.",
+            "It was time for it. In your own install it also goes to your phone.",
         )
         for day in days if clock.sent_at(day) <= now
     ]  # fmt: skip

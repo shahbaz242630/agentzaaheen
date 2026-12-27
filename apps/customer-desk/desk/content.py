@@ -8,7 +8,7 @@ passed them becomes a proposal like any other and is published only after the ow
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Annotated
@@ -31,6 +31,7 @@ from desk.words import amounts_named, cleaned, last_object, plain_text, prices_n
 JOB = "content"
 MAX_TITLE = 80
 MAX_REFUSALS = 2  # by the code checks: one retry
+MAX_EARLIER = 10  # titles the model is told of; the check knows all
 _FILE_LINES = 30
 _TASK = "Write one short post for the website: 40 to 120 words, true, plain and useful to a customer."
 
@@ -85,15 +86,19 @@ def _asked(policy: list[Fact], lines: list[Fact], earlier: list[str], topic: str
         told = "\n".join(f"[{fact.id}] {fact.text}" for fact in lines)
         asked += f"Lines from the owner's files:\n{fenced('file', uuid4(), told)}\n\n"
     if earlier:
-        asked += f"Titles already published: {'; '.join(earlier)}.\n\n"
+        asked += f"Titles already published: {'; '.join(earlier[:MAX_EARLIER])}.\n\n"
     wish = f"The owner's wish:\n{fenced('topic', uuid4(), topic)}\n" if topic else "Choose a useful topic.\n"
     return asked + wish
 
 
-def post_problem(title: str, text: str, facts_used: list[str], grounds: Grounds) -> str | None:
-    """The first reason this post is refused, or ``None``."""
+def post_problem(
+    title: str, text: str, facts_used: list[str], grounds: Grounds, earlier: Sequence[str] = ()
+) -> str | None:
+    """The first reason this post is refused, or ``None``. ``earlier``: the titles already published."""
     if not title or len(title) > MAX_TITLE:
         return f"the title must have between 1 and {MAX_TITLE} characters"
+    if plain_text(title) in {plain_text(one) for one in earlier}:
+        return "a post with this title is published already; write about something else"
     whole = f"{title}.\n{text}"
     if BOAST.search(plain_text(whole)):
         return "it boasts or presses; the facts do not prove that, so leave it out"
@@ -122,7 +127,7 @@ class Writer:
         """The policy, the lines of the owner's files, and the titles already published."""
         with self._store.tx() as tx:
             lines = [Fact(f.id, f.text, f.offer) for f in files.first_lines(tx, desk_id, _FILE_LINES)]
-            earlier = [row["title"] for row in site.posts(tx, desk_id)][:5]
+            earlier = [row["title"] for row in site.posts(tx, desk_id)]
         return [Fact(f"policy:{topic}", text) for topic, text in seed.POLICY.items()], lines, earlier
 
     async def write(self, desk_id: str, topic: str | None) -> tuple[str, int]:
@@ -133,13 +138,15 @@ class Writer:
         today = shop_today(self._clock())
         grounds = Grounds((*policy, *lines), (), "", today, files=True)
         piece = Piece(str(uuid4()), "marketing", "", _TASK, today, topic or "", grounds.facts, advice=learned)
-        made = await self._tried(desk_id, piece, _asked(policy, lines, earlier, topic), grounds)
+        made = await self._tried(desk_id, piece, _asked(policy, lines, earlier, topic), grounds, earlier)
         if made.post is None:
             return "failed", made.micro
         self._offer(desk_id, piece.work, made.post)
         return "needs_approval", made.micro
 
-    async def _tried(self, desk_id: str, piece: Piece, asked: str, grounds: Grounds) -> _Made:
+    async def _tried(  # what a try needs, each named
+        self, desk_id: str, piece: Piece, asked: str, grounds: Grounds, earlier: Sequence[str]
+    ) -> _Made:
         """Write, check, show it to the Board, and again: the last post that passed the code checks."""
         system = f"{SYSTEM}\n\n{piece.advice}" if piece.advice else SYSTEM
         talk: list[Mapping[str, str]] = [{"role": "user", "content": asked}]
@@ -160,7 +167,7 @@ class Writer:
                 self._step(desk_id, "stop", f"{what}: {said}.", "code", exc.code)
                 return made
             made.micro += answer.micro
-            good = self._checked(answer.text, grounds)
+            good = self._checked(answer.text, grounds, earlier)
             if isinstance(good, str):
                 self._step(desk_id, "check", "The code check refused the post.", "code", good)
                 refusals += 1
@@ -203,14 +210,14 @@ class Writer:
         return learned
 
     @staticmethod
-    def _checked(answer: str, grounds: Grounds) -> _Good | str:
+    def _checked(answer: str, grounds: Grounds, earlier: Sequence[str]) -> _Good | str:
         """The post, when it passes the code checks; else the reason it does not."""
         try:
             post = Post.model_validate_json(last_object(answer))
         except ValidationError:
             return "that is not one JSON object of the asked shape"
         title, text = " ".join(cleaned(post.title).split()), cleaned(post.text).strip()
-        refused = post_problem(title, text, post.facts_used, grounds)
+        refused = post_problem(title, text, post.facts_used, grounds, earlier)
         if refused:
             return refused
         said = f"{title}\n{text}"
@@ -225,8 +232,9 @@ class Writer:
     def _offer(self, desk_id: str, work: str, post: _Good) -> None:
         """Leave the post for the owner's yes."""
         with self._store.tx() as tx:
-            board.link(
-                tx, desk_id, work, approvals.propose_post(tx, desk_id, post.title, post.text, post.facts)
+            made = approvals.propose_post(
+                tx, desk_id, now=self._clock(), title=post.title, body=post.text, facts=post.facts
             )
+            board.link(tx, desk_id, work, made)
             text = "Waiting for your yes. Nothing is published before it."
             tx.job_step(desk_id, JOB, self._clock(), "wait", text, by="agent")

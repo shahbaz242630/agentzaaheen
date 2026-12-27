@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
 from pathlib import PurePosixPath
 from typing import Any
 
-from desk.portal.samples.parts import Answer, Chain, Correction, Folder, Lesson, Number, Review
+from desk.portal.samples.parts import (
+    SAMPLE_MODEL,
+    Answer,
+    Chain,
+    Correction,
+    Folder,
+    Lesson,
+    Number,
+    Review,
+)  # fmt: skip
 from desk.portal.samples.shapes import count, entry, metric, money, percent, project
 from desk.portal.samples.story import Looked, Result, Story, Task
+from desk.words import shortened
 
 type Json = dict[str, Any]
 
@@ -31,6 +42,40 @@ def summary(story: Story) -> Json:
     """Its line in the menu and on Home."""
     about = story.about
     return project(about.id, about.name, about.summary, story.health())
+
+
+@dataclass(frozen=True)
+class Waits:
+    """What waits for the owner here, each kind once, for every place that says a number."""
+
+    proposals: int
+    results: int
+    lessons: int
+    questions: int  # an agent's, on Messages
+
+    @property
+    def total(self) -> int:
+        """Everything together."""
+        return self.proposals + self.results + self.lessons + self.questions
+
+    def words(self) -> str:
+        """The same in words."""
+        kinds = ((self.proposals, "proposal"), (self.results, "result"), (self.lessons, "lesson"),
+                 (self.questions, "question"))  # fmt: skip
+        parts = [plural(n, kind) for n, kind in kinds if n]
+        return f"{self.total} in all{': ' + ', '.join(parts) if parts else ''}"
+
+
+def waits(story: Story) -> Waits:
+    """Count it now. A question waits while the agent has the last word in it, as the Messages tab says."""
+    last: dict[str, Json] = {}
+    for one in board(story):  # the newest first
+        last.setdefault(one["thread_id"], one)
+    return Waits(
+        story.proposals_waiting(), story.undecided(),
+        sum(story.lesson(one)[0] == "candidate" for one in story.about.lessons),
+        sum(one["author"] == "agent" and one["kind"] == "request" for one in last.values()),
+    )  # fmt: skip
 
 
 # ---- Overview
@@ -83,7 +128,7 @@ def cards(story: Story) -> list[Json]:
     found.append(_card(("board", "The Board's work", "Agent Zaaheen"), now - timedelta(minutes=1), [
         metric("Results it accepted", count(accepted), "Last 7 days, without you"),
         metric("Sent back for a better try", count(back), "Last 7 days"),
-        metric("Waiting for you", count(story.undecided()), "On Proposals"),
+        metric("Waiting for you", count(waits(story).total), "In all"),
     ], []))  # fmt: skip
     return found
 
@@ -158,7 +203,8 @@ def notifications(story: Story) -> list[Json]:
         {
             "workspace": story.about.id, "workspace_name": story.about.name,
             "agent_id": story.agent_id(task.role), "agent_title": story.agent[task.role].title,
-            "task_id": task.id, "task": (task.answers[0].title if task.answers else task.words)[:BELL_CHARS],
+            "task_id": task.id,
+            "task": shortened(task.answers[0].title if task.answers else task.words, BELL_CHARS),
             "state": "failed" if task.failed else "finished", "finished_at": _iso(task.finished),
         }
         for task in story.unseen()
@@ -365,7 +411,7 @@ def _message(  # noqa: PLR0913, PLR0917  # one field each
 def _notes(story: Story, task: Task) -> list[Json]:
     """The notes every task leaves: it started, how it ended, and where it went next."""
     name, thread = story.agent[task.role].title, story.id("note", task.id)
-    first = task.words if len(task.words) <= BELL_CHARS else task.words[: BELL_CHARS - 1].rstrip() + "…"
+    first = shortened(task.words, BELL_CHARS)
     if task.failed:
         ended = f"{name} is blocked: it ran out of time. Give the task again, smaller if you can."
     elif task.answers:
@@ -613,11 +659,11 @@ def search(one: Folder, words: Sequence[str]) -> Json:
 
 
 def left_laptop(story: Story) -> Json:
-    """Which short passages went to the private model, and why."""
+    """Which lines went to the sample's made-up model, and why."""
     records = [
         {
-            "folder_short_id": folder_id(story, one)[:8], "kind": "passage", "destination": "our_server",
-            "why": "agent.run", "approved_by": OWNER, "scan": "passed", "at": _iso(story.at(when)),
+            "folder_short_id": folder_id(story, one)[:8], "kind": "Lines", "destination": SAMPLE_MODEL,
+            "why": "for an agent's task", "approved_by": OWNER, "scan": "passed", "at": _iso(story.at(when)),
         }
         for one in story.about.folders for when in one.passages
     ]  # fmt: skip
