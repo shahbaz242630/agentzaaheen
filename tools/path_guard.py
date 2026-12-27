@@ -104,6 +104,7 @@ ALLOWED: tuple[str, ...] = (
     "apps/customer-desk/deploy/Dockerfile",
     "apps/customer-desk/deploy/Dockerfile.dockerignore",
     "apps/customer-desk/deploy/compose.yaml",
+    "apps/customer-desk/deploy/desk.yaml",
     # Project and tool configuration
     "pyproject.toml",
     "uv.lock",

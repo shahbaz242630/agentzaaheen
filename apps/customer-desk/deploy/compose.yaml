@@ -65,30 +65,11 @@ services:
     pids_limit: 100
     mem_limit: 256m
 
-# To change a limit, edit it here and run "docker compose up -d" again (no rebuild). Every setting not
-# named here has the default in desk/config.py. Days and months are counted in UTC.
-#
-# The model is a setting too. For the owner's own server instead of Claude, add to the content below
-#   model: private
-#   private_url: http://<its private address or container name>:<port>
-#   private_model: <the model's name there>
-# It must be on a private address; a public one is refused at every call.
+# The settings and the spending limits. A file and not text in here: Docker Compose cannot put text into a
+# container whose own files are read-only, and the app would not start.
 configs:
   desk:
-    content: |
-      site: ${DESK_SITE:-https://desk.agentzaaheen.com}
-      behind_tunnel: true
-      port: 8770
-      database: /data/customer-desk.sqlite3
-      desk_usd: 3
-      day_usd: 40
-      month_usd: 150
-      desk_calls: 200
-      typed_emails: 30
-      visitor_usd: 4
-      visitor_desks: 8
-      organiser_day_usd: 30
-      organiser_month_usd: 110
+    file: ./desk.yaml
 
 secrets:
   desk_claude_key:
