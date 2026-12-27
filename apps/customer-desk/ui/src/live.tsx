@@ -50,13 +50,28 @@ function soon(): void {
   timer = window.setTimeout(() => void look(), QUIET_MS);
 }
 
+// Moves when a change of the owner starts and again when it ends, so whoever read before or during it knows.
+let changes = 0;
+let going = 0;
+export const ownChanges = () => changes;
+export const changing = () => going > 0;
+
 // A step on a sample business changes no desk the server tells about, so the page's own steps count too.
 const plainFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
-  const answer = await plainFetch(input, init);
   const path = typeof input === "string" ? input : "";
   const step = init?.method !== undefined && init.method !== "GET" && !/\/(?:read|options|seen|chat|conversation)$/.test(path);
-  if (step && answer.ok) {
+  if (!step) return plainFetch(input, init);
+  changes += 1;
+  going += 1;
+  let answer: Response;
+  try {
+    answer = await plainFetch(input, init);
+  } finally {
+    changes += 1;
+    going -= 1;
+  }
+  if (answer.ok) {
     if (source !== null) void look(); // the owner's own step shows at once
     if (path.startsWith("/api/setup")) window.dispatchEvent(new Event(SETUP_MOVED));
   }

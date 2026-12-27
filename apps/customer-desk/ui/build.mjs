@@ -86,6 +86,7 @@ const PATCHED = new Map(
     ["components/ModelHostsPanel.tsx", [
       ["found.switches && !adding ? (", "false ? ("],
       ["{adding && (", "{false && ("],
+      ["<p>Last test: {host.verdict}</p>", "<p>Last test: {verdictWords(host.verdict)}</p>"],
       ['                disabled={busy}\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove', '                disabled\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove'],
     ]],
     ["components/PublishingSetup.tsx", [

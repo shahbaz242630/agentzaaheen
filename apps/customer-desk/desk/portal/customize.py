@@ -168,7 +168,7 @@ def _told(tx: Tx, desk_id: str, now: datetime) -> Json:
     told: Json = customize(now)
     shown, reads = {LIVE, *shown_on(tx, desk_id)}, told["reads"]
     told["connections"] = [
-        {**one, "uses": connected.uses(tx, desk_id)} if one["slug"] == LIVE else one
+        {**one, "uses": connected.uses(tx, desk_id, now)} if one["slug"] == LIVE else one
         for one in told["connections"]
         if one["slug"] in shown
     ]

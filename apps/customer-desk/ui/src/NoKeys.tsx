@@ -28,9 +28,9 @@ const STEPS = [
 // In place of the dashboard's Connect wizard.
 export function ConnectWizard({ onClose }: { onClose: () => void } & Record<string, unknown>) {
   return (
-    <Panel title={<KeyTitle icon={PlugZap}>Connecting a service</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
+    <Panel title={<KeyTitle icon={PlugZap}>How connecting works</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
       <NoKeyNote>
-        Not available in this demo: everybody here shares one login, so it never asks for a key or a password.
+        This demo connects nothing real: everybody here shares one login, so it never asks for a key or a password.
       </NoKeyNote>
       <p className="text-[13px] text-ink">In your own install it takes three steps:</p>
       <ol className="flex max-w-[70ch] list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">

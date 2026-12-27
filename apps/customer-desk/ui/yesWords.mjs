@@ -29,6 +29,9 @@ const RULES = [
   ["(?:choose Set up|Set one up with Set up) Windows Hello on the sign-in page", "it is made on the sign-in page"],
   ["Windows Hello can only be set up", "A passkey can only be set up"],
   // The same yes, where the page calls it a passkey.
+  ["after your passkey", "after your yes"],
+  ["approve it with your passkey", "say yes to it"],
+  ["Approve (\\$\\{title\\([^`]*?\\)\\}) with your passkey", "Approve $1"],
   ["(Save and accept|Accept) with passkey", "$1"],
   ["owner and passkey to accept", "it needs the owner's yes"],
   ["asks for the owner's passkey", "asks for your yes"],

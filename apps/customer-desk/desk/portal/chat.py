@@ -118,6 +118,10 @@ def sample_facts(tx: Tx, desk_id: str, slug: str, now: datetime) -> list[Known]:
         said = " ".join(entry["text"] for entry in one["entries"])
         text = f"{name}, {one['title']}: {figures(one['metrics'])}. {said}"
         found.append(known(f":{one['id']}", text, f"{name}: {one['title']}"))
+    if not any(one["id"] == "revenue" for one in views.cards(told)):
+        found.append(
+            known(":revenue", f"{name} has no payments connected, so there is no number for it.", name)
+        )
     on = [agent["title"] for agent in team_page["agents"] if agent["enabled"]]
     spent = f"USD {team_page['spent_minor'] / 100:,.2f}"
     text = f"{name}, agents on ({len(on)}): {', '.join(on)}. Spent this month: {spent}."
@@ -139,10 +143,11 @@ def _yesterday(told: Story) -> str:
     done = [task for task in told.tasks if told.clock.day(task.finished) == day]
     if not done:
         return "no agent finished a task."
-    titles = "; ".join(
-        f"{told.agent[task.role].title}: {task.answers[0].title}" for task in done if task.answers
+    titles = "; ".join(  # every task that is counted is named
+        f"{told.agent[task.role].title}: {task.answers[0].title if task.answers else 'nothing new'}"
+        for task in done
     )
-    return f"its agents finished {views.plural(len(done), 'task')}. {titles or 'Nothing new came up'}."
+    return f"its agents finished {views.plural(len(done), 'task')}. {titles}."
 
 
 def _own_facts(tx: Tx, desk_id: str, now: datetime) -> list[Known]:

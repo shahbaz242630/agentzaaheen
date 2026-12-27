@@ -87,7 +87,7 @@ function Strip() {
       <Mark state={round.state} />
       <div role="status" className="min-w-0 flex-1 basis-40">
         <strong className="font-semibold text-ink">{titleOf(round, held !== null).replace("Your team", `${LIVE}'s team`)}</strong>{" "}
-        <span className="max-[859.98px]:hidden">{held ?? saidOf(round)}</span>
+        <span className={held === null ? "max-[859.98px]:hidden" : ""}>{held ?? saidOf(round)}</span>
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
       <RoundActions setup={setup} slim>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>

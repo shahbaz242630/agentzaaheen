@@ -83,6 +83,8 @@ export const WORDS = {
   "components/WorkspaceView.tsx": [
     ['import { AgentsPanel } from "./AgentsPanel";', `${FRESH}import { AgentsPanel } from "./AgentsPanel";`],
     again("  return seen.slug === slug ? seen.found : null;"),
+    // What waits on the Email tab is said on the tab, so the tabs add up to the head's number.
+    ["            {TAB_LABEL[t]}\n", '            {TAB_LABEL[t]}\n            {t === "email" && (emails?.waiting ?? 0) > 0 && (\n              <span className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">{emails?.waiting}</span>\n            )}\n'],
     // The demo's businesses stay: Start again is the way to a fresh one.
     ["<RemoveButton slug={project.id} name={project.name} onRemoved={onRemoved} />", "{null}"],
     ['import { RemoveButton } from "./RemoveProject";\n', ""],
@@ -140,8 +142,9 @@ export const WORDS = {
   ],
   // Agents are chosen in the set-up, so no cards for roles that could not be added.
   "components/AgentsPanel.tsx": [
+    // The full round goes without an agent that is off, so its steps are read again when one is switched.
     // Whether the project's agents are on: what cannot start then is off and says why (src/whyNot.ts).
-    ["<ChainsSection key={slug} slug={slug} agents={data.agents}", "<ChainsSection key={slug} slug={slug} on={data.enabled} agents={data.agents}"],
+    ["<ChainsSection key={slug} slug={slug} agents={data.agents}", "<ChainsSection key={`${slug} ${data.agents.filter((one) => one.enabled).map((one) => one.id).join()}`} slug={slug} on={data.enabled} agents={data.agents}"],
     ["        <AgentPage\n          slug={slug}\n", "        <AgentPage\n          slug={slug}\n          on={data.enabled}\n"],
     ["function AgentPage({ slug, agent,", "function AgentPage({ slug, on, agent,"],
     ["interface PageProps {\n", "interface PageProps {\n  on: boolean;\n"],
@@ -152,6 +155,7 @@ export const WORDS = {
     // Fixed in the demo: the agent that answers customers keeps its drafts.
     ['              {tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}\n', ""],
     ['import { EmailDraftGrant } from "./EmailDraftsPanel";\n', ""],
+    ["          Set up {name} with the scout\n", `          {${LIVE} ? <>Set up {name} with the scout</> : "What the scout found"}\n`],
     [".filter((r) => !given.has(r.id))\n    .sort(", ".filter(() => false)\n    .sort("],
     [
       '"agents.not_allowed": "That is not allowed from here."',
@@ -188,12 +192,18 @@ export const WORDS = {
     ['import { DayPicker } from "./DayPicker";', `import { EmailWords } from "${OURS}/EmailWords";\nimport { DayPicker } from "./DayPicker";`],
     ['<p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>\n', '<p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>\n                <EmailWords slug={slug} id={row.id} open={writing === row.id} />\n'],
     ["{row.mark !== null && ` · ${MARK_WORDS[row.mark]}`}\n                      </p>\n", "{row.mark !== null && ` · ${MARK_WORDS[row.mark]}`}\n                      </p>\n                      <EmailWords slug={slug} id={row.id} />\n"],
+    [
+      'row.mail_class === "L4" ? "border-alert-line bg-alert-soft text-alert" : "border-warn-line bg-warn-soft text-ink",\n                ].join(" ")}\n              >\n                {row.mail_class === "L4" ? "Severe" : "High"}',
+      'row.mail_class === "L4" ? "border-alert-line bg-alert-soft text-alert" : row.why.some((one) => one.startsWith("Nobody has sorted")) ? "border-line bg-raised text-body" : "border-warn-line bg-warn-soft text-ink",\n                ].join(" ")}\n              >\n                {row.mail_class === "L4" ? "Severe" : row.why.some((one) => one.startsWith("Nobody has sorted")) ? "Not sorted yet" : "High"}',
+    ],
     ["<span>{needs.waiting_today} need you</span>", '<span>{needs.waiting_today} {needs.waiting_today === 1 ? "needs" : "need"} you</span>'],
     ['      <div>\n        <button\n          type="button"\n          className={BUTTON}\n          aria-expanded={settings}', '      <div hidden>\n        <button\n          type="button"\n          className={BUTTON}\n          aria-expanded={settings}'],
   ],
   "components/McpPanel.tsx": [
     ['import { Panel } from "./ui/Panel";', `import { LookNote } from "${OURS}/LookOnly";\nimport { Panel } from "./ui/Panel";`],
     ['    <div className="flex flex-col gap-3">\n      <Panel title={<KeyTitle icon={Plug}>Add custom MCP', '    <div className="flex flex-col gap-3">\n      <LookNote />\n      <Panel title={<KeyTitle icon={Plug}>Add custom MCP'],
+    [">Add custom MCP<", ">Your own MCP servers<"],
+    ["          For an MCP server that isn't in our list. Adding", "          In your own install you add an MCP server that isn't in our list. Adding"],
     ['        <form\n          className="flex flex-wrap items-center gap-2"\n          onSubmit={(event) => {\n            event.preventDefault();\n            if (!nameOk', '        <form\n          hidden\n          className="flex flex-wrap items-center gap-2"\n          onSubmit={(event) => {\n            event.preventDefault();\n            if (!nameOk'],
     ["        <div>\n          <button\n            type=\"button\"\n            disabled={busy}\n            onClick={() => {\n              onTest(", '        <div hidden>\n          <button\n            type="button"\n            disabled={busy}\n            onClick={() => {\n              onTest('],
     ['{server.status !== "approved" && server.test?.tools != null', '{false && server.test?.tools != null'],
@@ -210,8 +220,46 @@ export const WORDS = {
     ["        <label\n          className={`${button} cursor-pointer", "        <label\n          hidden\n          className={`${button} cursor-pointer"],
     ['                  plugin.status === "approved" ? (\n                    <button', "                  false ? (\n                    <button"],
   ],
-  // A connection here is a sample: it shows how it stands, and Connect tells how it is done.
+  "components/ConnectorsPanel.tsx": [
+    ["<KeyTitle icon={PlugZap}>Connect a service</KeyTitle>", "<KeyTitle icon={PlugZap}>Connecting a service</KeyTitle>"],
+    ["                Show a service&apos;s live numbers", "                In your own install you show a service&apos;s live numbers"],
+    ["                  Connect a service\n                </button>", "                  How connecting works\n                </button>"],
+  ],
+  "components/ConnectorCatalogue.tsx": [
+    ['          <div className="pt-1">\n', '          <div className="flex flex-wrap items-center gap-3 pt-1">\n            <p className="text-[13px] text-body">In your own install you connect {item.name} to a project here.</p>\n'],
+    ["              Connect {item.name}\n", "              How connecting works\n"],
+    ["className={BUTTON_PRIMARY}\n            >\n              <PlugZap", "className={BUTTON}\n            >\n              <PlugZap"],
+    ['import { BUTTON_PRIMARY, CHIP_ICON_TONE }', "import { BUTTON, CHIP_ICON_TONE }"],
+  ],
+  "components/BuiltWith.tsx": [
+    ["aria-label={`Connect ${p.name}`}", "aria-label={`See how ${p.name} is connected`}"],
+    ["                          Connect\n", "                          See the connectors\n"],
+  ],
+  "components/SiteAddressPanel.tsx": [["          To use it from anywhere, save its https address here.\n", "          In your own install you save its https address here, to use it from anywhere.\n"]],
+  // Alerts: nothing of this demo reaches a phone.
+  "components/AlertKeysPanel.tsx": [
+    ['about: "The ntfy topic your phone listens to: site-down alerts and the morning briefing go there."', 'about: "In your own install: the address your phone listens to, with the free ntfy app. Site-down alerts and the morning briefing go there. This demo sends nothing."'],
+    ['intro="Where Agent Zaaheen sends its phone alerts and morning briefing, and how it reads your uptime targets.', 'intro="In your own install: where Agent Zaaheen sends its phone alerts and morning briefing, and how it reads your uptime targets.'],
+  ],
+  // The owner looks at the roles; nobody here gives or takes one.
+  "components/MembersPanel.tsx": [
+    ["const may = mayChange(page, r.workspace, r.role);", "const may = false;"],
+    ["  const manages = places.length > 0;", "  const manages = false;"],
+    ['    !person.you && !person.disabled && (page.tenant_role', '    !person.name && !person.disabled && (page.tenant_role'],
+  ],
+  // A connection here is a sample: it shows how it stands.
   "components/ProjectConnections.tsx": [
+    // Nothing connects here, so no button says Connect: each tells how it is done (src/NoKeys.tsx).
+    ['      label: "Connect",\n', '      label: "How connecting works",\n'],
+    ["  if (working && needsKey(service)) {", "  if (false) {"],
+    ["              Connect {item.name} on {project.name}\n", "              How connecting works\n"],
+    ["            Add a service\n          </button>", "            What else it can connect\n          </button>"],
+    ["            aria-label={`Add a service to ${project.name}`}", "            aria-label={`What else ${project.name} can connect`}"],
+    ["        Add a service to {project.name}\n", "        In your own install you connect these to {project.name} too\n"],
+    ['            <button\n              type="button"\n              disabled={disabled}\n              aria-label={`Connect ${service.display_name} on ${project.name}`}\n              aria-describedby={`${ids}-${service.connector}`}\n              onClick={() => {\n                onPick(service.connector);\n              }}\n', "            <div\n"],
+    ["px-3 py-2 text-left hover:border-brand hover:bg-brand-soft", "px-3 py-2 text-left"],
+    ["              </span>\n            </button>\n          </li>\n        ))}\n      </ul>\n      <div>\n        <button type=\"button\" onClick={onClose} className={BUTTON}>\n          Cancel", "              </span>\n            </div>\n          </li>\n        ))}\n      </ul>\n      <div className=\"flex flex-wrap gap-2\">\n        <button type=\"button\" disabled={disabled} onClick={() => { onPick(unused[0]?.connector ?? \"\"); }} className={BUTTON}>\n          How connecting works\n        </button>\n        <button type=\"button\" onClick={onClose} className={BUTTON}>\n          Close"],
+    ["<p>Connected: {service.connected_at}</p>", "<p>Connected: {new Date(service.connected_at).toLocaleString()}</p>"],
     ["  if (working) {\n    items.push({ label: \"Disconnect\"", '  if (false) {\n    items.push({ label: "Disconnect"'],
     ["  items.push({\n    label: \"Remove\",", '  if (false) items.push({\n    label: "Remove",'],
     ["control={<ManageMenu id={manageId} name={`Manage ${where}`} items={items} disabled={busy} />}", "control={items.length > 0 ? <ManageMenu id={manageId} name={`Manage ${where}`} items={items} disabled={busy} /> : null}"],
@@ -238,10 +286,12 @@ export const WORDS = {
     ["        {card.sample && (\n          <p", '        {card.id === "own-website" && <ShopLink className="mt-3" />}\n        {card.sample && (\n          <p'],
   ],
   "components/ScoutPanel.tsx": [
-    // A sample's report is there to read: nothing on it can be approved.
-    ["      <ProjectSetup\n        slug={slug}\n", `      <div className="contents" hidden={!(${LIVE})}>\n      <ProjectSetup\n        slug={slug}\n`],
-    ["        onApproved={onApproved}\n      />\n      {canAsk && (", `        onApproved={onApproved}\n      />\n      </div>\n      {canAsk && ${LIVE} && (`],
-    ["                  {!has && (\n", `                  {!has && ${LIVE} && (\n`],
+    // A sample's report is finished work, there to read (ui/src/SampleReport.tsx).
+    ['import { Panel } from "./ui/Panel";', `import { SampleReport } from "${OURS}/SampleReport";\nimport { Panel } from "./ui/Panel";`],
+    ["        <Advice\n", "        <Report\n"],
+    ["interface AdviceProps {\n", `function Report(props: AdviceProps) {\n  return props.slug === "desert-rose" ? <Advice {...props} /> : <SampleReport name={props.name} report={props.report} finishedAt={props.finishedAt} />;\n}\n\ninterface AdviceProps {\n`],
+    ["          <Steps current={step} />\n", `          {${LIVE} && <Steps current={step} />}\n`],
+    ["{onConnect !== undefined && <ServicesFound slug={slug} onConnect={onConnect} />}", "{null}"],
     ['          <button type="button" className={BTN_PRIMARY} disabled={asking} onClick={ask}>', `          <button type="button" className={BTN_PRIMARY} hidden={!(${LIVE})} disabled={asking} onClick={ask}>`],
     ['            <button type="button" className={BTN} disabled={asking} onClick={ask}>', `            <button type="button" className={BTN} hidden={!(${LIVE})} disabled={asking} onClick={ask}>`],
     [".filter((r) => !advised.get(r.id)?.recommend)", '.filter((r) => slug !== "desert-rose" && !advised.get(r.id)?.recommend)'],
@@ -259,7 +309,7 @@ export const WORDS = {
       'GitHub: {scout.repo ?? "the project\'s repository"}',
       '{scout.repo === null ? "Reads: the project\'s own documents, website, mailbox and orders" : `GitHub: ${scout.repo}`}',
     ],
-    ["<span>Folder: not connected yet</span>", "{scout.repo !== null && <span>Folder: not connected yet</span>}"],
+    ["<span>Folder: not connected yet</span>", "{null}"],
     [
       "The scout reads {name}'s repository on our own server's model and recommends agents, each with its reason\n            and the files it found.",
       "The scout reads what {name} holds and recommends agents, each with its reason and the words it found.",
@@ -276,6 +326,7 @@ export const WORDS = {
     ['          {(["off", "local_only", "our_server"] as const).map((s) =>\n            s === folder.setting', '          {(slug === "desert-rose" ? (["off", "our_server"] as const) : [folder.setting]).map((s) =>\n            s === folder.setting'],
     ["        <button\n          type=\"button\"\n          className={BUTTON_DANGER}", '        <button\n          type="button"\n          hidden\n          className={BUTTON_DANGER}'],
     ['{entry.refused === "bridge.blocked_name" && entry.kind === "file" && (', "{false && ("],
+    ['              <button key={s} type="button" aria-pressed="true" className={MODE_CHIP}>\n                <span>{SETTING_WORDS[s]}</span>\n                <span className="sr-only"> (current setting)</span>\n              </button>', '              slug === "desert-rose" ? (\n              <button key={s} type="button" aria-pressed="true" className={MODE_CHIP}>\n                <span>{SETTING_WORDS[s]}</span>\n                <span className="sr-only"> (current setting)</span>\n              </button>\n              ) : <span key={s} className="text-[13.5px] text-ink">{SETTING_WORDS[s]}</span>'],
     ['          <button type="button" disabled className={MODE_CHIP}>\n            Cloud (later)\n          </button>\n', ""],
     ["Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and\n        nothing outside the folder is ever read. ", "What the agents of {name} may read. In your own install you connect folders here: keys, passwords and databases\n        are blocked, and nothing outside a folder is ever read. "],
     ['our_server: "Your model host (private)"', 'our_server: "The demo\'s model"'],
@@ -285,7 +336,7 @@ export const WORDS = {
     ],
     [
       "In Local only, nothing about it leaves this laptop. In Your model host\n        (private), the chat may send short passages to the model host the owner marked private.",
-      "In this demo the folder is made up, and short parts of it go\n        to the AI that answers here. In your own install you choose: Local only, or your own private model host.",
+      "In this demo the folder is made up{slug === \"desert-rose\" ? \", and short parts of it go to the AI that answers here\" : \"\"}.\n        In your own install you choose: Local only, or your own private model host.",
     ],
     [
       "Your model host (private): when you ask this project's chat a question, or one of its agents a task, up to 3 short passages of matching files may go with it to the model host the owner marked private (never a cloud model). They are checked for secrets first, and each one is listed under What left this laptop. An agent that reads them can no longer use outside tools in that task. If the private host changes, the folder pauses until you approve it again.",

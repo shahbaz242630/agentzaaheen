@@ -13,6 +13,7 @@ from desk import setup
 from desk.abilities import PILLARS
 from desk.portal.samples.shapes import ago, card, count, entry, figures, metric, money, percent
 from desk.store import Tx
+from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
 
@@ -117,7 +118,16 @@ def payments(tx: Tx, desk_id: str) -> tuple[str, str] | None:
     return None if option is None else (option, names(tx, desk_id)["payments"])
 
 
-def uses(tx: Tx, desk_id: str) -> list[Json]:
+def _came_today(tx: Tx, desk_id: str, now: datetime) -> int:
+    """How many emails came into the mailbox today, sorted or not."""
+    rows = tx.all("SELECT received_at FROM emails WHERE desk_id = ?", desk_id)
+    today = now.astimezone(SHOP_ZONE).date()
+    return sum(
+        datetime.fromisoformat(row["received_at"]).astimezone(SHOP_ZONE).date() == today for row in rows
+    )
+
+
+def uses(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     """The services on Customize and Tech stack (a ``uses`` list as in ``data/customize.json``)."""
     found: list[Json] = []
     for pillar, option in setup.pillars_of(tx, desk_id).items():
@@ -125,7 +135,6 @@ def uses(tx: Tx, desk_id: str) -> list[Json]:
             continue
         use: Json = {"connector": _CONNECTOR.get(option, option), "settings": _SETTINGS.get(option, {})}
         if pillar == "communication":
-            read = tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id)
-            use |= {"address": _ADDRESS, "read": read, "classes": None}
+            use |= {"address": _ADDRESS, "read": _came_today(tx, desk_id, now), "classes": None}
         found.append(use)
     return found

@@ -473,7 +473,7 @@ def test_connected_pillars_are_sample_cards_and_sample_services() -> None:
         (mine,) = me.get("connections")["projects"]
         live = {one["connector"]: one for one in mine["services"] if one["status"] == "live"}
         assert set(live) == {"outlook", "supabase", "github", "revenuecat"}
-        assert live["outlook"]["mailbox"]["read_today"] == 0  # nothing was read yet
+        assert live["outlook"]["mailbox"]["read_today"] == 6  # came today, though no agent has sorted them
 
 
 @pytest.mark.parametrize("option", [one for pillar in PILLARS for one in pillar.options], ids=lambda o: o.id)

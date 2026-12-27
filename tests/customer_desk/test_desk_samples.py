@@ -38,12 +38,13 @@ from agentzaaheen.core.api.emails_waiting import EmailsWaitingOut
 from agentzaaheen.core.api.summary import MAX_METRICS, DailySummary, first_line
 from agentzaaheen.core.registry.roles import load_roles
 from desk.portal import live
+from desk.portal.chat import sample_facts
 from desk.portal.samples import LIVE, SAMPLES, Sample
 from desk.portal.samples import views as sample_views
 from desk.portal.samples.parts import Business
 from desk.portal.samples.roles import ROLES, SHARED
 from desk.portal.samples.story import QUIET_RUNS, Story
-from tests.customer_desk.world import Clock, Visitor, World, running
+from tests.customer_desk.world import NOON, Claude, Clock, Visitor, World, running
 
 SLUGS = tuple(SAMPLES)
 READS: dict[str, Any] = {
@@ -143,6 +144,20 @@ def test_every_answer_has_the_platforms_shape(moment: datetime) -> None:
             shaped(summaries.BriefingDayOut, me.get(f"briefings/day/{day}"))
             shaped(summaries.BoardSummariesOut, me.get(f"summaries/day/{day}"))
             shaped(timeline.BoardActivityOut, me.get(f"activity?day={day}"))
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_the_chat_names_every_task_it_counts_and_every_business_without_payments(slug: str) -> None:
+    with running(Claude(), first_page=False) as world:
+        me = world.visitor()
+        assert me.post("setup/others").status_code == 204
+        with world.store.tx() as tx:
+            (desk_id,) = (row["id"] for row in tx.all("SELECT id FROM desks"))
+            facts = {one.id: one.text for one in sample_facts(tx, desk_id, slug, NOON)}
+    said = facts[f"{slug}:yesterday"]
+    counted = re.search(r"finished (\d+) task", said)
+    assert counted is None or said.partition("task")[2].count(": ") >= int(counted[1])
+    assert ("no payments connected" in facts[f"{slug}:revenue"]) == (slug == "clearwater")
 
 
 @pytest.mark.parametrize("moment", MOMENTS, ids=lambda m: f"{m:%m-%d-%H%M}")
