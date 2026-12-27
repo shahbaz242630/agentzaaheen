@@ -147,7 +147,7 @@ export const WORDS = {
     ['useState<View>({ kind: "board" })', 'useState<View>(() => startView<View>({ kind: "board" }))'],
     [
       "    setView(next);\n  }\n",
-      '    setView(next);\n    goView(next);\n  }\n  useBackView<View>((next) => {\n    setNotice(null);\n    if (next.kind === "workspace" && next.slug !== slug) setDetail({ state: "loading" });\n    setView(next);\n  });\n',
+      '    setView(next);\n    goView(next);\n  }\n  useBackView((found) => {\n    const next = found as View;\n    setNotice(null);\n    if (next.kind === "workspace" && next.slug !== slug) setDetail({ state: "loading" });\n    setView(next);\n  });\n',
     ],
   ],
   // A desk is new, so nearly nothing went wrong on it: the page opens on every line, not on warnings alone.

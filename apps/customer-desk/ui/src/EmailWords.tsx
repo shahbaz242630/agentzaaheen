@@ -16,7 +16,7 @@ async function wordsOf(id: string): Promise<string> {
 // ``open``: a reply to it is being written, so its words stand there by themselves.
 export function EmailWords({ slug, id, open: writing = false }: { slug: string; id: string; open?: boolean }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const [words, setWords] = useState<string | "failed" | null>(null);
+  const [words, setWords] = useState<{ text: string } | "failed" | null>(null);
   const open = chosen ?? writing;
   const wanted = open && words === null;
   useEffect(() => {
@@ -24,7 +24,7 @@ export function EmailWords({ slug, id, open: writing = false }: { slug: string; 
     let live = true;
     wordsOf(id).then(
       (found) => {
-        if (live) setWords(found);
+        if (live) setWords({ text: found });
       },
       () => {
         if (live) setWords("failed");
@@ -51,7 +51,7 @@ export function EmailWords({ slug, id, open: writing = false }: { slug: string; 
       </button>
       {open && (
         <p className="mt-1 max-h-72 overflow-y-auto rounded-md border border-line bg-well px-3 py-2.5 text-[13px] wrap-anywhere whitespace-pre-wrap text-ink">
-          {words === null ? "Opening it…" : words === "failed" ? "This email could not be opened. Please try again." : words}
+          {words === null ? "Opening it…" : words === "failed" ? "This email could not be opened. Please try again." : words.text}
         </p>
       )}
     </div>

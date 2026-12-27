@@ -138,9 +138,9 @@ export function goView(view: object): void {
   toTop();
 }
 
-export function useBackView<View>(show: (view: View) => void): void {
+export function useBackView(show: (view: unknown) => void): void {
   useBack("app", (spot) => {
-    show(spot.view as View);
+    show(spot.view);
     toTop();
     return true;
   });
