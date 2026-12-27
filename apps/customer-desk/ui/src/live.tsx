@@ -65,6 +65,7 @@ window.fetch = async (input, init) => {
   const path = typeof input === "string" ? input : "";
   const step = init?.method !== undefined && init.method !== "GET" && !/\/(?:read|options|seen|chat|conversation)$/.test(path);
   if (!step) {
+    if (init?.method !== undefined && init.method !== "GET") await awake();
     const read = await plainFetch(input, init);
     answered();
     return read;

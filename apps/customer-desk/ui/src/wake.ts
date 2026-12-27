@@ -19,12 +19,13 @@ export function answered(): void {
   heard = Date.now();
 }
 
+// It asks what opens no desk, so a page left open does not keep one in use.
 async function ask(): Promise<void> {
   const enough = new AbortController();
   const one = async (n: number) => {
     await pause(n * NEXT_MS);
     enough.signal.throwIfAborted();
-    const answer = await plainFetch("/api/session", { cache: "no-store", signal: enough.signal });
+    const answer = await plainFetch("/api/demo", { cache: "no-store", signal: enough.signal });
     if (GATEWAY.has(answer.status)) throw new Error("not there yet");
     answered();
   };

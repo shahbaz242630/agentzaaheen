@@ -28,6 +28,7 @@ from desk.turns import Turn, Turns
 CLOSE_SECONDS = 8.0  # Docker gives a stopping container ten
 MODEL_STOPPED = "model.stopped"  # the answer was cut off or declined
 MODEL_NO_COUNTS = "model.no_counts"
+_TURNED_AWAY = frozenset({429, 529})  # too busy to begin: no answer was made, so nothing is billed
 # Over in a moment, as a rule. Not a timeout: the visitor has waited long enough by then.
 _PASSES = frozenset({NetErrorCode.UNAVAILABLE, NetErrorCode.RATE_LIMITED, NetErrorCode.SERVER_ERROR})
 
@@ -168,11 +169,17 @@ class Model:
     async def _finish(
         self, asked: Coroutine[Any, Any, Reply], reservation: int, worst: int, *, own: bool
     ) -> Answer:
-        """Wait for the answer and settle. Every way out but a counted answer keeps the reservation."""
+        """Wait for the answer and settle.
+
+        Every way out but a counted answer, or a call that was turned away, keeps the reservation.
+        """
         try:
             reply = await asked
         except NetError as exc:
-            raise ModelError(exc.net_code.value, worst) from None
+            if exc.status not in _TURNED_AWAY:
+                raise ModelError(exc.net_code.value, worst) from None
+            self._budget.settle(reservation, 0)
+            raise ModelError(exc.net_code.value, 0) from None
         except SecretMissingError as exc:  # no key, so no request left
             self._budget.settle(reservation, 0)
             raise ModelError(exc.code, 0) from None
