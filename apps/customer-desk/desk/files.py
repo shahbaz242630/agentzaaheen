@@ -266,6 +266,11 @@ def open_all(tx: Tx, desk_id: str) -> None:
     tx.run("UPDATE files SET closed = 0 WHERE desk_id = ?", desk_id)
 
 
+def closed(tx: Tx, desk_id: str) -> int:
+    """How many files are kept in a closed folder."""
+    return tx.number("SELECT COUNT(*) FROM files WHERE desk_id = ? AND closed = 1", desk_id)
+
+
 def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
     """This desk's files that may be read, oldest first, without their contents."""
     return tx.all(

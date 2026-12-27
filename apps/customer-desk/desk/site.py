@@ -167,7 +167,8 @@ def _html(title: str, body: str, known: Sequence[Row], path: str) -> str:
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{escape(title)}</title><link rel="stylesheet" href="{STYLE_PATH}"></head><body>'
+        f'<title>{escape(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+        f'<link rel="stylesheet" href="{STYLE_PATH}"></head><body>'
         '<p class="notice">A made-up website for the Agent Zaaheen demo. Nothing here is for sale.</p>'
         f'<header><a class="brand" href="{ROOT}">Desert Rose Trading</a>'
         f'<nav aria-label="Pages">{links}</nav></header>'
@@ -176,10 +177,6 @@ def _html(title: str, body: str, known: Sequence[Row], path: str) -> str:
 
 
 STYLE = """
-@font-face { font-family: "Schibsted Grotesk"; font-weight: 400; font-display: swap;
-  src: url("/fonts/schibsted-grotesk-400.woff2") format("woff2"); }
-@font-face { font-family: "Schibsted Grotesk"; font-weight: 600; font-display: swap;
-  src: url("/fonts/schibsted-grotesk-600.woff2") format("woff2"); }
 :root { color-scheme: light dark; --paper: #faf7f2; --card: #ffffff; --ink: #29211a; --soft: #6b5f54;
   --line: #e4dbcf; --accent: #9a4a2f; }
 @media (prefers-color-scheme: dark) {
@@ -188,7 +185,7 @@ STYLE = """
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); line-height: 1.55;
-  font-family: "Schibsted Grotesk", "Segoe UI", system-ui, -apple-system, "Noto Sans Arabic", sans-serif; }
+  font-family: "Segoe UI", system-ui, -apple-system, "Noto Sans Arabic", sans-serif; }
 .notice { margin: 0; padding: .5rem 1.25rem; font-size: .8125rem; color: var(--soft);
   border-bottom: 1px solid var(--line); }
 header, main { max-width: 62rem; margin: 0 auto; padding: 1.25rem; }

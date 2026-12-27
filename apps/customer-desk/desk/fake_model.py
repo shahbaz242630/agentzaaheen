@@ -75,6 +75,24 @@ _NEXT_POSTS: tuple[Mapping[str, object], ...] = (
         ),
         "facts_used": ["policy:wholesale", "policy:products", "policy:money", "policy:opening hours"],
     },
+    {
+        "title": "Changed your mind? Send it back",
+        "text": (
+            "Is something not right for your home? An unused item in its box can come back within 14 days. "
+            "Food is different: it can only come back if it arrived faulty. Write to us with your order "
+            "number and what you want to send back, and a person at the shop tells you what to do next."
+        ),
+        "facts_used": ["policy:returns"],
+    },
+    {
+        "title": "Collect your order yourself",
+        "text": (
+            "You do not have to wait at home for a delivery. Order what you like and collect it at the shop, "
+            "from Monday to Saturday between 9:00 and 18:00. We are closed on Sunday. Tell us if it is a "
+            "present: gift wrap and a handwritten card are free on request."
+        ),
+        "facts_used": ["policy:opening hours", "policy:gifts"],
+    },
 )
 # The first try: true, so the code checks pass it, but it tells a customer nothing.
 _WEAK_POST: Mapping[str, object] = {
@@ -130,10 +148,11 @@ class FakeClaude(httpx.AsyncBaseTransport):
 
 
 def _post(asked: str) -> Mapping[str, object]:
-    """The first scripted post that is not on the website yet."""
-    out = re.search(r"^Titles already published: (.*)$", asked, re.MULTILINE)
-    published = out[1] if out else ""
-    return next((post for post in (_POST, *_NEXT_POSTS) if str(post["title"]) not in published), _POST)
+    """The first scripted post that was neither published nor turned down."""
+    gone = " ".join(
+        re.findall(r"^Titles (?:already published|the owner turned down).*$", asked, re.MULTILINE)
+    )
+    return next((post for post in (_POST, *_NEXT_POSTS) if str(post["title"]) not in gone), _POST)
 
 
 def _judged(asked: str) -> Mapping[str, object]:
@@ -272,7 +291,7 @@ def _looked(documents: str) -> Mapping[str, object]:
 
     wait = said("Emails wait until one of you has time.", "wait until one of us has time")
     old = said("Prices on the website are sometimes old.", "prices on it are sometimes old")
-    news = said("The website has had no news for months.", "not written any news for the website")
+    news = said("The website has had no news for months.", "not written any news")
     hour = said("You lose an hour every day finding out what happened.", "Every day I spend an hour")
     return {
         "clear": True,
@@ -323,7 +342,8 @@ def _next(messages: Sequence[Mapping[str, str]], *, short: bool) -> Mapping[str,
         if asked:
             return {"next": "look_up", "lookups": asked[:3]}
         return {"next": "owner", "reason": "The scripted model does not know this question."}
-    return _drafted(email, messages[-1]["content"], short=short)
+    told = [m["content"] for m in messages if m["role"] == "user" and m["content"].startswith("Found:")]
+    return _drafted(email, told[-1] if told else "", short=short)  # also when the Board sent a draft back
 
 
 def _drafted(email: str, found: str, *, short: bool) -> Mapping[str, object]:

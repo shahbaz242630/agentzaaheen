@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from desk import advice, lessons
 from desk.portal import yes
 from desk.portal.samples import marks, story_of, views
 from desk.portal.samples.parts import Chain, Lesson, Proposal
@@ -22,9 +23,6 @@ from desk.store import Tx
 from desk.words import cleaned
 
 type Json = dict[str, Any]
-
-LESSON_CHARS = 300
-LINKS = ("http:", "https:", "www.")
 
 
 class Step:
@@ -217,11 +215,12 @@ def decide(step: Step, result_id: str, decision: str) -> Json:
 # ---- lessons
 
 
-def lesson_words(text: str) -> str:
+def lesson_words(text: str, now: datetime) -> str:
     """A lesson in a person's own words, or why not."""
     words = " ".join(cleaned(text).split())
-    if not words or len(words) > LESSON_CHARS or any(link in words.lower() for link in LINKS):
-        raise HTTPException(422, "lesson.text_refused")
+    code = lessons.shape_problem(words) or advice.taught_problem(words, "reply", now)
+    if code is not None:
+        raise HTTPException(422, code)
     return words
 
 
@@ -236,7 +235,7 @@ def lesson(told: Story, lesson_id: str) -> Lesson:
 def ask_lesson(step: Step, lesson_id: str, text: str | None) -> Json:
     """The question before a lesson in the reviewer's words is accepted."""
     one = lesson(step.story, lesson_id)
-    words = one.text if text is None else lesson_words(text)
+    words = one.text if text is None else lesson_words(text, step.now)
     title = step.story.agent[one.role].title
     return step.ask(
         "sample.lesson", {"lesson": lesson_id, "words": words}, f"Teach the {title} agent: “{words}”"
@@ -273,7 +272,7 @@ def accept_lesson(step: Step, lesson_id: str, text: str | None, credential: obje
     one = lesson(step.story, lesson_id)
     if step.story.lesson(one)[0] != "candidate":
         raise HTTPException(409, "lesson.changed")
-    words = one.text if text is None else lesson_words(text)
+    words = one.text if text is None else lesson_words(text, step.now)
     if one.kind == "chain.review":
         about = {"lesson": lesson_id, "words": words}
         step.signed("sample.lesson", about, credential, "lesson.needs_passkey")
@@ -306,7 +305,7 @@ def teach(step: Step, applies_to: str, text: str) -> Json:
     if not applies_to.startswith("role:") or role not in step.story.agent:
         raise HTTPException(422, "lesson.unknown_role")
     made = {
-        "id": str(uuid4()), "role": role, "text": lesson_words(text), "at": step.now.isoformat(),
+        "id": str(uuid4()), "role": role, "text": lesson_words(text, step.now), "at": step.now.isoformat(),
         "status": "active",
     }  # fmt: skip
     step.marks.taught.append(made)

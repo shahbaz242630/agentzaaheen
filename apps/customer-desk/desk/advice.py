@@ -8,6 +8,7 @@ that writes replies, or posts, as advice.
 - **Whose words.** A lesson is a fixed sentence of ours, or a sentence the owner wrote. One that also
   stands in the customer's email is not theirs and is never used. The owner's sentence must pass the same
   code checks as a draft that rests on no facts: no number, day, link or money in it, and no orders to an AI.
+  Only a sentence taught on purpose may hold a plain number (:func:`taught_problem`).
 - **What it cannot do.** It is read only where a text is written: never where an email is sorted. The code
   checks, the Board and the owner's yes come after it, as before.
 """
@@ -26,7 +27,7 @@ from desk.actions import shop_today
 from desk.checks import BOAST, Grounds, draft_problem
 from desk.lessons import insert
 from desk.store import Row, Tx
-from desk.words import cleaned, plain_text
+from desk.words import cleaned, numbers_named, plain_text
 
 CORRECTIONS_NEEDED = 2
 MAX_GIVEN, MAX_QUOTE, MAX_SENTENCES = 5, 200, 3
@@ -60,6 +61,38 @@ def _flat(text: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [found for part in _BETWEEN.split(text) if _flat(found := " ".join(part.split()))]
+
+
+_SHARE = re.compile(r"[%٪]|\bper ?cents?\b|\bhalf price\b")  # a number that gives money away
+_ENGLISH = "This is what the owner wants you to do when you write to a customer:"
+# How ``draft_problem`` begins, and the code the page has words for.
+_WHY = (
+    (("it names an order",), "lesson.order"),
+    (("it names a", "it joins a weekday"), "lesson.day"),
+    (("it has a price",), "lesson.price"),
+    (("it has a link",), "lesson.link"),
+    (("it speaks of a refund", "it agrees to pay"), "lesson.money"),
+    (("the reply must be in English",), "lesson.language"),
+)
+
+
+def taught_problem(sentence: str, about: About, now: datetime) -> str | None:
+    """Why a sentence the owner teaches may not be a lesson, as the page's code, or ``None``.
+
+    A plain number is allowed here ("under four sentences"): it is no fact, and a draft that quotes one is
+    still held against the facts.
+    """
+    if about == "post" and BOAST.search(plain_text(sentence)):
+        return "lesson.boast"
+    if _SHARE.search(plain_text(sentence)):
+        return "lesson.money"
+    counts = " ".join(numbers_named(sentence))
+    # Few words are too few to tell a language by, so they are read behind some English ones.
+    whole = f"{_ENGLISH} {sentence}" if sentence.isascii() else sentence
+    said = draft_problem(whole, None, (), Grounds((), (), counts, shop_today(now), files=True))
+    if said is None:
+        return None
+    return next((code for starts, code in _WHY if said.startswith(starts)), "lesson.text_refused")
 
 
 def own_words(sentence: str, about: About, outside: str, now: datetime) -> bool:

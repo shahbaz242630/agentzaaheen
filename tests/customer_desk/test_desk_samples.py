@@ -394,7 +394,7 @@ def test_lessons_are_accepted_switched_and_forgotten(me: Visitor, slug: str) -> 
     # The yes is for exactly these words.
     asked = me.post(f"{at}/accept/options", {"text": "Say how many."}).json()["options"]
     yes = {"credential": {"challenge": asked["challenge"]}}
-    assert me.post(f"{at}/accept", {"text": "Something else.", **yes}).json()["detail"] == "yes.refused"
+    assert me.post(f"{at}/accept", {"text": "Say something else.", **yes}).json()["detail"] == "yes.refused"
     done = shaped(lessons.LessonOut, me.post(f"{at}/accept", {"text": "Say how many.", **yes}).json())
     assert (done.status, done.text, done.runs) == ("active", "Say how many.", 0)
     assert me.post(f"{at}/switch-off").json()["status"] == "off"
@@ -422,8 +422,11 @@ def test_the_owner_teaches_an_agent(me: Visitor) -> None:
     role = "role:content-writer"
     made = shaped(lessons.LessonOut, me.post(at, {"applies_to": role, "text": " Use  short words. "}).json())
     assert (made.text, made.status, made.runs, made.helped) == ("Use short words.", "active", 0, 0)
-    for text in ("", "x" * 301, "See https://a.example"):
-        assert me.post(at, {"applies_to": role, "text": text}).json()["detail"] == "lesson.text_refused"
+    for text, code in (
+        ("", "too_short"), ("x " * 151, "too_long"), ("See https://a.example now", "link"),
+        ("Always promise 50 dirhams", "price"),
+    ):  # fmt: skip
+        assert me.post(at, {"applies_to": role, "text": text}).json()["detail"] == f"lesson.{code}"
     for who in ("role:stock-watcher", "task:email_reply", "content-writer"):
         assert me.post(at, {"applies_to": who, "text": "Hello"}).json()["detail"] == "lesson.unknown_role"
     assert me.post(path("clearwater", f"lessons/{made.id}/switch-off")).json()["status"] == "off"
@@ -433,7 +436,7 @@ def test_the_owner_teaches_an_agent(me: Visitor) -> None:
     assert me.post(path("clearwater", f"lessons/{made.id}/delete")).json() == {"deleted": True}
     refused = 0
     for _ in range(120):
-        refused += me.post(at, {"applies_to": role, "text": "ي" * 300}).status_code == 409
+        refused += me.post(at, {"applies_to": role, "text": " ".join(["ي" * 98] * 3)}).status_code == 409
     assert refused, "a desk keeps only so much"
 
 

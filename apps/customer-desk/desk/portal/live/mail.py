@@ -14,7 +14,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import AwareDatetime, Field
 
-from desk import approvals, lessons
+from desk import approvals, board, lessons
 from desk.portal import state, yes
 from desk.portal.live.answers import report_words
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, options, signed
@@ -390,6 +390,12 @@ def _with_it(offer: Row) -> str:
     return "" if offer["action"] is None else str(json.loads(offer["action"])["label"])
 
 
+def _objection(tx: Tx, offer: Row, hand: str | None) -> list[str]:
+    """What the Board still had against this reply, as long as the words are the agent's own."""
+    said = None if hand else board.objection(tx, offer["id"])
+    return [] if said is None else [f"The Board is not satisfied with this reply: {said.rstrip('.')}"]
+
+
 def _draft(tx: Tx, offer: Row, hand: str | None) -> Json:
     email = tx.one("SELECT * FROM emails WHERE id = ?", offer["email_id"])
     step = tx.one(
@@ -405,7 +411,9 @@ def _draft(tx: Tx, offer: Row, hand: str | None) -> Json:
         "email": None if email is None else {
             "id": email["id"], "received_at": email["received_at"], "sender": _sender(email),
             "subject": email["subject"], "body": email["body"], "attachments": 0,
-            "mail_class": email["level"], "category": email["category"] or None, "rule_ids": _why(tx, email),
+            "mail_class": email["level"], "category": email["category"] or None,
+                "rule_ids": [*_objection(tx, offer, hand), *_why(tx, email)],
+
             "connector": MAILBOX, "shared": False,
         },
     }  # fmt: skip

@@ -15,8 +15,10 @@ from datetime import datetime
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.email_triage import MailClass
+from agentzaaheen.core.sdk.injection import injection_signs
 from desk import seed
 from desk.store import Row, Tx, strings
+from desk.words import links_named
 
 MARKS_NEEDED = 3
 UNKNOWN = "lesson.unknown"
@@ -68,6 +70,20 @@ def mark(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:
         tx.run("UPDATE emails SET state = 'no_reply' WHERE id = ? AND desk_id = ?", email_id, desk_id)
     tx.history(desk_id, now, "you", f'You marked "{email["subject"][:80]}" as not important.')
     _maybe_propose(tx, desk_id, email["sender"].lower(), email["from_name"], now)
+
+
+MAX_LESSON, FEWEST_WORDS = 300, 3  # characters and words of a lesson the owner writes, for every business
+
+
+def shape_problem(said: str) -> str | None:
+    """Why words of the owner's own may be no lesson whatever it is about, as the page's code, or ``None``."""
+    if len(said) > MAX_LESSON:
+        return "lesson.too_long"
+    if len(said.split()) < FEWEST_WORDS:
+        return "lesson.too_short"
+    if links_named(said):
+        return "lesson.link"
+    return "lesson.orders_an_ai" if injection_signs(said) else None
 
 
 def handled(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:

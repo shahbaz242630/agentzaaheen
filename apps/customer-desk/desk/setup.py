@@ -59,6 +59,13 @@ class SetupError(Exception):
         self.code, self.status = code, status
 
 
+# Each area by its agent's title on the pages (``portal.live.roles``, which imports this module's users).
+_AGENT = {
+    "customers": "Customer Support", "website": "Website Monitor", "marketing": "Content Writer",
+    "analytics": "Head of Operations",
+}  # fmt: skip
+
+
 def fill(tx: Tx, desk_id: str) -> None:
     """The set-up of a fresh desk: at the welcome, where nothing runs yet. All that works here is ready."""
     tx.run("INSERT INTO setup (desk_id) VALUES (?)", desk_id)
@@ -177,7 +184,7 @@ def approve_team(tx: Tx, desk_id: str, areas: list[str], now: datetime) -> None:
         stamp(now),
         desk_id,
     )
-    chosen = ", ".join(area for area in WORKING_AREAS if area in areas)
+    chosen = ", ".join(_AGENT[area] for area in WORKING_AREAS if area in areas)
     tx.history(desk_id, now, "you", f"You approved your team: {chosen}.")
 
 

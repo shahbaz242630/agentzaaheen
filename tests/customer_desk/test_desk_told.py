@@ -24,7 +24,7 @@ from tests.customer_desk.live_page import (
     until,
     yes,
 )
-from tests.customer_desk.world import Visitor
+from tests.customer_desk.world import Claude, Visitor
 
 type Json = dict[str, Any]
 SUGGESTED = ("Summarise yesterday's actions", "What is escalated to me?", "How is revenue this week?")
@@ -108,14 +108,40 @@ def test_no_post_is_offered_twice() -> None:
 
     with desk() as (_, me):
         titles = []
-        for _ in range(4):
+        for _ in range(5):
             give(me, "Content Writer", "Write a post")
             (offer,) = open_posts(me)
             titles.append(offer["arguments"]["title"])
             approve(me, offer)
-        assert len(set(titles)) == 4
-        give(me, "Content Writer", "Write a post")  # the script knows no fifth
+        assert len(set(titles)) == 5
+        task = give(me, "Content Writer", "Write a post")  # the script knows no sixth
         assert open_posts(me) == []
+        assert "nothing good enough" in task["answers"][1]["body"]
+
+
+def test_a_post_the_owner_turned_down_does_not_come_back() -> None:
+    with desk() as (_, me):
+        titles = []
+        for _ in range(3):
+            give(me, "Content Writer", "Write a post")
+            offer = next(one for one in fixes(me, "post") if one["status"] == "proposed")
+            titles.append(offer["arguments"]["title"])
+            ok(me.post(f"{L}proposals/{offer['id']}/reject", {"reason": "not now please"}))
+        assert len(set(titles)) == 3
+
+
+def test_the_writer_is_told_what_was_turned_down_and_the_same_words_are_refused() -> None:
+    text = "Gift wrap is free on request."
+    old: Json = {"title": "Wrapped", "text": text, "facts_used": ["policy:gifts"]}
+    claude = Claude(turns=[old, old, {**old, "title": "Other"}, {**old, "title": "Third"}])
+    with desk(claude) as (_, me):
+        give(me, "Content Writer", "Write a post")
+        (offer,) = fixes(me, "post")
+        ok(me.post(f"{L}proposals/{offer['id']}/reject"))
+        me.work("content")
+        asked = [talk[0]["content"] for talk in claude.talks]
+        assert "Titles the owner turned down: Wrapped." in asked[-1]
+        assert [one["status"] for one in fixes(me, "post")] == ["rejected"]
 
 
 # ---- the folder
@@ -140,7 +166,8 @@ def test_a_closed_folder_keeps_the_files_and_nothing_reads_them(how: str) -> Non
         else:
             ok(me.http.delete(f"/api/{path}"))
         assert me.get(L + "folders")["folders"][0]["setting"] == "off"
-        assert me.get(L + "files")["files"] == me.desk()["files"] == []
+        assert me.get(L + "files") == {"files": [], "most": 5, "kept": len(before)}
+        assert me.desk()["files"] == []
         assert "no price list" in give(me, "Website Monitor", "Check the website")["answers"][-1]["body"]
         given = yes(me, f"{path}/setting/options", {"setting": "our_server"})
         ok(me.post(f"{path}/setting", {"setting": "our_server", "credential": given}))
@@ -159,7 +186,7 @@ def test_one_file_can_be_taken_out_and_its_clash_goes_with_it() -> None:
             assert bring(me, f"more-{n}.txt", b"Lamps") == 200
         assert bring(me, "one-too-many.txt", b"Lamps") == 409
         held = me.get(L + "files")
-        assert (len(held["files"]), held["most"]) == (5, 5)
+        assert (len(held["files"]), held["most"], held["kept"]) == (5, 5, 0)
         mine = next(one for one in held["files"] if one["name"] == "other-prices.csv")
         assert mine.keys() == {"id", "name", "size", "lines", "prices", "sample"}
         assert mine["sample"] is False
@@ -169,6 +196,32 @@ def test_one_file_can_be_taken_out_and_its_clash_goes_with_it() -> None:
         assert bring(me, "one-too-many.txt", b"Lamps") == 200
         give(me, "Website Monitor", "Check the website")
         assert "different prices" not in str(card(me, "own-website"))
+
+
+def test_an_empty_file_has_a_reason_of_its_own() -> None:
+    with desk() as (_, me):
+        for text in (b"", b" \n\n"):
+            answer = me.http.post("/api/files", params={"name": "empty.csv"}, content=text)
+            assert refused(answer) == (422, "file.empty")
+
+
+def test_the_made_up_shop_asks_for_nothing_that_is_not_there() -> None:
+    public = Path(__file__).resolve().parents[2] / "apps" / "dashboard" / "public"
+    with desk() as (_, me):
+        page, style = me.http.get("/shop/").text, me.http.get("/shop/style.css").text
+        assert "url(" not in style
+        assert 'href="/favicon.svg"' in page
+        assert (public / "favicon.svg").is_file()
+
+
+def test_the_team_is_told_by_the_names_on_the_pages() -> None:
+    with desk() as (world, _):
+        me = world.visitor(set_up=False)
+        sample = {"source": "sample", "what": "website", "how": "github"}
+        assert me.post("setup/by-hand", sample).status_code == 204
+        assert me.post("setup/team", {"areas": ["marketing", "customers"]}).status_code == 204
+        said = [one["text"] for one in me.desk()["history"]]
+        assert "You approved your team: Customer Support, Content Writer." in said
 
 
 def test_nothing_of_another_desk_is_read_or_taken_out() -> None:

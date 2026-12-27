@@ -115,6 +115,7 @@ def _held(tx: Tx, desk_id: str) -> Json:
             for row in files.all_of(tx, desk_id)
         ],
         "most": files.MAX_FILES,
+        "kept": files.closed(tx, desk_id),  # in the closed folder: there, and read by nobody
     }  # fmt: skip
 
 

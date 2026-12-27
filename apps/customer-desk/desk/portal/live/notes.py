@@ -57,7 +57,10 @@ def said(tx: Tx, desk_id: str, area: str, since: str) -> str | None:
             continue
         last = tries[-1]
         end = {
-            "ready": "ready for you", "needs_changes": "it still has a note, and leaves it to you",
+            "ready": "ready for you",
+            "needs_changes": "not good enough, so there is no post"
+            if last["email_id"] is None
+            else f"not satisfied, and leaves it to you: {plain(' '.join(last['points'][:1]))}",
             "left_out": "left out of the last look",
         }[last["verdict"]]  # fmt: skip
         back = [f"sent back: {plain(one['points'][0])}" for one in tries[:-1] if one["points"]]
@@ -96,7 +99,9 @@ def _verdict(one: Json) -> str:
         return "I could not read this one. The code check passed it, and the owner decides."
     points = "\n".join(f"- {plain(point)}" for point in one["points"])
     if one["try"] > board.MAX_BACK:
-        return f"I leave it to the owner, with my note:\n{points}"
+        if one["email_id"] is None:
+            return f"**Not accepted.** There is no post this time, because of this:\n{points}"
+        return f"**Not satisfied.** The customer waits, so I leave it to the owner, with my note:\n{points}"
     return f"**Sent back.** Please put this right:\n{points}"
 
 

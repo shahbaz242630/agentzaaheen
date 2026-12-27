@@ -80,7 +80,8 @@ def _reviews(tx: Tx, desk_id: str) -> Iterator[Json]:
                 yield written(
                     _at(one["at"]), "board_sent_back", "Board",
                     f"The Board sent {what} back, try {one['try']}.",
-                    " ".join(one["points"]), then="The agent tries again, twice at most. Then you decide.",
+                    " ".join(one["points"]), then="The agent tries again, twice at most. "
+                    + ("Then you decide." if one["email_id"] else "Without a good one there is no post."),
                     trace=trace, fields=about,
                 )  # fmt: skip
             elif one["verdict"] == "ready":

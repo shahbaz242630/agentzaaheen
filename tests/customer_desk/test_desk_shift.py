@@ -378,7 +378,9 @@ def test_start_again_brings_the_first_website_back_and_keeps_the_limits() -> Non
 
 def test_a_post_waits_for_a_yes_and_then_stands_on_the_news_page() -> None:
     # Asked for one more it first writes the same again: refused, as that title is published already.
-    with running(Claude(turns=[post(), post(), post(title="Open on Saturday")])) as world:
+    with running(
+        Claude(turns=[post(), post(), post(title="Open on Saturday", text="Gift wrap is free.")])
+    ) as world:
         me = world.visitor()
         me.post("files/sample")
         job = me.work("content", topic="presents")["content"]
