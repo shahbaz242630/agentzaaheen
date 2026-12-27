@@ -1,5 +1,5 @@
 // One slim line over the app (on Home the page itself says it, HomeView) about the team's round: ready, at work, or what it did in the real numbers.
-import { Check, ChevronRight, Play, RotateCcw, Store, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, Play, RotateCcw, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { ApiError, api } from "../../../dashboard/src/api";
@@ -90,7 +90,7 @@ function Strip() {
         <span className={held === null && round.state !== "failed" ? "max-[859.98px]:hidden" : ""}>{held ?? saidOf(round)}</span>
       </div>
       {round.state === "working" && <Steps at={round.step} of={round.steps} />}
-      <RoundActions setup={setup} slim>{round.state === "done" && !setup.others && <ShowOthers />}</RoundActions>
+      <RoundActions setup={setup} slim />
     </section>
   );
 }
@@ -122,7 +122,7 @@ function saidOf(round: Round): string {
 
 // What the owner may do about the round now, and what went wrong with it.
 // ``slim``: the strip, where a phone has room for one button only.
-export function RoundActions({ setup, slim = false, children }: { setup: Setup; slim?: boolean; children?: ReactNode }) {
+export function RoundActions({ setup, slim = false }: { setup: Setup; slim?: boolean }) {
   const { round } = setup;
   const held = useHeld();
   const [busy, setBusy] = useState(false);
@@ -177,41 +177,6 @@ export function RoundActions({ setup, slim = false, children }: { setup: Setup; 
           <Play className="size-4" aria-hidden="true" />
           {round.state === "failed" ? "Run again" : "Run now"}
         </Action>
-      )}
-      {slim ? <span className="max-[859.98px]:hidden">{children}</span> : children}
-    </div>
-  );
-}
-
-// Adds the sample businesses that are not there yet, then shows all four on Home.
-export function ShowOthers() {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState(false);
-
-  async function show() {
-    setBusy(true);
-    setProblem(false);
-    try {
-      const answer = await fetch("/api/setup/others", { method: "POST", headers: { "X-AgentZaaheen-Request": "1" } });
-      if (!answer.ok) throw new Error(String(answer.status));
-      window.dispatchEvent(new Event("focus")); // Home and the menu read their projects again
-      await openPlace("Home");
-      await readSetup();
-    } catch {
-      setProblem(true);
-    }
-    setBusy(false);
-  }
-  return (
-    <div>
-      <Action onClick={() => void show()} busy={busy} plain>
-        <Store className="size-4" aria-hidden="true" />
-        See it with four businesses
-      </Action>
-      {problem && (
-        <p role="alert" className="mt-1 text-[13px] text-alert">
-          {FAILED}
-        </p>
       )}
     </div>
   );

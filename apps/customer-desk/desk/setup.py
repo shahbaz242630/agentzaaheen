@@ -29,6 +29,8 @@ from desk.limits import usage_of
 from desk.store import Row, Tx, stamp
 
 OWN = "desert-rose"  # the business the agents work for; the others are samples to look at
+# The samples that stand beside it from the end of the set-up on; the owner may add the rest.
+AT_START = ("palm-grove", "trailmate", "clearwater")
 PRICE_LIST = "price_list"  # on exactly when a file with prices is on the desk
 _NEEDS = {"inbox": "mailbox", "website": "website"}  # job -> the connection it works on
 NOTHING_FOUND = "Nothing in what you brought points to this."
@@ -261,7 +263,7 @@ def finish(tx: Tx, desk_id: str, now: datetime) -> None:
         raise SetupError("setup.no_team")
     if len(pillars_of(tx, desk_id)) < len(PILLARS):
         raise SetupError("setup.not_connected")
-    tx.run("UPDATE setup SET stage = 'workspace' WHERE desk_id = ?", desk_id)
+    _open_workspace(tx, desk_id)
     tx.history(desk_id, now, "you", "You finished the set-up.")
 
 
@@ -271,22 +273,27 @@ def skip(tx: Tx, desk_id: str, now: datetime) -> None:
         return
     _set_all(tx, desk_id, 1)
     _keep_pillars(tx, desk_id, _first_options())
-    tx.run("UPDATE setup SET stage = 'workspace', approved_at = NULL WHERE desk_id = ?", desk_id)
+    tx.run("UPDATE setup SET approved_at = NULL WHERE desk_id = ?", desk_id)
+    _open_workspace(tx, desk_id)
     tx.history(desk_id, now, "you", "You skipped to the workspace, with the sample set-up.")
 
 
-def add_samples(tx: Tx, desk_id: str, wanted: dict[str, str], now: datetime) -> None:
-    """Show these sample businesses (id and name) for as long as this desk lasts. One already there stays."""
+def _open_workspace(tx: Tx, desk_id: str) -> None:
+    """The dashboard opens with several businesses: the owner's own and the first samples."""
+    tx.run(
+        "UPDATE setup SET stage = 'workspace', samples = ? WHERE desk_id = ?", json.dumps(AT_START), desk_id
+    )
+
+
+def add_sample(tx: Tx, desk_id: str, slug: str, name: str, now: datetime) -> None:
+    """Show this sample business for as long as this desk lasts. Asked for twice, it is there once."""
     if _row(tx, desk_id)["stage"] != "workspace":
         raise SetupError("setup.unfinished")
     shown = samples_of(tx, desk_id)
-    new = [slug for slug in wanted if slug not in shown]
-    if not new:
+    if slug in shown:
         return
-    tx.run("UPDATE setup SET samples = ? WHERE desk_id = ?", json.dumps([*shown, *new]), desk_id)
-    names = ", ".join(wanted[slug] for slug in new)
-    kind = "a sample business" if len(new) == 1 else f"{len(new)} sample businesses"
-    tx.history(desk_id, now, "you", f"You added {kind} to look at: {names}.")
+    tx.run("UPDATE setup SET samples = ? WHERE desk_id = ?", json.dumps([*shown, slug]), desk_id)
+    tx.history(desk_id, now, "you", f"You added a sample business to look at: {name}.")
 
 
 def samples_of(tx: Tx, desk_id: str) -> tuple[str, ...]:

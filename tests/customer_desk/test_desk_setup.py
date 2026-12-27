@@ -18,6 +18,7 @@ from desk.abilities import PILLARS
 from desk.chat import called_fine
 from desk.portal.live import crew, journey
 from desk.portal.samples import LIVE, SAMPLES
+from desk.setup import AT_START
 from desk.store import Store
 from desk.world import of_app
 from tests.customer_desk.live_page import (
@@ -73,10 +74,9 @@ def test_a_fresh_desk_stands_at_the_welcome_and_nothing_runs() -> None:
         me = world.visitor(set_up=False)
         now = me.get("setup")
         assert set(now) == {
-            "stage", "brought", "documents", "scout", "team", "suggested", "pillars", "others", "samples",
-            "round",
+            "stage", "brought", "documents", "scout", "team", "suggested", "pillars", "samples", "round",
         }  # fmt: skip
-        assert (now["stage"], now["brought"], now["others"], now["suggested"]) == ("welcome", None, False, [])
+        assert (now["stage"], now["brought"], now["samples"], now["suggested"]) == ("welcome", None, [], [])
         assert now["scout"] == {"state": "idle", "error": None, "about": None, "dropped": 0}
         assert now["documents"][0] == "about-the-business.md"
         assert [(one["area"], one["agent"], one["on"], one["reason"]) for one in now["team"]] == [
@@ -129,12 +129,13 @@ def test_the_whole_journey_step_by_step() -> None:
         assert connected(now) == {**dict.fromkeys(IDS), "communication": "outlook"}
         assert connected(step(me, "pillars/communication", {"option": "gmail"}))["communication"] == "gmail"
         assert refused(me.post("setup/finish")) == (409, "setup.not_connected")
-        assert refused(me.post("setup/others")) == (409, "setup.unfinished")
+        assert refused(me.post("setup/others/rosterfern")) == (409, "setup.unfinished")
+        assert [one["id"] for one in me.get("workspaces")] == [LIVE]
         assert connected(step(me, "pillars/payments", {"option": "paddle"}))["payments"] == "paddle"
         assert connected(step(me, "pillars", {})) == {**FIRST, "payments": "paddle"}
         now = step(me, "finish")
-        assert (now["stage"], now["others"]) == ("workspace", False)
-        assert [one["id"] for one in me.get("workspaces")] == [LIVE]
+        assert now["stage"] == "workspace"
+        assert [one["id"] for one in me.get("workspaces")] == [LIVE, *AT_START]
         assert me.get(L + "folders")["folders"], "the price list came with the sample folder"
 
 
@@ -295,7 +296,7 @@ def filled(me: Visitor) -> dict[str, list[str]]:
 
 
 def walk(world: World, me: Visitor) -> int:
-    """Read every address of this desk and find no word of the other three; how many answered."""
+    """Read every address of this desk and find no word of the others; how many answered."""
     known, answered = filled(me), 0
     for method, path in reads(world):
         addresses = [path]
@@ -319,14 +320,13 @@ def walk(world: World, me: Visitor) -> int:
     return answered
 
 
-def test_no_read_names_or_counts_the_others_until_they_are_asked_for() -> None:
-    claude = Scripted()
-    with running(claude, first_page=False, requests_per_minute=100_000) as world:
+def test_no_read_names_or_counts_the_others_until_the_set_up_is_finished() -> None:
+    with running(Scripted(), first_page=False, requests_per_minute=100_000) as world:
         me = world.visitor(set_up=False)
         assert walk(world, me) > 60
-        me.set_up()
-        full_round(me)
-        ask(me, "What needs me first?", "chat")
+        scouted(me)
+        step(me, "team", {"areas": ["customers", "website"]})
+        step(me, "pillars", {})  # the last step before the dashboard
         assert walk(world, me) > 60
         # Counts that would give them away.
         assert me.get("name-check")["codes"] == 14
@@ -335,31 +335,39 @@ def test_no_read_names_or_counts_the_others_until_they_are_asked_for() -> None:
         assert me.get("briefings/day/2026-12-01")["briefing"] is None
         assert ok(me.post("summaries/make")) == {"made": 1, "failed": 0}
         assert set(me.get("summaries")["workspaces"]) == {LIVE}
+        assert me.get("notifications")["items"] == []
         assert me.get("logs?days=30&project=trailmate")["lines"] == []
-        for one in SAMPLES:  # their own addresses, whatever is done there
-            for route in world.app._app.routes:
-                if "{slug}" not in getattr(route, "path", ""):
-                    continue
-                address = re.sub(r"{\w+(?::path)?}", "x", route.path.replace("{slug}", one))
-                for method in route.methods - {"HEAD"}:
-                    answer = me.http.request(method, address, json={})
-                    assert refused(answer) == (404, "workspace.unknown"), (method, address)
+        for one in SAMPLES:
+            closed(world, me, one)
 
 
-def test_the_others_come_when_asked_for_and_stay_until_the_desk_starts_again() -> None:
+def closed(world: World, me: Visitor, slug: str) -> None:
+    """A business that is not shown has no address, whatever is done there."""
+    for route in world.app._app.routes:
+        if "{slug}" not in getattr(route, "path", ""):
+            continue
+        address = re.sub(r"{\w+(?::path)?}", "x", route.path.replace("{slug}", slug))
+        for method in route.methods - {"HEAD"}:
+            answer = me.http.request(method, address, json={})
+            assert refused(answer) == (404, "workspace.unknown"), (method, address)
+
+
+def test_the_dashboard_opens_with_several_businesses_and_a_new_start_with_none() -> None:
     with running(first_page=False) as world:
-        me, other = world.visitor(), world.visitor()
-        for _ in range(2):
-            assert step(me, "others")["others"] is True
-        assert {one["id"] for one in me.get("workspaces")} == {LIVE, *SAMPLES}
-        assert {one["slug"] for one in me.get("connections")["projects"]} == {LIVE, *SAMPLES}
+        me, other = world.visitor(), world.visitor(set_up=False)
+        assert [one["id"] for one in me.get("workspaces")] == [LIVE, *AT_START]
+        assert [one["slug"] for one in me.get("connections")["projects"]] == [LIVE, *AT_START]
         assert me.get("name-check")["codes"] == 3157
         assert len(me.get("members")["people"]) == 6
+        assert me.get("briefings")["briefings"][0]["message"].startswith("4 projects;")
         assert me.get("workspaces/trailmate")["project"]["name"] == "Trailmate"
+        # The bell greets with one line for each sample, and none for a team that has not worked.
+        assert sorted(one["workspace"] for one in me.get("notifications")["items"]) == sorted(AT_START)
         assert [one["id"] for one in other.get("workspaces")] == [LIVE]
         assert me.post("desk/reset").status_code == 204
         now = me.get("setup")
-        assert (now["stage"], now["others"], set(connected(now).values())) == ("welcome", False, {None})
+        assert (now["stage"], now["samples"], set(connected(now).values())) == ("welcome", [], {None})
+        assert [one["id"] for one in me.get("workspaces")] == [LIVE]
         assert refused(me.http.get("/api/workspaces/trailmate")) == (404, "workspace.unknown")
 
 
@@ -367,41 +375,30 @@ def added(me: Visitor) -> list[str]:
     return [one["id"] for one in me.get("setup")["samples"] if one["added"]]
 
 
-def test_sample_businesses_are_added_one_at_a_time() -> None:
+def test_one_more_business_is_there_to_add_and_shows_only_then() -> None:
+    (new,) = set(SAMPLES) - set(AT_START)
     with running(first_page=False) as world:
         me, other = world.visitor(), world.visitor()
         offered = me.get("setup")["samples"]
         assert [one["id"] for one in offered] == list(SAMPLES)
         assert all(one["name"] and one["kind"] and len(one["team"]) > 1 for one in offered)
-        assert added(me) == []
-        for n, slug in enumerate(("trailmate", "trailmate", *SAMPLES), start=1):  # twice the same: once
-            now = step(me, f"others/{slug}")
-            assert now["others"] is (len(added(me)) == len(SAMPLES)), n
-        assert added(me) == list(SAMPLES)
-        assert [one["id"] for one in me.get("workspaces")][:2] == [LIVE, "trailmate"]  # as they were added
-        assert len(me.get("workspaces")) == 4
+        assert added(me) == list(AT_START)
+        closed(world, me, new)
+        for _ in range(2):  # twice the same: once
+            step(me, f"others/{new}")
+            assert added(me) == list(SAMPLES)
+            assert [one["id"] for one in me.get("workspaces")] == [LIVE, *AT_START, new]
+        said = [one["line"] for one in me.get(f"workspaces/{LIVE}/activity")["changes"]]
+        assert sum("You added a sample business" in line for line in said) == 1
+        assert me.get("name-check")["codes"] == 3157 + 231
+        assert me.get("briefings")["briefings"][0]["message"].startswith("5 projects;")
         assert refused(me.post("setup/others/nobody")) == (404, "workspace.unknown")
         assert refused(me.post(f"setup/others/{LIVE}")) == (404, "workspace.unknown")
-        # Another desk has none of it, and a new start goes back to none.
-        assert (added(other), [one["id"] for one in other.get("workspaces")]) == ([], [LIVE])
-        assert refused(other.http.get("/api/workspaces/trailmate")) == (404, "workspace.unknown")
+        # Another desk has none of it, and a new start takes it away.
+        assert added(other) == list(AT_START)
+        assert refused(other.http.get(f"/api/workspaces/{new}")) == (404, "workspace.unknown")
         assert me.post("desk/reset").status_code == 204
-        assert added(me) == []
-        assert refused(me.post("setup/others/trailmate")) == (409, "setup.unfinished")
-
-
-def test_one_added_business_shows_only_itself_and_the_quick_way_adds_the_rest() -> None:
-    with running(first_page=False) as world:
-        me = world.visitor()
-        step(me, "others/trailmate")
-        assert me.get("workspaces/trailmate")["project"]["name"] == "Trailmate"
-        for slug in set(SAMPLES) - {"trailmate"}:
-            assert refused(me.http.get(f"/api/workspaces/{slug}")) == (404, "workspace.unknown")
-        assert {one["slug"] for one in me.get("connections")["projects"]} == {LIVE, "trailmate"}
-        assert me.get("briefings")["briefings"][0]["message"].startswith("2 projects;")
-        assert step(me, "others")["others"] is True
-        ids = [one["id"] for one in me.get("workspaces")]
-        assert (ids[:2], set(ids)) == ([LIVE, "trailmate"], {LIVE, *SAMPLES})
+        assert refused(me.post(f"setup/others/{new}")) == (409, "setup.unfinished")
 
 
 def test_the_team_can_be_chosen_by_hand_when_the_scout_cannot_run() -> None:
@@ -430,17 +427,12 @@ def test_the_boards_chat_knows_how_many_businesses_there_are() -> None:
     with desk(claude) as (_, me):
         ask(me, "Which business needs me first?", "chat")
         shown = str(claude.talks[-1][0]["content"])
-        assert "The owner has 1 business here: Desert Rose Trading" in shown
-        assert not HIDDEN.search(shown)
-        step(me, "others/trailmate")
+        assert "The owner has 4 businesses here: Desert Rose Trading" in shown
+        assert "The others are samples" in shown
+        assert "Rosterfern" not in shown
+        step(me, "others/rosterfern")
         ask(me, "Which business needs me first?", "chat")
-        two = str(claude.talks[-1][0]["content"])
-        assert "The owner has 2 businesses here" in two
-        assert "The other one is a sample" in two
-        assert "Palm Grove" not in two
-        step(me, "others")
-        ask(me, "Which business needs me first?", "chat")
-        assert "The owner has 4 businesses here" in str(claude.talks[-1][0]["content"])
+        assert "The owner has 5 businesses here" in str(claude.talks[-1][0]["content"])
 
 
 # ---- what is connected, marked as a sample
@@ -467,10 +459,10 @@ def test_connected_pillars_are_sample_cards_and_sample_services() -> None:
         }  # fmt: skip
         assert next(card for card in page["cards"] if card["id"] == "inbox")["source"] == "Outlook (sample)"
         used = [one["name"] for one in me.get("registry")["connectors"] if one["uses"]]
-        assert sorted(used) == [
+        assert {one for one in used if one.endswith("(sample)")} == {
             "GitHub (sample)", "Outlook (sample)", "RevenueCat (sample)", "Supabase (sample)",
-        ]  # fmt: skip
-        (mine,) = me.get("connections")["projects"]
+        }  # fmt: skip
+        mine = me.get("connections")["projects"][0]
         live = {one["connector"]: one for one in mine["services"] if one["status"] == "live"}
         assert set(live) == {"outlook", "supabase", "github", "revenuecat"}
         assert live["outlook"]["mailbox"]["read_today"] == 6  # came today, though no agent has sorted them
@@ -662,7 +654,6 @@ def test_the_round_goes_with_the_team_that_was_approved(areas: list[str]) -> Non
         ok(me.post(f"{L}chains/{now['chain_id']}/run"))
         done = until(me, "setup", lambda told: told["round"]["state"] != "working")["round"]
         assert (done["state"], done["step"], done["steps"]) == ("done", len(areas), len(areas))
-        assert me.post("setup/others").status_code == 204
 
 
 def test_nothing_is_decided_while_the_scout_reads_and_a_late_look_changes_nothing() -> None:

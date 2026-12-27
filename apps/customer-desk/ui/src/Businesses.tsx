@@ -47,7 +47,10 @@ export function Businesses({ workspaces, agents, proposals, emails, chains, onOp
                 <span className="block w-full">
                   <span className="flex items-center justify-between gap-2">
                     <span className="text-[14px] font-semibold text-ink">{one.name}</span>
-                    <ArrowRight className="size-3.5 shrink-0 text-muted transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                    <span className={`flex shrink-0 items-center gap-1.5 text-[12px] ${live ? "font-medium text-ok" : "text-muted"}`}>
+                      {live ? "Yours" : "Sample"}
+                      <ArrowRight className="size-3.5 text-muted transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                    </span>
                   </span>
                   <span className="block text-[13px] text-muted">{one.summary}</span>
                 </span>
@@ -56,9 +59,6 @@ export function Businesses({ workspaces, agents, proposals, emails, chains, onOp
                   <span className={waits > 0 ? "font-medium text-ink" : "text-muted"}>{read ? waitsSay(waits) : "Reading…"}</span>
                   <StatusChip status={HEALTH_STATUS[one.health]} label={HEALTH[one.health].label} />
                 </span>
-                <span className={`text-[12px] ${live ? "font-medium text-ok" : "text-muted"}`}>
-                  {live ? "Your business: these agents really work" : "Sample business, to look at"}
-                </span>
               </button>
             </li>
           );
@@ -66,7 +66,7 @@ export function Businesses({ workspaces, agents, proposals, emails, chains, onOp
       </ul>
       {workspaces.length > 1 && (
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[10px] bg-brand-soft px-3.5 py-2.5 text-[13px] text-body">
-          <p className="min-w-0 flex-1 basis-56">Each business has its own team and its own data. You can ask about all of them at once.</p>
+          <p className="min-w-0 flex-1 basis-56">Your agents really work for {LIVE}. The others are samples to look at. You can ask about all of them at once.</p>
           <button type="button" className={`${BUTTON} min-h-9`} onClick={() => void askOnHome(ASK_ALL)}>
             <MessageCircleQuestion className="size-4" aria-hidden="true" />
             Ask which needs me first

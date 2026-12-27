@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from desk import setup
 from desk.portal import state
 from desk.portal.data import empty
-from desk.portal.samples import ledger, pharmacies, trailmate, views
+from desk.portal.samples import ledger, pharmacies, rosterfern, trailmate, views
 from desk.portal.samples.marks import read
 from desk.portal.samples.parts import Business
 from desk.portal.samples.story import Clockwork, Story
@@ -46,12 +46,12 @@ class Sample:
 
 
 SAMPLES: dict[str, Sample] = {
-    module.BUSINESS.id: Sample(module.BUSINESS) for module in (pharmacies, trailmate, ledger)
+    module.BUSINESS.id: Sample(module.BUSINESS) for module in (pharmacies, trailmate, ledger, rosterfern)
 }
 
 
 def shown_on(tx: Tx, desk_id: str) -> tuple[str, ...]:
-    """The samples this desk shows: none until its owner added them. Every list and count starts here."""
+    """The samples this desk shows: none before the end of the set-up. Every list and count starts here."""
     return tuple(slug for slug in setup.samples_of(tx, desk_id) if slug in SAMPLES)
 
 

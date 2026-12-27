@@ -1,24 +1,22 @@
-// Home as the owner finds it after the set-up: one framed window with where things stand, the five areas and the team.
-// The real Home (its figures, tiles and briefings) joins it once the team has worked. With several businesses the
-// real Home comes first, and the business the agents work for stands under it.
+// Home as the owner finds it after the set-up: one framed window. First the business the agents work for (its team, Run
+// now and what came of it), then the real Home with every business, then that first one's five areas and its team.
 import "./home.css";
 
-import { ArrowRight, Store } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { agentIcon } from "../../../dashboard/src/components/agentIcons";
 import { BoardView as RealBoardView } from "../../../dashboard/src/components/BoardView";
 import { FOCUS_RING, LINK_BUTTON } from "../../../dashboard/src/components/ui/controlStyles";
-import { AddProject } from "./AddProject";
 import { areaIcon } from "./areaIcons";
 import { openPlace, pointAt } from "./guideState";
 import { useHeld } from "./held";
 import { LIVE } from "./guideSteps";
 import { useTell } from "./homeTells";
-import { canRun, Mark, putRight, RoundActions, ShowOthers, Steps, stoppedWords, titleOf, unread } from "./RoundStrip";
+import { canRun, Mark, putRight, RoundActions, Steps, stoppedWords, titleOf, unread } from "./RoundStrip";
 import { Pic, Tick } from "./SetupParts";
 import { roleOf } from "./setupRoles";
-import { type Area, type Mate, type Round, type Setup, useHasRun, useSetup } from "./setupState";
+import { type Area, type Mate, type Round, type Setup, useSetup } from "./setupState";
 
 export * from "../../../dashboard/src/components/BoardView";
 
@@ -26,65 +24,24 @@ type Props = ComponentProps<typeof RealBoardView>;
 
 export function BoardView(props: Props) {
   const setup = useSetup();
-  const hasRun = useHasRun();
   const here = props.workspaces.some((one) => one.name === LIVE); // not once it is archived
-  const alone = setup != null && here && !setup.samples.some((one) => one.added);
-  useTell(alone);
+  useTell(setup != null && here);
   if (setup === undefined) return null; // asked for already
   if (setup === null || !here) return <RealBoardView {...props} />;
-  if (!alone) {
-    return (
-      <div className="home-window">
-        <div className="home-real">
-          <RealBoardView {...props} />
-        </div>
-        <div className="home-part">
-          <h2 className="text-[15px] font-semibold text-ink">{LIVE}</h2>
-          <p className="mt-0.5 text-[13px] text-body">Your agents work for this business. {setup.samples.filter((one) => one.added).length === 1 ? "The other one is a sample" : "The others are samples"} to look at.</p>
-        </div>
-        {/* A phone's strip has room for one button, so the rest stands here. */}
-        <div className="home-part min-[860px]:hidden">
-          <RoundActions setup={setup} />
-        </div>
-        <Areas setup={setup} />
-        <Team setup={setup} />
-      </div>
-    );
-  }
   return (
     <div className="home-window">
       <Head setup={setup} />
       {setup.round.state === "done" && <Did round={setup.round} team={setup.team} />}
-      <Several ran={hasRun} />
+      <div className="home-part home-real">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 className="text-[14px] font-semibold text-ink">All your businesses</h2>
+          <p className="text-[13px] text-muted">One Agent Zaaheen, and each business has its own team and its own data.</p>
+        </div>
+        <RealBoardView {...props} />
+      </div>
       <Areas setup={setup} />
       <Team setup={setup} />
-      {hasRun && (
-        <div className="home-real home-real-below">
-          <RealBoardView {...props} />
-        </div>
-      )}
     </div>
-  );
-}
-
-// One Agent Zaaheen looks after several businesses: said before the first round, offered right under its result.
-function Several({ ran }: { ran: boolean }) {
-  return (
-    <section
-      aria-label="Several businesses"
-      className={`home-part flex flex-wrap items-center gap-x-4 gap-y-3 text-[13px] text-body ${ran ? "bg-brand-soft" : "home-quiet"}`}
-    >
-      {!ran && <Store className="size-4 shrink-0 text-muted" strokeWidth={1.8} aria-hidden="true" />}
-      <p className="min-w-0 flex-1 basis-64">
-        {ran && <strong className="block text-[14px] font-semibold text-ink">Do you run more than one business?</strong>}
-        One Agent Zaaheen looks after several businesses, each with its own team and its own data.
-        {!ran && " Add a project to see it."}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <AddProject />
-        {ran && <ShowOthers />}
-      </div>
-    </section>
   );
 }
 
@@ -161,7 +118,7 @@ async function openArea(area: string): Promise<void> {
 
 function Areas({ setup }: { setup: Setup }) {
   return (
-    <Part title="Your five areas" note="All connected as samples. No account of yours is touched.">
+    <Part title={`The five areas of ${LIVE}`} note="All connected as samples. No account of yours is touched.">
       <ul className="home-areas">
         {setup.pillars.map((one) => {
           const Icon = areaIcon(one.id);
@@ -206,7 +163,7 @@ function Team({ setup }: { setup: Setup }) {
   const team = setup.team.filter((one) => one.on);
   return (
     <Part
-      title="Your team"
+      title={`The team of ${LIVE}`}
       note={`${String(team.length)} ${team.length === 1 ? "agent" : "agents"}, led by the Board`}
       more={
         <button

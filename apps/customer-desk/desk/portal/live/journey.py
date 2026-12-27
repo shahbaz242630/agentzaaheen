@@ -7,7 +7,6 @@ that is loaded again comes back to the right step.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -156,7 +155,6 @@ def view(tx: Tx, desk_id: str, world: World) -> dict[str, Any]:
         "team": _team(tx, desk_id, row),
         "suggested": _suggested(found),
         "pillars": [_pillar(pillar, chosen) for pillar in PILLARS],
-        "others": set(SAMPLES) <= set(shown),
         "samples": [_sample(one.about, shown) for one in offered],
         "round": first_round(tx, desk_id),
     }
@@ -171,17 +169,9 @@ def register(app: FastAPI) -> None:
             settle(tx, mine, world)
             return view(tx, mine, world)
 
-    def add(world: World, mine: str, slugs: Iterable[str]) -> None:
-        with world.store.tx() as tx:
-            setup.add_samples(tx, mine, {slug: SAMPLES[slug].about.name for slug in slugs}, world.clock())
-
-    @app.post("/api/setup/others", status_code=204)
-    async def others(mine: Mine, world: W) -> None:
-        """All that are not there yet."""
-        add(world, mine, SAMPLES)
-
     @app.post("/api/setup/others/{business}", status_code=204)
-    async def one(business: str, mine: Mine, world: W) -> None:
+    async def add(business: str, mine: Mine, world: W) -> None:
         if business not in SAMPLES:
             raise HTTPException(404, "workspace.unknown")
-        add(world, mine, (business,))
+        with world.store.tx() as tx:
+            setup.add_sample(tx, mine, business, SAMPLES[business].about.name, world.clock())
