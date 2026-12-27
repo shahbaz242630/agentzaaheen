@@ -39,7 +39,6 @@
 .setup-area,
 .setup-option {
   min-height: 54px;
-  user-select: none; /* a second quick click marks no words */
 }
 .setup-thing {
   min-height: 60px;

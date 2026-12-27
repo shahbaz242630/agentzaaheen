@@ -5,7 +5,6 @@ const FRESH = `import { useFresh } from "${OURS}/live";\n`;
 
 // Only the agents of Desert Rose Trading run here; what the others would refuse is away or switched off beforehand.
 const LIVE = 'slug === "desert-rose"';
-const RUNS_NOT = "This business is a sample: its agents do not run here.";
 
 // Parts that read once, when they open, read again in place on every change (src/live.tsx).
 const again = (after) => [`  }, [slug]);\n${after}`, `  }, [slug, useFresh()]);\n${after}`];
@@ -72,6 +71,12 @@ export const WORDS = {
     again("  const setProposals"),
   ],
   "components/Lessons.tsx": [
+    // What a lesson may hold, said beside the box, and each no in its own words (desk/advice.py, desk/lessons.py).
+    ["characters. No web links or customer names.", "characters, at least 3 words, in English. Plain numbers are fine. No prices, days, order numbers, links, promises of money or customer names.", 2],
+    [
+      '  "lesson.unknown_role":',
+      '  "lesson.too_long": "That is too long. The most is 300 characters.",\n  "lesson.too_short": "That is too short. Write at least 3 words.",\n  "lesson.link": "A lesson may not hold a web link. Take it out and save again.",\n  "lesson.price": "A lesson may not hold a price: agents take prices from your files. Take it out and save again.",\n  "lesson.day": "A lesson may not name a day or a date. Take it out and save again.",\n  "lesson.order": "A lesson may not name an order. Take it out and save again.",\n  "lesson.money": "A lesson may not promise a refund or a payment: that is always your own yes.",\n  "lesson.name": "A lesson may not name a customer. Take the name out and save again.",\n  "lesson.language": "Please write the lesson in English.",\n  "lesson.boast": "A lesson for posts may not ask for claims such as the best or the cheapest.",\n  "lesson.orders_an_ai": "That reads like an order to an AI. Say in plain words how the text should be.",\n  "lesson.too_many": "There are 20 lessons, the most this demo keeps. Delete one first.",\n  "lesson.unknown_role":',
+    ],
     ['import { notDone } from "../outerSignIn";', `${FRESH}import { notDone } from "../outerSignIn";`],
     again("  const set = useCallback"),
   ],
@@ -122,9 +127,11 @@ export const WORDS = {
   "format.ts": [["formatValue(value: Value, locale?: string)", 'formatValue(value: Value, locale = "en-US")']],
   "components/AgentScheduleSection.tsx": [['{schedules !== "failed" && schedules.may_change', `{schedules !== "failed" && ${LIVE} && schedules.may_change`]],
   "components/AgentTasks.tsx": [
-    ["          maxLength={2000}\n          rows={3}", `          maxLength={2000}\n          disabled={!(${LIVE})}\n          rows={3}`],
-    ['disabled={sending || task.trim() === ""}', `disabled={sending || !(${LIVE}) || task.trim() === ""}`],
-    ["            It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you.\n", `            {${LIVE} ? "It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you." : "${RUNS_NOT}"}\n`],
+    ['import { notDone } from "../outerSignIn";', `import { whyNoTask } from "${OURS}/whyNot";\nimport { notDone } from "../outerSignIn";`],
+    ["export function AgentTaskBox({ slug, agent, pollMs = TASK_POLL_MS }: Props) {\n", "export function AgentTaskBox({ slug, agent, on = true, pollMs = TASK_POLL_MS }: Props & { on?: boolean }) {\n  const why = whyNoTask(slug, agent, on);\n"],
+    ["          maxLength={2000}\n          rows={3}", "          maxLength={2000}\n          disabled={why !== null}\n          rows={3}"],
+    ['disabled={sending || task.trim() === ""}', 'disabled={sending || why !== null || task.trim() === ""}'],
+    ["            It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you.\n", '            {why ?? "It works in the background, reads and reports. Anything it would do waits on the Proposals tab for you."}\n'],
     ['"No tasks yet. Give it one above."', `(${LIVE} ? "No tasks yet. Give it one above." : "No tasks yet.")`],
     [
       "A local model can take 10 to 20 minutes for a research task. You can leave this page.",
@@ -133,6 +140,15 @@ export const WORDS = {
   ],
   // Agents are chosen in the set-up, so no cards for roles that could not be added.
   "components/AgentsPanel.tsx": [
+    // Whether the project's agents are on: what cannot start then is off and says why (src/whyNot.ts).
+    ["<ChainsSection key={slug} slug={slug} agents={data.agents}", "<ChainsSection key={slug} slug={slug} on={data.enabled} agents={data.agents}"],
+    ["        <AgentPage\n          slug={slug}\n", "        <AgentPage\n          slug={slug}\n          on={data.enabled}\n"],
+    ["function AgentPage({ slug, agent,", "function AgentPage({ slug, on, agent,"],
+    ["interface PageProps {\n", "interface PageProps {\n  on: boolean;\n"],
+    ["<AgentTaskBox slug={slug} agent={agent} />", "<AgentTaskBox slug={slug} on={on} agent={agent} />"],
+    // The most is said beside the box (desk/portal/live/agents.py, MAX_CAP).
+    ['disabled={disabled || parsed === "bad" || parsed === cap}', 'disabled={disabled || parsed === "bad" || parsed === cap || (parsed !== null && parsed > 10_000_000)}'],
+    ["          Save cap\n        </button>\n", '          Save cap\n        </button>\n        <span className="text-[12.5px] text-muted">At most 100,000 dollars a month.</span>\n'],
     // Fixed in the demo: the agent that answers customers keeps its drafts.
     ['              {tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}\n', ""],
     ['import { EmailDraftGrant } from "./EmailDraftsPanel";\n', ""],
@@ -203,10 +219,13 @@ export const WORDS = {
   "components/ProjectSetup.tsx": [["Claude reviews each result on your own key: it", "It reads each result: it"]],
   // Codes the demo's server also sends when a chain cannot start.
   "components/ChainsSection.tsx": [
+    ['import { notDone } from "../outerSignIn";', `import { whyNoRun } from "${OURS}/whyNot";\nimport { notDone } from "../outerSignIn";`],
+    ["export function ChainsSection({ slug, agents, pollMs = POLL_MS, onRefresh }: Props) {", "export function ChainsSection({ slug, agents, on = true, pollMs = POLL_MS, onRefresh }: Props & { on?: boolean }) {"],
+    ["                  may={may}\n", "                  may={{ ...may, why: whyNoRun(slug, chain.steps, agents, on) }}\n"],
     ["change: loaded.data.may_change }", `change: loaded.data.may_change && ${LIVE} }`],
     ["{!on && may.change && (", "{!on && may.pause && ("],
-    ["className={BTN_PRIMARY} disabled={busy} aria-label={`Run now: ${chain.name}`}", "className={BTN_PRIMARY} disabled={busy || !may.change} aria-label={`Run now: ${chain.name}`}"],
-    ["              </>\n            )}\n          </div>\n        )\n      )}\n    </article>", `              </>\n            )}\n            {!may.change && <p className="basis-full text-[12.5px] text-muted">${RUNS_NOT}</p>}\n          </div>\n        )\n      )}\n    </article>`],
+    ["className={BTN_PRIMARY} disabled={busy} aria-label={`Run now: ${chain.name}`}", "className={BTN_PRIMARY} disabled={busy || may.why !== null} aria-label={`Run now: ${chain.name}`}"],
+    ["              </>\n            )}\n          </div>\n        )\n      )}\n    </article>", `              </>\n            )}\n            {on && may.why !== null && <p className="basis-full text-[12.5px] text-muted">{may.why}</p>}\n          </div>\n        )\n      )}\n    </article>`],
     [
       '  "run.agent_off": "An agent in this chain is switched off. Switch it on first.",',
       '  "run.agent_off": "An agent in this chain is switched off. Switch it on first.",\n  "run.workspace_off": "This project\'s agents are switched off. Switch them on above first.",\n  "run.workspace_cap_used": "The spending limit is used up, so nothing was started. What is already done stays.",\n  "run.agent_cap_used": "An agent\'s monthly cap is used up. Raise it on the agent\'s page first.",\n  "run.no_workspace_cap": "Set a monthly cap for this project first.",\n  "run.no_agent_cap": "Set a monthly cap for each agent in this chain first.",\n  "run.no_agent": "An agent in this chain is not in this project any more.",\n  "run.busy": "The agents are at work. Try again when they are done.",',
@@ -252,10 +271,10 @@ export const WORDS = {
       '"bridge.not_a_folder": "That is not a folder.",',
       '"bridge.not_a_folder": "That is not a folder.",\n  "bridge.demo": "This demo cannot read your computer. In your own install the Folder Bridge connects a folder here.",\n  "bridge.demo_local": "Local only needs a model on your own computer, and this demo has none. Choose Off or the demo\'s model.",',
     ],
-    // No folder of the visitor's own, and no choice that is only refused.
+    // No folder of the visitor's own, no choice that is only refused, and no Disconnect: Off does the same.
     ['          <PickForm onPick={(path, setting) => act(() => signed.pick(slug, path, setting), "Folder connected.")} />\n', ""],
     ['          {(["off", "local_only", "our_server"] as const).map((s) =>\n            s === folder.setting', '          {(slug === "desert-rose" ? (["off", "our_server"] as const) : [folder.setting]).map((s) =>\n            s === folder.setting'],
-    ["        <button\n          type=\"button\"\n          className={BUTTON_DANGER}", '        <button\n          type="button"\n          hidden={slug !== "desert-rose"}\n          className={BUTTON_DANGER}'],
+    ["        <button\n          type=\"button\"\n          className={BUTTON_DANGER}", '        <button\n          type="button"\n          hidden\n          className={BUTTON_DANGER}'],
     ['{entry.refused === "bridge.blocked_name" && entry.kind === "file" && (', "{false && ("],
     ['          <button type="button" disabled className={MODE_CHIP}>\n            Cloud (later)\n          </button>\n', ""],
     ["Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and\n        nothing outside the folder is ever read. ", "What the agents of {name} may read. In your own install you connect folders here: keys, passwords and databases\n        are blocked, and nothing outside a folder is ever read. "],

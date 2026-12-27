@@ -146,9 +146,10 @@ export function RoundActions({ setup, slim = false, children }: { setup: Setup; 
       )}
       {round.state === "done" ? (
         <>
+          {held !== null && !slim && <span className="max-w-[34ch] text-[13px] text-body">{held}</span>}
           {held === null && (
             <span className={slim ? "max-[859.98px]:hidden" : "contents"}>
-              <Action onClick={run} busy={busy} plain>
+              <Action onClick={run} busy={busy} mark="run" plain>
                 <RotateCcw className="size-4" aria-hidden="true" />
                 Run again
               </Action>

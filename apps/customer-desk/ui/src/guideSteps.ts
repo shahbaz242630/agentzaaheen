@@ -38,7 +38,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     title: "Correct a reply, keep the lesson",
-    text: "Edit two drafted replies to make them shorter, and approve and send each. Then a lesson waits: press Show me again and accept it.",
+    text: "Edit two drafted replies: make each clearly shorter, about half. Approve and send both. Then a lesson waits: press Show me again and accept it.",
     needs: ["customers"],
     go: {
       project: LIVE,
