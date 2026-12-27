@@ -253,20 +253,23 @@ def run(tx: Tx, desk_id: str, now: datetime) -> None:
     tx.run("UPDATE desks SET price_list = ? WHERE id = ?", ", ".join(compared.names) or None, desk_id)
     unread = [Problem("list", site.ROOT, "", text, name, None) for name, text in doubts]
     titles = {p.path: p.title or p.path for p in seen.values()}
-    _keep(tx, desk_id, [*unread, *links, *compared.problems], titles)
+    _keep(tx, desk_id, [*unread, *links, *compared.problems], titles, now)
     settle(tx, desk_id)
     waiting = count(tx, desk_id, "waiting")
     if waiting:
         fixes = "fix waits" if waiting == 1 else "fixes wait"
         text = f"{waiting} {fixes} for your yes. Nothing changes before it."
         tx.job_step(desk_id, JOB, now, "wait", text, by="code")
+    if left := count(tx, desk_id, "turned_down"):
+        text = f"{left} left as {'it is' if left == 1 else 'they are'}, because you turned the fix down."
+        tx.job_step(desk_id, JOB, now, "check", text, by="code")
 
 
 def _said(count: int, one: str, many: str) -> str:
     return f"{count or 'none'} {one if count == 1 else many}"
 
 
-def _keep(tx: Tx, desk_id: str, problems: Sequence[Problem], titles: dict[str, str]) -> None:
+def _keep(tx: Tx, desk_id: str, problems: Sequence[Problem], titles: dict[str, str], now: datetime) -> None:
     """Keep the findings: what still stands stays as it is, what is gone goes, what is new is added.
 
     A fix the owner turned down is not proposed again while nothing about it changed.
@@ -282,7 +285,7 @@ def _keep(tx: Tx, desk_id: str, problems: Sequence[Problem], titles: dict[str, s
         title = "Your price list" if problem.kind == "list" else titles[problem.path]
         if problem.after is not None:
             proposal_id = approvals.propose_change(
-                tx, desk_id, block=problem.block, path=problem.path, title=titles[problem.path],
+                tx, desk_id, now=now, block=problem.block, path=problem.path, title=titles[problem.path],
                 what=problem.text, before=problem.before, after=problem.after, kind=problem.kind,
             )  # fmt: skip
         tx.run(

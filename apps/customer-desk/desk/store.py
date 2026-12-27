@@ -36,7 +36,9 @@ _ADDED = (
     ("setup", "what", "TEXT"),
     ("setup", "how", "TEXT"),
     ("setup", "pillars", "TEXT NOT NULL DEFAULT '{}'"),
-    ("setup", "others", "INTEGER NOT NULL DEFAULT 0"),
+    ("setup", "samples", "TEXT NOT NULL DEFAULT '[]'"),
+    ("files", "closed", "INTEGER NOT NULL DEFAULT 0"),
+    ("proposals", "made_at", "TEXT"),
 )
 
 _SCHEMA = """
@@ -77,6 +79,7 @@ CREATE TABLE IF NOT EXISTS proposals (
     recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, action TEXT, action_order TEXT,
     facts TEXT NOT NULL, digest TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'turned_down')),
+    made_at TEXT,
     CHECK ((kind = 'reply') = (email_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS proposals_email ON proposals (desk_id, email_id);
@@ -122,7 +125,8 @@ CREATE TABLE IF NOT EXISTS setup (
     stage TEXT NOT NULL DEFAULT 'welcome'
     CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
     source TEXT, result TEXT, approved_at TEXT,
-    what TEXT, how TEXT, pillars TEXT NOT NULL DEFAULT '{}', others INTEGER NOT NULL DEFAULT 0
+    what TEXT, how TEXT, pillars TEXT NOT NULL DEFAULT '{}',
+    samples TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 CREATE TABLE IF NOT EXISTS last_run (
     desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, jobs TEXT NOT NULL,
@@ -191,7 +195,7 @@ CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, name TEXT NOT NULL,
     kind TEXT NOT NULL, text TEXT NOT NULL, size INTEGER NOT NULL, added_at TEXT NOT NULL,
     source TEXT NOT NULL, lines INTEGER NOT NULL, prices INTEGER NOT NULL, withheld INTEGER NOT NULL,
-    usable TEXT NOT NULL, words TEXT NOT NULL
+    usable TEXT NOT NULL, words TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS files_desk ON files (desk_id);
 CREATE TABLE IF NOT EXISTS list_readings (

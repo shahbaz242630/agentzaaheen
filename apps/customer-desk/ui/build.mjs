@@ -31,6 +31,8 @@ const SWAPPED = new Map(
     ["components/ConnectionDetail.tsx", "demoConnection.tsx"],
     ["components/ui/KeyDetail.tsx", "demoKeyDetail.tsx"],
     ["components/WorkspaceView.tsx", "WorkspaceView.tsx"], // follows running work
+    ["components/BoardView.tsx", "HomeView.tsx"], // after the set-up: where things stand, the areas, the team
+    ["components/AddProject.tsx", "AddProject.tsx"], // adds a sample business, nothing of the visitor's own
     ["components/homeData.ts", "homeWords.ts"], // Home in two short sentences
     ["components/FoldersPanel.tsx", "FoldersPanel.tsx"], // a place to bring a file
   ].map(([theirs, ours]) => [
@@ -42,13 +44,16 @@ const SWAPPED = new Map(
 // A few words inside a bigger file. The build stops when one is not there exactly so often, so none is lost unseen.
 const PATCHED = new Map(
   [
-    // Home opens on its projects, not on an empty page.
+    // Home opens on its projects, not on an empty page; with one business, on what waits for the owner.
     ["components/BoardView.tsx", [
-      ["useState<HomeTab | null>(null)", 'useState<HomeTab | null>("projects")'],
+      ["useState<HomeTab | null>(null)", 'useKeptTab<HomeTab | null>("home", workspaces.length > 1 ? "projects" : "outstanding")'],
       // What waits is one number everywhere, so Home counts replies and lessons too (ui/src/homeCounts.ts).
-      ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useSettings } from "../settings";'],
+      ['import { useSettings } from "../settings";', 'import { emailsAndReplies, resultsAndLessons } from "../../../customer-desk/ui/src/homeCounts";\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";\nimport { useSettings } from "../settings";'],
       ["useEach(workspaces, api.emailsWaiting)", "useEach(workspaces, emailsAndReplies)"],
       ["useEach(workspaces, readChainResults)", "useEach(workspaces, resultsAndLessons)"],
+      // Each business with its own team and what waits there (ui/src/Businesses.tsx).
+      ['import { type Added, AddProject } from "./AddProject";', 'import { Businesses } from "../../../customer-desk/ui/src/Businesses";\nimport { type Added, AddProject } from "./AddProject";'],
+      ["<ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />", "<Businesses workspaces={workspaces} agents={agents} proposals={proposals} emails={emails} chains={chains} onOpen={onOpen} />"],
       // The figures stand beside the words only where both have room; the chat takes a part of the width.
       ["min-[860px]:grid-cols-[minmax(0,1fr)_auto] min-[860px]:items-end", "min-[1400px]:grid-cols-[minmax(0,1fr)_auto] min-[1400px]:items-end"],
       ["flex-col-reverse min-[860px]:text-right", "flex-col-reverse min-[1400px]:text-right"],
@@ -56,6 +61,21 @@ const PATCHED = new Map(
     ["components/AppShell.tsx", [
       ["Signed in with Windows Hello", "Signed in to the demo"],
       ["signed in with Windows Hello", "signed in to the demo"],
+    ]],
+    // Its tabs are places in the browser's history too (ui/src/places.ts). A Connect card opens the page anew.
+    ["components/CustomizeView.tsx", [
+      ['import { useEffect, useState } from "react";', 'import { useEffect, useState } from "react";\n\nimport { LookOnly } from "../../../customer-desk/ui/src/LookOnly";\nimport { useKeptTab } from "../../../customer-desk/ui/src/places";'],
+      ["useState<Tab>(", 'useKeptTab<Tab>("customize", '],
+      ["useState<SettingsPart>(", 'useKeptTab<SettingsPart>("settings", '],
+      ["useState<Shelf>(", 'useKeptTab<Shelf>("shelf", '],
+      ['    setTab("connector");\n    setShelf("yours");\n', ""],
+      // What can only be looked at says so first, and offers no button that would be refused (ui/src/LookOnly.tsx).
+      // Uploaded plugins have a list of their own, which this number leaves out.
+      ["{counts[kind]}", '{kind === "plugin" && counts[kind] === 0 ? "" : counts[kind]}'],
+      ["<SiteAddressPanel canSign={canSign} />", "<LookOnly><SiteAddressPanel canSign={canSign} /></LookOnly>"],
+      ["<ModelHostsPanel canSign={canSign} />", "<LookOnly><ModelHostsPanel canSign={canSign} /></LookOnly>"],
+      ["<NameCheckPanel focus={focusNames} />", "<LookOnly><NameCheckPanel focus={focusNames} /></LookOnly>"],
+      ["{passkey?.enrolled === true && <YourPasskeysPanel />}\n          <MembersPanel />", "<LookOnly>{passkey?.enrolled === true && <YourPasskeysPanel />}<MembersPanel /></LookOnly>"],
     ]],
     ["components/SettingsPanel.tsx", [
       ["confirmed with Windows Hello.", "after your yes."],
@@ -66,6 +86,8 @@ const PATCHED = new Map(
     ["components/ModelHostsPanel.tsx", [
       ["found.switches && !adding ? (", "false ? ("],
       ["{adding && (", "{false && ("],
+      ["<p>Last test: {host.verdict}</p>", "<p>Last test: {verdictWords(host.verdict)}</p>"],
+      ['                disabled={busy}\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove', '                disabled\n                onChange={(event) => {\n                  if (event.target.value !== "") onMove'],
     ]],
     ["components/PublishingSetup.tsx", [
       ["{page.may_connect && !replacing && (", "{false && ("],

@@ -88,7 +88,7 @@ def test_the_demo_image_holds_only_what_it_needs() -> None:
             assert re.search(r"@sha256:[0-9a-f]{64} AS", line)
 
 
-def test_the_containers_are_closed_down_and_no_port_is_published(tmp_path: Path) -> None:
+def test_the_containers_are_closed_down_and_no_port_is_published() -> None:
     compose = yaml.safe_load((APP / "deploy" / "compose.yaml").read_text(encoding="utf-8"))
     assert set(compose["services"]) == {"app", "tunnel"}
     for service in compose["services"].values():
@@ -98,10 +98,10 @@ def test_the_containers_are_closed_down_and_no_port_is_published(tmp_path: Path)
         assert service["security_opt"] == ["no-new-privileges:true"]
     assert compose["networks"]["inside"] == {"internal": True}
     assert "environment" not in compose["services"]["app"]
-    text = compose["configs"]["desk"]["content"]
-    file = tmp_path / "desk.yaml"
-    file.write_text(re.sub(r"\$\{DESK_SITE:-([^}]*)\}", r"\1", text), encoding="utf-8")
-    settings = load_settings(file)
+    # A read-only container takes its settings only from a file; Compose refuses text written in place.
+    assert compose["configs"] == {"desk": {"file": "./desk.yaml"}}
+    settings = load_settings(APP / "deploy" / "desk.yaml")
+    assert settings.site == "https://desk.agentzaaheen.com"
     assert settings.behind_tunnel is True
     assert str(settings.key_file).replace("\\", "/") == "/run/secrets/desk_claude_key"
     limits = ("desk_usd", "day_usd", "month_usd", "desk_calls", "typed_emails")

@@ -393,6 +393,31 @@ class Story:
         """Proposals that wait for the owner."""
         return sum(1 for one in self.about.proposals if self.proposal(one)[0] == "proposed")
 
+    def yours(self) -> list[tuple[datetime, str]]:
+        """What the visitor decided here, and when."""
+        said = {
+            "sent": "You approved", "rejected": "You turned down", "proposed": "You proposed again",
+            "accepted": "You accepted the result of", "set_aside": "You set aside the result of",
+        }  # fmt: skip
+        found = [
+            (mark["at"], f"{said[mark['status']]}: {one.tool}.")
+            for one in self.about.proposals
+            if (mark := self.marks.proposals.get(self.id("proposal", one.key))) is not None
+        ]
+        found += [
+            (mark["at"], f"{said[mark['decision']]} {one.name}.")
+            for one in self.results
+            if (mark := self.marks.results.get(one.id)) is not None
+        ]
+        moved = {"active": "is on", "off": "is off", "set_aside": "was set aside", "deleted": "was deleted"}
+        found += [
+            (mark.get("moved", mark["at"]), f"Your decision about a lesson: it {moved[mark['status']]}.")
+            for mark in self.marks.lessons.values()
+        ]
+        found += [(mark["at"], "You taught an agent a lesson.") for mark in self.marks.taught]
+        found += [(mark["at"], "You wrote on Messages.") for mark in self.marks.posts]
+        return [(datetime.fromisoformat(at), text) for at, text in found]
+
     def board_did(self, since: datetime, until: datetime) -> tuple[int, int]:
         """How many results the Board accepted by itself and how often it sent one back."""
         accepted = sum(

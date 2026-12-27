@@ -7,12 +7,15 @@ import { type Choice, problemOf, readSetup, Refused, type SetupState, SignedOut,
 import { Bring } from "./SetupBring";
 import { Line, Top } from "./SetupFrame";
 import { Pillars } from "./SetupPillars";
-import { type At, keepPlace, placeOf } from "./setupPlace";
+import { backTo, goTo, leaveAll, type Spot, spotIn, stayAt, useBack } from "./places";
+import { type At, canShow, keepPlace, placeOf } from "./setupPlace";
 import { Scout } from "./SetupScout";
 import { Team } from "./SetupTeam";
 import { Welcome } from "./SetupWelcome";
 
 const LOOK_MS = 1000;
+// A step as a place in the browser's history. ``area``: the one of the five that is open.
+const spotOf = (at: At, area: string | null = null): Spot => ({ in: "setup", at, area });
 
 interface Props {
   first: SetupState;
@@ -23,6 +26,10 @@ interface Props {
 export function SetupFlow({ first, onDone, onSignedOut }: Props) {
   const [setup, setSetup] = useState(first);
   const [place, setPlace] = useState(() => placeOf(first));
+  const [area, setArea] = useState(() => {
+    const spot = spotIn("setup");
+    return place.at === "connect" && spot?.at === "connect" ? (spot.area as string | null) : null;
+  });
   const [back, setBack] = useState(false);
   const [part, setPart] = useState(0); // of the pretend upload
   const [busy, setBusy] = useState<string | null>(null);
@@ -31,12 +38,36 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
   const locked = useRef(false); // the second of two quick clicks comes before the page has drawn again
 
   const { at, choice } = place;
-  const change = useCallback((next: { at?: At; choice?: Choice }, backwards = false) => {
+  const show = useCallback((next: { at?: At; choice?: Choice }, open: string | null, backwards: boolean) => {
     setProblem(null);
     setBack(backwards);
     setPart(0);
+    setArea(open);
     setPlace((before) => ({ ...before, ...next }));
   }, []);
+  // To a step, or to one of the areas in it. Back is the browser's own Back wherever that leads to the same place.
+  const change = useCallback(
+    (next: { at?: At; choice?: Choice }, backwards = false, open: string | null = null) => {
+      if (next.at !== undefined) {
+        const spot = spotOf(next.at, open);
+        if (backwards) {
+          if (backTo(spot)) return;
+          stayAt(spot);
+        } else goTo(spot);
+      }
+      show(next, open, backwards);
+    },
+    [show],
+  );
+  useEffect(() => {
+    stayAt(spotOf(place.at, area));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the step it opens on
+  }, []);
+  useBack("setup", (spot, backwards) => {
+    if (locked.current || !canShow(spot.at, setup)) return false;
+    show({ at: spot.at }, spot.area as string | null, backwards);
+    return true;
+  });
   useEffect(() => {
     keepPlace(place);
   }, [place]);
@@ -78,7 +109,10 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
     setProblem(null);
     try {
       await work();
-      if (last) onDone();
+      if (last) {
+        leaveAll();
+        onDone();
+      }
       else setSetup(await readSetup());
       return true;
     } catch (error) {
@@ -113,15 +147,16 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
   }, [change]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
-      {at !== "welcome" && <Top busy={busy === "skip"} off={busy !== null} onSkip={at === "connect" && connected === pillars.length ? null : () => void act("skip", steps.skip, true)} />}
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-canvas"
+      onMouseDown={(event) => {
+        if (event.detail > 1) event.preventDefault(); // the second of two quick clicks marks no words
+      }}
+    >
+      {at !== "welcome" && <Top />}
       {at !== "welcome" && <Line at={at} part={parts[at]} />}
       {at === "welcome" && (
         <Welcome
-          busy={busy !== null}
-          skipping={busy === "skip"}
-          problem={problem}
-          onSkip={() => void act("skip", steps.skip, true)}
           onStart={() => {
             if (busy === null) change({ at: "bring" });
           }}
@@ -152,7 +187,7 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               documents={setup.documents}
               fresh={fresh}
               back={back}
-              busy={busy === "scout"}
+              busy={busy}
               lost={lost && working}
               problem={problem}
               onBack={() => {
@@ -162,6 +197,11 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               onAgain={() => void act("scout", steps.lookAgain)}
               onReport={() => {
                 change({ at: "team" });
+              }}
+              onByHand={() => {
+                void act("hand", () => steps.byHand(choice)).then((done) => {
+                  if (done) change({ at: "team" });
+                });
               }}
             />
           )}
@@ -187,8 +227,9 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               back={back}
               busy={busy}
               problem={problem}
-              onOpen={() => {
-                setProblem(null);
+              open={area}
+              onOpen={(id) => {
+                change({ at: "connect" }, id === null, id);
               }}
               onBack={() => {
                 change({ at: "team" }, true);

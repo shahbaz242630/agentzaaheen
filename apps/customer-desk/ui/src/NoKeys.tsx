@@ -1,7 +1,7 @@
 // Every visitor uses the same login, so no screen here may ask for a key, a token or a password. These parts take
 // the place of the ones that would.
 import { LockKeyhole, PlugZap } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import type { ModelChoice } from "../../../dashboard/src/api";
 import { BUTTON, NOTE_PLAIN } from "../../../dashboard/src/components/ui/controlStyles";
@@ -25,25 +25,32 @@ const STEPS = [
   "Say yes with your passkey. The key is sealed, and no page ever shows it again.",
 ];
 
-// In place of the dashboard's Connect wizard.
+// In place of the dashboard's Connect wizard. It opens at the top of the page, so it brings itself into sight.
 export function ConnectWizard({ onClose }: { onClose: () => void } & Record<string, unknown>) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: "center" });
+    box.current?.focus({ preventScroll: true });
+  }, []);
   return (
-    <Panel title={<KeyTitle icon={PlugZap}>Connecting a service</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
-      <NoKeyNote>
-        Not available in this demo: everybody here shares one login, so it never asks for a key or a password.
-      </NoKeyNote>
-      <p className="text-[13px] text-ink">In your own install it takes three steps:</p>
-      <ol className="flex max-w-[70ch] list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">
-        {STEPS.map((step) => (
-          <li key={step}>{step}</li>
-        ))}
-      </ol>
-      <div>
-        <button type="button" className={BUTTON} onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </Panel>
+    <div ref={box} tabIndex={-1} className="outline-none">
+      <Panel title={<KeyTitle icon={PlugZap}>How connecting works</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
+        <NoKeyNote>
+          This demo connects nothing real: everybody here shares one login, so it never asks for a key or a password.
+        </NoKeyNote>
+        <p className="text-[13px] text-ink">In your own install it takes three steps:</p>
+        <ol className="flex max-w-[70ch] list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">
+          {STEPS.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+        <div>
+          <button type="button" className={BUTTON} onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </Panel>
+    </div>
   );
 }
 

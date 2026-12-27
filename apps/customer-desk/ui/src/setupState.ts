@@ -5,7 +5,17 @@ import { z } from "zod";
 const Count = z.number().int().nonnegative();
 const Setup = z.object({
   stage: z.enum(["welcome", "scout", "team", "connections", "workspace"]),
-  others: z.boolean(), // the three sample businesses are shown
+  others: z.boolean(), // every sample business is shown
+  samples: z.array(z.object({ id: z.string(), name: z.string(), kind: z.string(), team: z.array(z.string()), added: z.boolean() })),
+  team: z.array(z.object({ area: z.string(), agent: z.string(), what: z.string(), on: z.boolean() })),
+  pillars: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      connected: z.string().nullable(), // the id of the option
+      options: z.array(z.object({ id: z.string(), name: z.string() })),
+    }),
+  ),
   round: z.object({
     state: z.enum(["never", "working", "done", "failed"]),
     step: Count,
@@ -16,19 +26,25 @@ const Setup = z.object({
     replies_waiting: Count,
     left_to_you: Count,
     website_faults: Count,
+    faults_left: Count.optional(), // of them, those still on the website
     posts_waiting: Count,
   }),
 });
 export type Setup = z.infer<typeof Setup>;
 export type Round = Setup["round"];
+export type Mate = Setup["team"][number];
+export type Area = Setup["pillars"][number];
 
 // `undefined`: not asked yet. `null`: this server has no set-up, so nothing is shown about it.
 let known: Setup | null | undefined;
 let asked = 0;
+let ended = false; // a round of this desk has ended since the page opened
 const listeners = new Set<() => void>();
 
 function tell(next: Setup | null | undefined): void {
   known = next;
+  if (next == null) ended = false;
+  else if (next.round.state === "done" || next.round.state === "failed") ended = true;
   for (const listener of listeners) listener();
 }
 
@@ -61,6 +77,12 @@ export const useSetup = () =>
     },
     () => known,
   );
+
+// Numbers and briefings show from the first round's end on, also while a later one works.
+export function useHasRun(): boolean {
+  useSetup();
+  return ended;
+}
 
 // Whether the dashboard itself is on show, not the steps before it.
 export function useInWorkspace(): boolean {

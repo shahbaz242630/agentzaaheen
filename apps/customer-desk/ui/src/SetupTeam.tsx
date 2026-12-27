@@ -25,6 +25,7 @@ interface Props {
 export function Team({ setup, back, busy, problem, onBack, onApprove }: Props) {
   const { team, suggested, scout } = setup;
   const [chosen, setChosen] = useState(() => team.filter((one) => one.on).map((one) => one.area));
+  const scouted = scout.state === "done";
   const dropped =
     scout.dropped === 0
       ? "Every quote here was found in the file by our code, word for word."
@@ -33,12 +34,12 @@ export function Team({ setup, back, busy, problem, onBack, onApprove }: Props) {
     <>
       <Body
         icon={UsersRound}
-        title="The scout suggests this team"
+        title={scouted ? "The scout suggests this team" : "Choose your team"}
         note={`${chosen.length} of ${team.length} chosen`}
         lead={scout.about ?? "Choose the agents you want. You can change this later."}
         from={back ? "back" : "next"}
         explain={[
-          dropped,
+          scouted ? dropped : "The scout did not finish, so nothing here is its advice. You choose.",
           "An agent starts only after you approve it here. You can switch it off again later.",
           "These agents really work in this demo: they read, compare and write.",
         ]}
@@ -115,9 +116,9 @@ function Why({ reason, quote, file }: { reason: string | null; quote: string | n
         </span>
       )}
       {quote !== null && (
-        <span className="mt-0.5 flex items-center gap-1.5 text-muted" title={file === null ? quote : `${file}: “${quote}”`}>
+        <span className="mt-0.5 flex items-center gap-1.5 text-muted max-[699.98px]:items-start max-[699.98px]:[&>svg]:mt-1" title={file === null ? quote : `${file}: “${quote}”`}>
           <FileText className="size-3 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 truncate">“{quote}”</span>
+          <span className="min-w-0 min-[700px]:truncate">“{quote}”</span>
           {file !== null && <span className="sr-only">From {file}</span>}
         </span>
       )}

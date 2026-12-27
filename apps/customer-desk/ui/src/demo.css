@@ -42,6 +42,13 @@
   }
 }
 
+/* A long name or tag makes no page wider than the phone. */
+@media (max-width: 859.98px) {
+  #root [role="tabpanel"] :is(section, article, li, ul, div) {
+    min-width: 0;
+  }
+}
+
 /* On a phone the demo's own lines take room too, so of the app's header only the menu stays on top. */
 @media (max-width: 859.98px) {
   #root .overflow-auto header.sticky {
@@ -54,6 +61,11 @@
     padding-top: 0.625rem;
     border-top: 1px solid var(--color-line);
   }
+}
+
+/* Pages to look at: what would only be refused is away (LookOnly). */
+.look-only :is(form, button, textarea) {
+  display: none;
 }
 
 /* The part the guide has just shown. */

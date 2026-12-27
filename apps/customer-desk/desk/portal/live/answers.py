@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from desk import files, site
+from desk import board, files, site
 from desk.portal import state
 from desk.portal.live.roles import Worker
 from desk.store import Row, Tx, strings
@@ -95,6 +95,13 @@ def _change(tx: Tx, row: Row) -> str:
     return f" With it: {plain(json.loads(offer['action'])['label'])}."
 
 
+def _unhappy(tx: Tx, row: Row) -> str:
+    """Said when the Board was not content with the reply that waits."""
+    offer = tx.one("SELECT id FROM proposals WHERE email_id = ? AND state = 'open'", row["id"])
+    said = None if offer is None else board.objection(tx, offer["id"])
+    return "" if said is None else f" The Board is not satisfied with it: {plain(said)}"
+
+
 def _inbox(tx: Tx, desk_id: str, ids: Sequence[str]) -> Outcome:
     mine = set(ids)
     rows = [
@@ -116,7 +123,7 @@ def _inbox(tx: Tx, desk_id: str, ids: Sequence[str]) -> Outcome:
         lines = [f"- {_named(row)}. {plain(' '.join(strings(row['why'])))}" for row in yours[:MAX_LISTED]]
         parts.append("**Left to you, without a reply**\n" + "\n".join(lines))
     if waiting:
-        lines = [f"- {_named(row)}.{_change(tx, row)}" for row in waiting[:MAX_LISTED]]
+        lines = [f"- {_named(row)}.{_change(tx, row)}{_unhappy(tx, row)}" for row in waiting[:MAX_LISTED]]
         parts.append("**A reply waits for your yes on Proposals**\n" + "\n".join(lines))
     if quiet:
         parts.append(f"**No answer needed:** {many(len(quiet), 'email', 'emails')}.")
@@ -145,6 +152,9 @@ def _website(tx: Tx, desk_id: str) -> Outcome:
     found = tx.all(
         "SELECT * FROM findings WHERE desk_id = ? AND state IN ('waiting', 'owner') ORDER BY rowid", desk_id
     )
+    left = tx.all(
+        "SELECT * FROM findings WHERE desk_id = ? AND state = 'turned_down' ORDER BY rowid", desk_id
+    )
     parts = [f"Read {many(len(pages), 'page', 'pages')} and followed every link on them."]
     lists = [name for name, _ in files.price_lists(tx, desk_id)]
     if lists:
@@ -158,17 +168,24 @@ def _website(tx: Tx, desk_id: str) -> Outcome:
         }
         lines = [f"- {plain(row['text'])} {said[row['state']]}" for row in found[:MAX_LISTED]]
         parts.append("**Found**\n" + "\n".join(lines))
-    else:
+    if left:
+        lines = [f"- {plain(row['text'])}" for row in left[:MAX_LISTED]]
+        parts.append("**Left as it is, because you turned the fix down**\n" + "\n".join(lines))
+    if not found and not left:
         parts.append("Nothing is wrong now.")
     sources = [f"Page: {row['title']} ({row['path']})" for row in pages] + [f"File: {name}" for name in lists]
-    title = f"{many(len(found), 'thing', 'things')} to put right" if found else "The website is in order"
+    title = "The website is in order"
+    if found:
+        title = f"{many(len(found), 'thing', 'things')} to put right"
+    elif left:
+        title = f"{many(len(left), 'thing is', 'things are')} still wrong, left as you decided"
     return Outcome([answer(title, "\n\n".join(parts), sources)])
 
 
 def _post(tx: Tx, desk_id: str, why: str) -> Outcome:
     offer = tx.one("SELECT * FROM proposals WHERE desk_id = ? AND kind = 'post' AND state = 'open'", desk_id)
     if offer is None:
-        return Outcome([answer("No new post", why)])
+        return Outcome([answer("No new post", plain(why))])
     waits = "**It waits for your yes on Proposals.** Nothing is published before."
     body = f"{plain(offer['subject'])}\n\n{offer['body']}\n\n{waits}"
     return Outcome([answer("A post is ready", body, strings(offer["facts"]))])

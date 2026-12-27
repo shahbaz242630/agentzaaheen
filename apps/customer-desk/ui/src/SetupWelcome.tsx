@@ -1,21 +1,12 @@
 // The first thing a judge sees: what this is, one button, and beside it the agents at work.
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
 import { ThemeToggle } from "../../../dashboard/src/components/ui/ThemeToggle";
-import { Problem } from "./SetupFrame";
 import { WelcomeShow } from "./WelcomeShow";
 
-interface Props {
-  busy: boolean;
-  skipping: boolean;
-  problem: string | null;
-  onStart: () => void;
-  onSkip: () => void;
-}
-
-export function Welcome({ busy, skipping, problem, onStart, onSkip }: Props) {
+export function Welcome({ onStart }: { onStart: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
@@ -37,15 +28,10 @@ export function Welcome({ busy, skipping, problem, onStart, onSkip }: Props) {
             payments and subscriptions, 24/7.
           </p>
           <p>Nothing goes out without your approval.</p>
-          {problem !== null && <Problem>{problem}</Problem>}
           <div className="w-acts">
-            <button type="button" className="w-go" aria-disabled={busy} onClick={onStart}>
+            <button type="button" className="w-go" onClick={onStart}>
               Start set-up
               <ArrowRight aria-hidden="true" />
-            </button>
-            <button type="button" className="w-skip" aria-disabled={busy} onClick={onSkip}>
-              {skipping && <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-              {skipping ? "Setting it up…" : "Skip, set it up for me"}
             </button>
           </div>
         </div>

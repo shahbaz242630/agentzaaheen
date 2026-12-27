@@ -316,7 +316,7 @@
    "switches": true,
    "hosts": [
     {
-     "label": "claude",
+     "label": "sample-claude",
      "kind": "anthropic",
      "host": "api.anthropic.com",
      "trust": "cloud",
@@ -337,7 +337,7 @@
      "imported": false
     },
     {
-     "label": "office-server",
+     "label": "sample-office-server",
      "kind": "openai_compatible",
      "host": "models.office.example",
      "trust": "private",
@@ -360,7 +360,7 @@
      "imported": false
     },
     {
-     "label": "office-search",
+     "label": "sample-office-search",
      "kind": "searxng",
      "host": "search.office.example",
      "trust": "private",

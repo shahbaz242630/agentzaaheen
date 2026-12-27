@@ -5,29 +5,23 @@ import { useEffect, useState } from "react";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
 import { restartGuide, showGuide, useGuide } from "./guideState";
 import { Modal } from "./Modal";
+import { forgetPlaces } from "./places";
+import { useScripted } from "./scripted";
 import { forgetPlace } from "./setupPlace";
 import { setSignedIn, useSettingUp, useSignedIn } from "./signedIn";
 import { WhatWorks } from "./WhatWorks";
 
-const SMALL = `${BUTTON_GHOST} min-h-8 whitespace-nowrap max-[859.98px]:min-h-9 max-[859.98px]:px-2 max-[859.98px]:[&_svg]:hidden`;
+const SMALL = `${BUTTON_GHOST} min-h-8 whitespace-nowrap max-[859.98px]:min-h-8 max-[859.98px]:px-2 max-[859.98px]:[&_svg]:hidden`;
 
 export function DemoBar() {
   const signedIn = useSignedIn();
   const settingUp = useSettingUp(); // the guide is about the dashboard, so it waits until that is open
   const guide = useGuide();
-  const [scripted, setScripted] = useState(false);
+  const scripted = useScripted();
   const [open, setOpen] = useState<"works" | "again" | null>(null);
 
   useEffect(() => {
     let live = true;
-    void fetch("/api/demo")
-      .then((answer) => answer.json())
-      .then(
-        (told: { scripted?: boolean }) => {
-          if (live) setScripted(told.scripted === true);
-        },
-        () => undefined, // the page itself says when the demo cannot be reached
-      );
     void fetch("/api/session")
       .then((answer) => answer.json())
       .then(
@@ -47,11 +41,16 @@ export function DemoBar() {
   return (
     <aside
       aria-label="About this demo"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line-strong bg-raised px-4 py-1.5 text-[12.5px] text-body"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line-strong bg-raised px-4 py-1.5 max-[859.98px]:py-1 text-[12.5px] text-body"
     >
       <p className="min-w-0 flex-1 basis-56">
         <strong className="font-semibold text-ink">This is a demo with made-up data.</strong>{" "}
-        {scripted && <span className="text-ink">Its answers are scripted, not a real AI.</span>}
+        {scripted && (
+          <span className="text-ink">
+            <span className="max-[859.98px]:hidden">Its answers are scripted, not a real AI.</span>
+            <span className="min-[860px]:hidden">Scripted answers.</span>
+          </span>
+        )}
       </p>
       {signedIn && (
         <div className="flex gap-2">
@@ -108,6 +107,7 @@ function StartAgain({ onClose }: { onClose: () => void }) {
       if (answer.ok || answer.status === 401) {
         restartGuide();
         forgetPlace();
+        forgetPlaces();
         window.location.reload(); // 401: the demo ended meanwhile, and the page then asks to sign in
         return;
       }

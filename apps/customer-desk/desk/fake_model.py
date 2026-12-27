@@ -20,6 +20,7 @@ from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from desk import columns
 from desk.advice import SHORT
 from desk.board import SYSTEM as BOARD_SYSTEM
+from desk.chat import MAX_ANSWER
 from desk.chat import SYSTEM as CHAT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
 from desk.list_reader import SYSTEM as LIST_SYSTEM
@@ -52,6 +53,47 @@ _POST: Mapping[str, object] = {
     ),
     "facts_used": ["policy:gifts", "policy:products", "policy:opening hours"],
 }
+# What it writes when that one is published already.
+_NEXT_POSTS: tuple[Mapping[str, object], ...] = (
+    {
+        "title": "How delivery works",
+        "text": (
+            "Delivery takes 2 working days in the city and 3 to 5 elsewhere in the country, with none on "
+            "Sunday. It costs 20 dirhams, and is free for orders over 200 dirhams. Do you need another day? "
+            "Write to us before your order is sent, and we look at it together. You can also collect your "
+            "order from Monday to Saturday, 9:00 to 18:00."
+        ),
+        "facts_used": ["policy:delivery", "policy:changes", "policy:opening hours"],
+    },
+    {
+        "title": "Buying for a hotel or an office",
+        "text": (
+            "Do you need many pieces of one item? Wholesale starts at 50 pieces. That can be candles, lamps, "
+            "ceramics or cushions. Write to us with the item, the size and the number of pieces. A person "
+            "at the shop looks at it and sends you the trade price. We are open from Monday to Saturday, "
+            "9:00 to 18:00."
+        ),
+        "facts_used": ["policy:wholesale", "policy:products", "policy:money", "policy:opening hours"],
+    },
+    {
+        "title": "Changed your mind? Send it back",
+        "text": (
+            "Is something not right for your home? An unused item in its box can come back within 14 days. "
+            "Food is different: it can only come back if it arrived faulty. Write to us with your order "
+            "number and what you want to send back, and a person at the shop tells you what to do next."
+        ),
+        "facts_used": ["policy:returns"],
+    },
+    {
+        "title": "Collect your order yourself",
+        "text": (
+            "You do not have to wait at home for a delivery. Order what you like and collect it at the shop, "
+            "from Monday to Saturday between 9:00 and 18:00. We are closed on Sunday. Tell us if it is a "
+            "present: gift wrap and a handwritten card are free on request."
+        ),
+        "facts_used": ["policy:opening hours", "policy:gifts"],
+    },
+)
 # The first try: true, so the code checks pass it, but it tells a customer nothing.
 _WEAK_POST: Mapping[str, object] = {
     "title": "News from our shop",
@@ -95,7 +137,7 @@ class FakeClaude(httpx.AsyncBaseTransport):
         elif system == LIST_SYSTEM:
             answer = _columns(messages[0]["content"])
         elif system.startswith(CONTENT_SYSTEM):
-            answer = _WEAK_POST if len(messages) == 1 else _POST
+            answer = _WEAK_POST if len(messages) == 1 else _post(messages[0]["content"])
         else:
             answer = _sorted(messages[0]["content"]) if sorting else _next(messages, short=SHORT in system)
         text = json.dumps(answer)
@@ -103,6 +145,14 @@ class FakeClaude(httpx.AsyncBaseTransport):
         usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
         reply = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
         return httpx.Response(200, json=reply)
+
+
+def _post(asked: str) -> Mapping[str, object]:
+    """The first scripted post that was neither published nor turned down."""
+    gone = " ".join(
+        re.findall(r"^Titles (?:already published|the owner turned down).*$", asked, re.MULTILINE)
+    )
+    return next((post for post in (_POST, *_NEXT_POSTS) if str(post["title"]) not in gone), _POST)
 
 
 def _judged(asked: str) -> Mapping[str, object]:
@@ -140,6 +190,59 @@ def _columns(asked: str) -> Mapping[str, object]:
     }  # fmt: skip
 
 
+def _fact(asked: str, name: str) -> str:
+    """The words of the fact with this id; empty without it."""
+    found = re.search(rf"^\[{re.escape(name)}\] (.*)$", asked, re.MULTILINE)
+    return found[1] if found else ""
+
+
+def _looked_up(wish: str, asked: str) -> Mapping[str, object] | None:
+    """The questions the page suggests, answered with the facts themselves: here, or for every business."""
+    samples = re.findall(r"^\[([a-z][a-z-]*):waiting\] ", asked, re.MULTILINE)
+    if "yesterday" in wish:
+        names, none = ["yesterday", *(f"{one}:yesterday" for one in samples)], "Nothing is written down."
+    elif "escalated" in wish:
+        names, none = ["waiting", *(f"{one}:waiting" for one in samples)], "Nothing waits for you."
+    elif "revenue" in wish:
+        names = ["connected:payments", *(f"{one}:revenue" for one in samples)]
+        none = "No payments are connected here, so I have no number for it."
+    elif "first" in wish and (samples or "has not run yet" in _fact(asked, "work")):
+        return _first(asked, samples)
+    else:
+        return None
+    told = _joined(asked, names, none)
+    if samples and "waiting" in names and _fact(asked, "waiting"):  # that fact does not name its business
+        told = {**told, "text": f"{SHOP_NAME}. {told['text']}"}
+    return told
+
+
+def _joined(asked: str, names: Sequence[str], none: str) -> Mapping[str, object]:
+    """These facts one after the other, as many as an answer has room for."""
+    parts, used = list[str](), list[str]()
+    for name in names:
+        fact = _fact(asked, name)
+        if fact and sum(len(part) + 1 for part in parts) + len(fact) <= MAX_ANSWER:
+            parts.append(fact)
+            used.append(name)
+    return {"do": "answer", "text": "\n".join(parts) or none, "used": used}
+
+
+def _first(asked: str, samples: Sequence[str]) -> Mapping[str, object]:
+    """Which business needs the owner first: the one that works, then the samples that need a look."""
+    work, look = _fact(asked, "work"), [one for one in samples if _fact(asked, one).endswith("needs a look.")]
+    if not work:  # inside a sample
+        return _joined(asked, [f"{one}:waiting" for one in samples], "Nothing waits for you.")
+    first = f"{SHOP_NAME} first. {_fact(asked, 'waiting')}"
+    if "has not run yet" in work:
+        first = (
+            f"{SHOP_NAME} first: its agents have not run yet, so nobody has sorted the emails. Press Run now."
+        )
+    then = " ".join(_fact(asked, f"{one}:waiting") for one in look)
+    text = f"{first}\nThen this one needs a look too. {then}" if look else first
+    used = ["work", "waiting", *(f"{one}:waiting" for one in look)]
+    return {"do": "answer", "text": text, "used": used}
+
+
 def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return per question
     """The starter questions the scripted chat knows, and one wish."""
     wish = plain_text(asked.rpartition("The owner says now:")[2])
@@ -151,6 +254,8 @@ def _chatted(asked: str) -> Mapping[str, object]:  # noqa: PLR0911  # one return
     if "will you do" in wish:
         text = "I read the inbox, check the website, write a post and then the report. It waits for your yes."
         return {"do": "answer", "text": text, "used": ["work"]}
+    if (told := _looked_up(wish, asked)) is not None:
+        return told
     cost = re.search(r"cost (USD [\d.]+|less than USD [\d.]+)", asked)
     if "cost" in wish and cost:
         return {"do": "answer", "text": f"The work so far cost {cost[1]}.", "used": ["cost"]}
@@ -186,7 +291,7 @@ def _looked(documents: str) -> Mapping[str, object]:
 
     wait = said("Emails wait until one of you has time.", "wait until one of us has time")
     old = said("Prices on the website are sometimes old.", "prices on it are sometimes old")
-    news = said("The website has had no news for months.", "not written any news for the website")
+    news = said("The website has had no news for months.", "not written any news")
     hour = said("You lose an hour every day finding out what happened.", "Every day I spend an hour")
     return {
         "clear": True,
@@ -237,7 +342,8 @@ def _next(messages: Sequence[Mapping[str, str]], *, short: bool) -> Mapping[str,
         if asked:
             return {"next": "look_up", "lookups": asked[:3]}
         return {"next": "owner", "reason": "The scripted model does not know this question."}
-    return _drafted(email, messages[-1]["content"], short=short)
+    told = [m["content"] for m in messages if m["role"] == "user" and m["content"].startswith("Found:")]
+    return _drafted(email, told[-1] if told else "", short=short)  # also when the Board sent a draft back
 
 
 def _drafted(email: str, found: str, *, short: bool) -> Mapping[str, object]:

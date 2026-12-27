@@ -178,7 +178,8 @@ def test_a_lesson_about_writing_lowers_no_level_and_skips_no_check() -> None:
 def test_posts_teach_the_writer_of_posts_only() -> None:
     long = "Gift wrap is free on request. A handwritten card is free too, and we help you choose one."
     made = {"title": "Wrapped", "text": long, "facts_used": ["policy:gifts"]}
-    claude = Claude(turns=[made])
+    others = [{**made, "title": f"Wrapped {word}", "text": f"{long} {word}."} for word in ("Gladly", "Truly")]
+    claude = Claude(turns=[made, *others])  # the same one again would be refused: it was turned down
     with running(claude) as world:
         me = world.visitor()
         for _ in range(2):

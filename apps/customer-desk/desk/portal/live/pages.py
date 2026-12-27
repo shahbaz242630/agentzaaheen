@@ -27,6 +27,7 @@ from desk.portal.live.waits import waits
 from desk.portal.samples import LIVE
 from desk.portal.samples.shapes import card, count, entry, metric, money
 from desk.portal.samples.shapes import project as _project
+from desk.report import LEFT
 from desk.store import Tx, stamp
 from desk.words import SHOP_ZONE, cleaned
 from desk.world import Mine, W
@@ -55,6 +56,7 @@ def _numbers(tx: Tx, desk_id: str) -> dict[str, int]:
         "lessons": number("lessons", "state = 'proposed'"), "sent": number("outbox", "1"),
         "pages": number("site_pages", "status IS NOT NULL"),
         "found": number("findings", "state IN ('waiting', 'owner')"),
+        "left": number("findings", "state = 'turned_down'"),
         "fixed": number("findings", "state = 'fixed'"), "published": number("site_posts", "1"),
     }  # fmt: skip
 
@@ -62,7 +64,8 @@ def _numbers(tx: Tx, desk_id: str) -> dict[str, int]:
 def project(tx: Tx, desk_id: str, now: datetime) -> Json:
     """Its line in the menu."""
     del now
-    look = waits(tx, desk_id).total or _numbers(tx, desk_id)["found"]
+    n = _numbers(tx, desk_id)
+    look = waits(tx, desk_id).total or n["found"] or n["left"]  # a fault the owner left is still a fault
     return _project(LIVE, NAME, "Homeware trader, 5 people", "warn" if look else "ok")
 
 
@@ -74,6 +77,19 @@ def _last(tx: Tx, desk_id: str, job: str) -> datetime | None:
 def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     """Its Overview: the agents' real work first, then the samples the set-up connected."""
     return [*_work_cards(tx, desk_id, now), *connected.cards(tx, desk_id, now)]
+
+
+def _faults(tx: Tx, desk_id: str) -> list[Json]:
+    """What is wrong on the website now, with what the owner left as it is."""
+    rows = tx.all(
+        "SELECT text, state FROM findings WHERE desk_id = ? AND state != 'fixed' "
+        "ORDER BY state = 'turned_down', rowid LIMIT 4",
+        desk_id,
+    )
+    return [
+        entry(f"{row['text']} {LEFT}" if row["state"] == "turned_down" else row["text"], "warn")
+        for row in rows
+    ]
 
 
 def _work_cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
@@ -90,12 +106,7 @@ def _work_cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
         inbox.append(entry(f"{many(n['new'], 'email', 'emails')} not sorted yet.", "warn"))
     if n["drafts"]:
         inbox.append(entry(f"{many(n['drafts'], 'reply waits', 'replies wait')} for your yes.", "info"))
-    findings = tx.all(
-        "SELECT text, state FROM findings WHERE desk_id = ? AND state IN ('waiting', 'owner') "
-        "ORDER BY rowid LIMIT 4",
-        desk_id,
-    )  # fmt: skip
-    website = [entry(row["text"], "warn") for row in findings]
+    website = _faults(tx, desk_id)
     if not website:
         never = _last(tx, desk_id, "website") is None
         website = [
@@ -115,13 +126,14 @@ def _work_cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
         *([metric("Jobs done", count(done)), ready] if done else [ready, metric("Jobs done", count(0))]),
         metric("Waiting for your yes", count(wait.on_proposals)),
         metric("Sent back by the Board", count(back)),
-        metric("Spent", money(team.cents(used.micro), "USD"), f"{used.calls} AI calls"),
+        metric("Spent", money(team.cents(used.micro), "USD"), many(used.calls, "AI call", "AI calls")),
     ], minutes=1)  # fmt: skip
     return [  # the first number of the first card is the business's headline on Home
         team_card,
         card(now, WEBSITE_CARD, "Website", "Website check", [
             metric("Pages read", count(n["pages"])), metric("To put right", count(n["found"])),
             metric("Put right", count(n["fixed"])),
+            *([metric("Left as it is", count(n["left"]))] if n["left"] else []),
         ], *website, minutes=minutes("website")),
         card(now, "content", "Content", "Content Writer", [
             metric("Posts published", count(n["published"])),
@@ -139,6 +151,12 @@ def _work_cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
 
 def _today(now: datetime) -> date:
     return now.astimezone(SHOP_ZONE).date()
+
+
+def _came_on(tx: Tx, desk_id: str, day: date) -> int:
+    """How many emails came on a day."""
+    rows = tx.all("SELECT received_at FROM emails WHERE desk_id = ?", desk_id)
+    return sum(_today(datetime.fromisoformat(row["received_at"])) == day for row in rows)
 
 
 def _report(tx: Tx, desk_id: str) -> Json | None:
@@ -185,7 +203,8 @@ def summary(tx: Tx, desk_id: str, now: datetime) -> Json | None:
             "scout": None, "board": None,
             "inbox": {
                 "severe": levels["L4"], "high": levels["L3"], "other": read - levels["L3"] - levels["L4"],
-                "drafts": n["drafts"], "new": n["emails"], "waiting": wait.emails, "reconnect": 0,
+                "drafts": n["drafts"], "new": _came_on(tx, desk_id, _today(made)),
+                "waiting": wait.emails, "reconnect": 0,
                 "held": False,
             },
         },
@@ -272,12 +291,9 @@ def _day_routes(app: FastAPI) -> None:
             return {"connected": True, "day": wanted.isoformat(), "changes": changes(tx, mine, wanted)}
 
     @app.get(f"{HERE}/profile")
-    async def profile(mine: Mine) -> Json:
-        del mine
-        return {
-            "state": "no_repo", "repo": None, "branch": None, "languages": [], "providers": [],
-            "changed_at": None, "checked_at": None, "reason": None,
-        }  # fmt: skip
+    async def profile(mine: Mine, world: W) -> Json:
+        with world.store.tx() as tx:
+            return connected.profile(tx, mine, world.clock())
 
     @app.post(f"{HERE}/archive")
     @app.post(f"{HERE}/archive/options")

@@ -33,6 +33,23 @@ def metric(label: str, value: Json, detail: str | None = None) -> Json:
     return {"label": label, "value": value, "detail": detail}
 
 
+def figure(value: Json) -> str:
+    """An amount in words."""
+    if value["kind"] == "money":
+        return f"{value['currency']} {value['minor'] / 100:,.2f}"
+    if value["kind"] == "percent":
+        return f"{value['basis_points'] / 100:g}%"
+    return str(value.get("value", "not known"))
+
+
+def figures(metrics: list[Json]) -> str:
+    """A card's numbers in one line."""
+    return "; ".join(
+        f"{m['label']}: {figure(m['value'])}{' (' + m['detail'] + ')' if m['detail'] else ''}"
+        for m in metrics
+    )
+
+
 def entry(text: str, tone: str = "info", at: str | None = None) -> Json:
     """One line on a card. ``tone``: ok, info, warn or alert."""
     return {"text": text, "tone": tone, "at": at}

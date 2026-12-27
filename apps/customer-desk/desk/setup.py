@@ -1,7 +1,8 @@
 """The journey from sign-in to the workspace, stored per desk: source, scout, team, connections.
 
 Nothing runs before the workspace: the owner approves a team, the first yes, connects the five pillars and
-finishes, or skips to the ready sample set-up. What they chose is then what the agent may do: a job whose
+finishes. (``skip`` jumps to a ready set-up: tests and tools use it, no page offers it.)
+What they chose is then what the agent may do: a job whose
 area or connection is off does not run. A finished set-up stays as it is until the desk starts again, so
 these steps, which ask for no second yes, are no way round the yes the workspace asks for.
 
@@ -27,7 +28,7 @@ from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, stamp
 
-OWN = "desert-rose"  # the business the agents work for; the other three are samples to look at
+OWN = "desert-rose"  # the business the agents work for; the others are samples to look at
 PRICE_LIST = "price_list"  # on exactly when a file with prices is on the desk
 _NEEDS = {"inbox": "mailbox", "website": "website"}  # job -> the connection it works on
 NOTHING_FOUND = "Nothing in what you brought points to this."
@@ -56,6 +57,13 @@ class SetupError(Exception):
     def __init__(self, code: str, status: int = 409) -> None:
         super().__init__(code)
         self.code, self.status = code, status
+
+
+# Each area by its agent's title on the pages (``portal.live.roles``, which imports this module's users).
+_AGENT = {
+    "customers": "Customer Support", "website": "Website Monitor", "marketing": "Content Writer",
+    "analytics": "Head of Operations",
+}  # fmt: skip
 
 
 def fill(tx: Tx, desk_id: str) -> None:
@@ -154,6 +162,14 @@ def scouted(
     )
 
 
+def by_hand(tx: Tx, desk_id: str, now: datetime) -> None:
+    """The way on when the scout cannot finish: every agent that works here, and the owner chooses."""
+    _still_open(tx, desk_id)
+    tx.run("UPDATE team SET is_on = 1, reason = NULL, quote = NULL, file = NULL WHERE desk_id = ?", desk_id)
+    tx.run("UPDATE setup SET stage = 'team', result = NULL, approved_at = NULL WHERE desk_id = ?", desk_id)
+    tx.history(desk_id, now, "you", "You went on without the scout, to choose the team yourself.")
+
+
 def approve_team(tx: Tx, desk_id: str, areas: list[str], now: datetime) -> None:
     """The first yes: exactly these areas are the team."""
     if not areas or set(areas) - set(WORKING_AREAS):
@@ -168,7 +184,7 @@ def approve_team(tx: Tx, desk_id: str, areas: list[str], now: datetime) -> None:
         stamp(now),
         desk_id,
     )
-    chosen = ", ".join(area for area in WORKING_AREAS if area in areas)
+    chosen = ", ".join(_AGENT[area] for area in WORKING_AREAS if area in areas)
     tx.history(desk_id, now, "you", f"You approved your team: {chosen}.")
 
 
@@ -259,19 +275,23 @@ def skip(tx: Tx, desk_id: str, now: datetime) -> None:
     tx.history(desk_id, now, "you", "You skipped to the workspace, with the sample set-up.")
 
 
-def show_others(tx: Tx, desk_id: str, now: datetime) -> None:
-    """Show the three sample businesses too, for as long as this desk lasts."""
-    row = _row(tx, desk_id)
-    if row["stage"] != "workspace":
+def add_samples(tx: Tx, desk_id: str, wanted: dict[str, str], now: datetime) -> None:
+    """Show these sample businesses (id and name) for as long as this desk lasts. One already there stays."""
+    if _row(tx, desk_id)["stage"] != "workspace":
         raise SetupError("setup.unfinished")
-    if not row["others"]:
-        tx.run("UPDATE setup SET others = 1 WHERE desk_id = ?", desk_id)
-        tx.history(desk_id, now, "you", "You added three sample businesses to look at.")
+    shown = samples_of(tx, desk_id)
+    new = [slug for slug in wanted if slug not in shown]
+    if not new:
+        return
+    tx.run("UPDATE setup SET samples = ? WHERE desk_id = ?", json.dumps([*shown, *new]), desk_id)
+    names = ", ".join(wanted[slug] for slug in new)
+    kind = "a sample business" if len(new) == 1 else f"{len(new)} sample businesses"
+    tx.history(desk_id, now, "you", f"You added {kind} to look at: {names}.")
 
 
-def others_shown(tx: Tx, desk_id: str) -> bool:
-    """Whether this desk shows the three sample businesses."""
-    return bool(tx.number("SELECT others FROM setup WHERE desk_id = ?", desk_id))
+def samples_of(tx: Tx, desk_id: str) -> tuple[str, ...]:
+    """The sample businesses this desk shows, in the order they were added."""
+    return tuple(json.loads(_row(tx, desk_id)["samples"]))
 
 
 def is_on(tx: Tx, desk_id: str, connection: str) -> bool:

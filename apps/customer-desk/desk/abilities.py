@@ -125,6 +125,7 @@ CONNECTIONS: tuple[Item, ...] = (
     _ours("supabase", "Supabase", "Reads the health of an app's database.", "Is the database answering?"),
     _ours("stripe", "Stripe", "Reads payments and subscriptions.", "What came in this week."),
     _ours("paddle", "Paddle", "Reads payments and subscriptions.", "Who cancelled, and how many renewed."),
+    _ours("revenuecat", "RevenueCat", "Reads the subscriptions of an app.", "How many subscribers it has."),
     _ours("uptime", "Uptime", "Asks your addresses whether they answer.", "The app was away for 4 minutes."),
     _ours("health_checks", "Health checks", "Notices when a job stops reporting.", "The backup did not run."),
     Item("vercel", "Vercel", "planned", "Reads deployments.", "Which release is live, and since when."),
@@ -157,7 +158,7 @@ class Pillar:
     turns_on: str | None = None  # the connection the agents then really use; without one: sample numbers
 
 
-_CUSTOMIZE = "In your own install, open Customize, then Connectors, and choose"
+_CUSTOMIZE = "Open Customize, then Connectors, and choose"
 _LAST = "Agent Zaaheen tests it, and only then shows it as connected."
 
 PILLARS: tuple[Pillar, ...] = (
@@ -211,7 +212,7 @@ PILLARS: tuple[Pillar, ...] = (
         "content", "Content", "What you publish.",
         (
             Option("website", "Website", "Reads your pages, and prepares fixes and news.", (
-                "In your own install, connect the GitHub repository your website is kept in.",
+                "Connect the GitHub repository your website is kept in.",
                 "The agents read the pages and compare them with your own price list.",
                 "A fix or a post is a proposal: it goes on the website only after your yes.",
             )),
@@ -286,6 +287,7 @@ ABILITIES: tuple[Ability, ...] = (
     Ability("supabase", "Supabase", "being_built", "Watches the health of an app's database."),
     Ability("stripe", "Stripe", "being_built", "Reads payments, refunds and subscriptions."),
     Ability("paddle", "Paddle", "being_built", "Reads payments, refunds and subscriptions."),
+    Ability("revenuecat", "RevenueCat", "being_built", "Reads the subscriptions of an app."),
     Ability("uptime", "Uptime", "being_built", "Asks your addresses if they answer, and tells you when not."),
     Ability("health_checks", "Health checks", "being_built", "Notices when a regular job stops reporting."),
     Ability("code_review", "Code review", "being_built",

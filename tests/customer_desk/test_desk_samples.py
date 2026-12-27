@@ -38,12 +38,13 @@ from agentzaaheen.core.api.emails_waiting import EmailsWaitingOut
 from agentzaaheen.core.api.summary import MAX_METRICS, DailySummary, first_line
 from agentzaaheen.core.registry.roles import load_roles
 from desk.portal import live
+from desk.portal.chat import sample_facts
 from desk.portal.samples import LIVE, SAMPLES, Sample
 from desk.portal.samples import views as sample_views
 from desk.portal.samples.parts import Business
 from desk.portal.samples.roles import ROLES, SHARED
 from desk.portal.samples.story import QUIET_RUNS, Story
-from tests.customer_desk.world import Clock, Visitor, World, running
+from tests.customer_desk.world import NOON, Claude, Clock, Visitor, World, running
 
 SLUGS = tuple(SAMPLES)
 READS: dict[str, Any] = {
@@ -145,6 +146,20 @@ def test_every_answer_has_the_platforms_shape(moment: datetime) -> None:
             shaped(timeline.BoardActivityOut, me.get(f"activity?day={day}"))
 
 
+@pytest.mark.parametrize("slug", SLUGS)
+def test_the_chat_names_every_task_it_counts_and_every_business_without_payments(slug: str) -> None:
+    with running(Claude(), first_page=False) as world:
+        me = world.visitor()
+        assert me.post("setup/others").status_code == 204
+        with world.store.tx() as tx:
+            (desk_id,) = (row["id"] for row in tx.all("SELECT id FROM desks"))
+            facts = {one.id: one.text for one in sample_facts(tx, desk_id, slug, NOON)}
+    said = facts[f"{slug}:yesterday"]
+    counted = re.search(r"finished (\d+) task", said)
+    assert counted is None or said.partition("task")[2].count(": ") >= int(counted[1])
+    assert ("no payments connected" in facts[f"{slug}:revenue"]) == (slug == "clearwater")
+
+
 @pytest.mark.parametrize("moment", MOMENTS, ids=lambda m: f"{m:%m-%d-%H%M}")
 @pytest.mark.parametrize("slug", SLUGS)
 def test_a_story_holds_together(slug: str, moment: datetime) -> None:
@@ -180,6 +195,18 @@ def test_summaries_are_worded_and_judged_as_the_platform_does(me: Visitor, slug:
         assert all(len(source.metrics) <= MAX_METRICS for source in summary.sources)
 
 
+def waits_for_owner(me: Visitor, slug: str) -> int:
+    """What the project's own head adds up: proposals, results, lessons and the agents' questions."""
+    learned = me.post(path(slug, "lessons/read")).json()["lessons"]
+    last: dict[str, dict[str, Any]] = {}
+    for one in me.get(path(slug, "board"))["messages"]:  # the newest first
+        last.setdefault(one["thread_id"], one)
+    asks = [one for one in last.values() if one["author"] == "agent" and one["kind"] == "request"]
+    candidates = [one for one in learned if one["status"] == "candidate"]
+    results = int(me.get(path(slug, "chain-results"))["undecided"])
+    return len(waiting(me, slug)) + results + len(candidates) + len(asks)
+
+
 def test_every_page_says_the_same_numbers(me: Visitor) -> None:
     home = {one["id"]: one for one in me.get("workspaces")}
     bell = Counter(one["workspace"] for one in me.get("notifications")["items"])
@@ -195,7 +222,7 @@ def test_every_page_says_the_same_numbers(me: Visitor) -> None:
         assert results["undecided"] == len(waiting)
         the_board = next(card for card in detail["cards"] if card["id"] == "board")
         numbers = {m["label"]: m["value"]["value"] for m in the_board["metrics"]}
-        assert numbers["Waiting for you"] == len(waiting)
+        assert numbers["Waiting for you"] == waits_for_owner(me, slug)
         tasks = [
             task
             for one in found["agents"]
@@ -368,7 +395,7 @@ def test_a_result_is_decided_once_and_the_counts_follow(me: Visitor, slug: str, 
     assert told.undecided == found["undecided"] - 1
     assert me.post(at, {"decision": decision}).json()["detail"] == "chain_result.decided"
     card = next(c for c in me.get(f"workspaces/{slug}")["cards"] if c["id"] == "board")
-    assert card["metrics"][2]["value"]["value"] == told.undecided
+    assert card["metrics"][2]["value"]["value"] == waits_for_owner(me, slug)
 
 
 @pytest.mark.parametrize("slug", SLUGS)
@@ -382,7 +409,7 @@ def test_lessons_are_accepted_switched_and_forgotten(me: Visitor, slug: str) -> 
     # The yes is for exactly these words.
     asked = me.post(f"{at}/accept/options", {"text": "Say how many."}).json()["options"]
     yes = {"credential": {"challenge": asked["challenge"]}}
-    assert me.post(f"{at}/accept", {"text": "Something else.", **yes}).json()["detail"] == "yes.refused"
+    assert me.post(f"{at}/accept", {"text": "Say something else.", **yes}).json()["detail"] == "yes.refused"
     done = shaped(lessons.LessonOut, me.post(f"{at}/accept", {"text": "Say how many.", **yes}).json())
     assert (done.status, done.text, done.runs) == ("active", "Say how many.", 0)
     assert me.post(f"{at}/switch-off").json()["status"] == "off"
@@ -410,8 +437,11 @@ def test_the_owner_teaches_an_agent(me: Visitor) -> None:
     role = "role:content-writer"
     made = shaped(lessons.LessonOut, me.post(at, {"applies_to": role, "text": " Use  short words. "}).json())
     assert (made.text, made.status, made.runs, made.helped) == ("Use short words.", "active", 0, 0)
-    for text in ("", "x" * 301, "See https://a.example"):
-        assert me.post(at, {"applies_to": role, "text": text}).json()["detail"] == "lesson.text_refused"
+    for text, code in (
+        ("", "too_short"), ("x " * 151, "too_long"), ("See https://a.example now", "link"),
+        ("Always promise 50 dirhams", "price"),
+    ):  # fmt: skip
+        assert me.post(at, {"applies_to": role, "text": text}).json()["detail"] == f"lesson.{code}"
     for who in ("role:stock-watcher", "task:email_reply", "content-writer"):
         assert me.post(at, {"applies_to": who, "text": "Hello"}).json()["detail"] == "lesson.unknown_role"
     assert me.post(path("clearwater", f"lessons/{made.id}/switch-off")).json()["status"] == "off"
@@ -421,7 +451,7 @@ def test_the_owner_teaches_an_agent(me: Visitor) -> None:
     assert me.post(path("clearwater", f"lessons/{made.id}/delete")).json() == {"deleted": True}
     refused = 0
     for _ in range(120):
-        refused += me.post(at, {"applies_to": role, "text": "ي" * 300}).status_code == 409
+        refused += me.post(at, {"applies_to": role, "text": " ".join(["ي" * 98] * 3)}).status_code == 409
     assert refused, "a desk keeps only so much"
 
 
@@ -665,7 +695,8 @@ def test_the_owners_settings_move_the_clock(me: Visitor) -> None:
     wish = {name: kept[name] for name in names}
     wish |= {"time_zone": "Asia/Karachi", "briefing_gather_time": "06:30", "weekly_meeting_day": "sunday"}
     assert signed(me, "settings/options", "settings", wish).status_code == 200
-    made = datetime.fromisoformat(me.get("briefings")["briefings"][0]["made_at"])
+    newest = me.get(path("trailmate", "summaries"))["days"][0]
+    made = datetime.fromisoformat(newest["made_at"])
     assert f"{made:%H:%M %z}" == "06:30 +0500"
     assert me.get(path("trailmate", "agent-schedules"))["zone"] == "Asia/Karachi"
     minutes = next(m for m in me.get(path("trailmate", "board"))["messages"] if m["author"] == "secretary")

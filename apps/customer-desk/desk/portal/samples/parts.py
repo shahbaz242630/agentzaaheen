@@ -18,6 +18,7 @@ type Decision = Literal["accepted", "set_aside", "board"] | None
 
 WEEK = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 WORKDAYS = WEEK[:5]
+SAMPLE_MODEL = "a private model (made up)"
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ class Agent:
     works: tuple[Work, ...] = ()
     asked: tuple[Asked, ...] = ()
     on: bool = True
-    model: str = "local-gemma"
+    model: str = SAMPLE_MODEL
 
 
 @dataclass(frozen=True)

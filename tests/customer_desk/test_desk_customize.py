@@ -207,8 +207,8 @@ def test_what_works_is_said_with_the_exact_words_and_can_be_pressed() -> None:
             for label, _ in abilities.LABELS
         }
         assert by_label["being_built"] == {
-            "gmail", "outlook", "github", "supabase", "stripe", "paddle", "uptime", "health_checks",
-            "code_review", "private_models",
+            "gmail", "outlook", "github", "supabase", "stripe", "paddle", "revenuecat", "uptime",
+            "health_checks", "code_review", "private_models",
         }  # fmt: skip
         assert by_label["planned"] == {"writing_code", "social", "tenders", "live_pricing"}
         for one in abilities.ABILITIES:
@@ -294,6 +294,34 @@ def test_the_guide_leads_to_places_and_calls_the_real_page_has() -> None:
     for word in ("/ask`", "/run`", "/approve`", "/accept`", '"/api/chat"'):
         assert word in calls, word
     assert not re.search(r"\b(?:night|morning|sleep|small shop)\b", steps, re.IGNORECASE)
+
+
+def test_home_says_agents_work_only_where_they_do() -> None:
+    home = (APP / "ui" / "src" / "HomeView.tsx").read_text(encoding="utf-8")
+    line = next(one for one in home.splitlines() if one.startswith("const WORKS"))
+    pairs = re.findall(r"(\w+): \[([^\]]*)\]", line)
+    works = {area: set(re.findall(r'"(\w+)"', agents)) for area, agents in pairs}
+    assert set(works) == {pillar.id for pillar in abilities.PILLARS if pillar.turns_on is not None}
+    # The report's agent looks at all of them, so it stands at none.
+    assert set().union(*works.values()) == set(abilities.WORKING_AREAS) - {"analytics"}
+    assert '"Sample numbers"' in home
+
+
+def test_the_guides_first_step_finds_the_button_on_home() -> None:
+    source = APP / "ui" / "src"
+    steps = (source / "guideSteps.ts").read_text(encoding="utf-8")
+    strip = (source / "RoundStrip.tsx").read_text(encoding="utf-8")
+    home = (source / "HomeView.tsx").read_text(encoding="utf-8")
+    assert 'button[data-demo="run"]' in steps
+    assert 'mark="run"' in strip
+    assert "data-demo={mark}" in strip
+    assert all('aria-label="Your team\'s round"' in one for one in (strip, home))
+
+
+def test_no_page_offers_to_skip_the_set_up() -> None:
+    for file in (APP / "ui").rglob("*.*"):
+        if file.suffix in {".ts", ".tsx", ".css", ".html"} and "node_modules" not in file.parts:
+            assert not re.search(r"\bskip", file.read_text(encoding="utf-8"), re.IGNORECASE), file
 
 
 def test_nobody_is_asked_for_windows_hello() -> None:

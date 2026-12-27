@@ -11,8 +11,9 @@ from typing import Any
 
 from desk import setup
 from desk.abilities import PILLARS
-from desk.portal.samples.shapes import card, count, entry, metric, money, percent
+from desk.portal.samples.shapes import ago, card, count, entry, figures, metric, money, percent
 from desk.store import Tx
+from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
 
@@ -82,7 +83,51 @@ def cards(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     return found
 
 
-def uses(tx: Tx, desk_id: str) -> list[Json]:
+def profile(tx: Tx, desk_id: str, now: datetime) -> Json:
+    """What its made-up repository is built with; without the code pillar there is none."""
+    found: Json = {
+        "state": "no_repo", "repo": None, "branch": None, "languages": [], "providers": [],
+        "changed_at": None, "checked_at": None, "reason": None,
+    }  # fmt: skip
+    if setup.pillars_of(tx, desk_id).get("code") != "github":
+        return found
+    return {
+        **found, "state": "ready", "repo": _SETTINGS["github"]["repo"], "branch": "main",
+        "languages": [
+            {"name": name, "bytes": share * 12, "share_bp": share}
+            for name, share in (("HTML", 6_100), ("CSS", 2_700), ("JavaScript", 1_200))
+        ],
+        "changed_at": ago(now, days=2), "checked_at": ago(now, minutes=4),
+    }  # fmt: skip
+
+
+def told(tx: Tx, desk_id: str) -> dict[str, str]:
+    """The samples' numbers in words, by pillar, for the chat."""
+    chosen, called = setup.pillars_of(tx, desk_id), names(tx, desk_id)
+    return {
+        pillar.id: f"{pillar.name}, {called[pillar.id]}, made-up numbers: "
+        f"{figures(_NUMBERS[chosen[pillar.id]][0])}."
+        for pillar in PILLARS
+        if chosen.get(pillar.id) in _NUMBERS
+    }
+
+
+def payments(tx: Tx, desk_id: str) -> tuple[str, str] | None:
+    """The id and the name of the payments service, when one is connected."""
+    option = setup.pillars_of(tx, desk_id).get("payments")
+    return None if option is None else (option, names(tx, desk_id)["payments"])
+
+
+def _came_today(tx: Tx, desk_id: str, now: datetime) -> int:
+    """How many emails came into the mailbox today, sorted or not."""
+    rows = tx.all("SELECT received_at FROM emails WHERE desk_id = ?", desk_id)
+    today = now.astimezone(SHOP_ZONE).date()
+    return sum(
+        datetime.fromisoformat(row["received_at"]).astimezone(SHOP_ZONE).date() == today for row in rows
+    )
+
+
+def uses(tx: Tx, desk_id: str, now: datetime) -> list[Json]:
     """The services on Customize and Tech stack (a ``uses`` list as in ``data/customize.json``)."""
     found: list[Json] = []
     for pillar, option in setup.pillars_of(tx, desk_id).items():
@@ -90,7 +135,6 @@ def uses(tx: Tx, desk_id: str) -> list[Json]:
             continue
         use: Json = {"connector": _CONNECTOR.get(option, option), "settings": _SETTINGS.get(option, {})}
         if pillar == "communication":
-            read = tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id)
-            use |= {"address": _ADDRESS, "read": read, "classes": None}
+            use |= {"address": _ADDRESS, "read": _came_today(tx, desk_id, now), "classes": None}
         found.append(use)
     return found

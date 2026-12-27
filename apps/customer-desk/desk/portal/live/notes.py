@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from desk import board
+from desk.portal import state
 from desk.portal.live.answers import plain
 from desk.portal.live.roles import BY_AREA, Worker
 from desk.portal.live.team import made_id
@@ -20,6 +21,7 @@ from desk.words import SHOP_ZONE
 
 type Json = dict[str, Any]
 MOST = 12  # pieces of work shown
+DECIDED = "live:decided"  # when the owner answered each fix and post, by its id
 
 
 def works(tx: Tx, desk_id: str) -> list[list[Json]]:
@@ -55,7 +57,10 @@ def said(tx: Tx, desk_id: str, area: str, since: str) -> str | None:
             continue
         last = tries[-1]
         end = {
-            "ready": "ready for you", "needs_changes": "it still has a note, and leaves it to you",
+            "ready": "ready for you",
+            "needs_changes": "not good enough, so there is no post"
+            if last["email_id"] is None
+            else f"not satisfied, and leaves it to you: {plain(' '.join(last['points'][:1]))}",
             "left_out": "left out of the last look",
         }[last["verdict"]]  # fmt: skip
         back = [f"sent back: {plain(one['points'][0])}" for one in tries[:-1] if one["points"]]
@@ -94,7 +99,9 @@ def _verdict(one: Json) -> str:
         return "I could not read this one. The code check passed it, and the owner decides."
     points = "\n".join(f"- {plain(point)}" for point in one["points"])
     if one["try"] > board.MAX_BACK:
-        return f"I leave it to the owner, with my note:\n{points}"
+        if one["email_id"] is None:
+            return f"**Not accepted.** There is no post this time, because of this:\n{points}"
+        return f"**Not satisfied.** The customer waits, so I leave it to the owner, with my note:\n{points}"
     return f"**Sent back.** Please put this right:\n{points}"
 
 
@@ -131,7 +138,13 @@ def week(tx: Tx, desk_id: str, now: datetime) -> Json:
     """The real counts for the Board's page: it closes nothing here, so what is closed the owner closed."""
     today = now.astimezone(SHOP_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     count = "SELECT COUNT(*) FROM proposals WHERE desk_id = ? AND "
-    people = tx.number(f"{count}state != 'open' AND kind != 'reply'", desk_id)
+    decided = state.read(tx, desk_id, DECIDED) or {}
+    people = sum(
+        row["id"] in decided
+        for row in tx.all(
+            "SELECT id FROM proposals WHERE desk_id = ? AND state != 'open' AND kind != 'reply'", desk_id
+        )
+    )
     return {
         "today": sum(
             one["verdict"] == "needs_changes" and datetime.fromisoformat(one["at"]) >= today

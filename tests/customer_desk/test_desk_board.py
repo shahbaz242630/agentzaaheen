@@ -91,29 +91,30 @@ def test_a_post_sent_back_once_comes_back_better_and_waits_for_the_owner() -> No
         assert me.desk()["content"]["posts"] == []  # ready is not a yes
 
 
-def test_after_two_more_tries_it_goes_to_the_owner_with_the_last_note() -> None:
+def test_after_two_more_tries_there_is_no_post_and_the_last_note_is_told() -> None:
     last = "The title says little: name the card in it."
     claude = Claude(turns=[FIRST, SECOND, THIRD], board=[sent_back(POINT), sent_back(POINT), sent_back(last)])
     with running(claude) as world:
         job = world.visitor().work("content")["content"]
-        assert (job["state"], job["proposal"]["subject"]) == ("needs_approval", "A card")
-        assert said(job)[-1] == f"The Board still has a note, and leaves it to you: {last}"
+        assert (job["state"], job["proposal"]) == ("done", None)
+        assert said(job)[-1] == f"The Board did not accept the last try either: {last}"
+        assert job["steps"][-1]["text"].startswith("There was nothing good enough")
         assert (len(claude.requests), len(claude.reviewed)) == (3, 3)
 
 
-def test_the_code_checks_run_on_every_try_and_a_good_post_is_never_lost() -> None:
+def test_the_code_checks_run_on_every_try_and_a_post_sent_back_is_not_offered() -> None:
     lie = {**SECOND, "text": "We have 500 of the best lamps."}
     with running(
         Claude(turns=[SECOND, lie, lie], board=[sent_back("Say how many lamps there are.")])
     ) as world:
         job = world.visitor().work("content")["content"]
-        assert (job["state"], job["proposal"]["subject"]) == ("needs_approval", "Wrapped")
-        assert "500" not in job["proposal"]["body"]
-        assert job["steps"][-2]["text"].endswith("so the last post is kept.")
+        assert (job["state"], job["proposal"]) == ("done", None)
+        assert job["steps"][-1]["text"].startswith("There was nothing good enough")
         assert len(world.claude.requests) == 3
     with running(Claude(turns=[SECOND, httpx.Response(500)], board=[sent_back(POINT)])) as world:
         job = world.visitor().work("content")["content"]
-        assert (job["state"], job["proposal"]["subject"]) == ("needs_approval", "Wrapped")
+        assert (job["state"], job["proposal"]) == ("done", None)
+        assert "sent the last try back, so there is no post" in job["steps"][-1]["text"]
 
 
 # ---- a reply

@@ -208,6 +208,15 @@ def links_named(text: str) -> set[str]:
     return {m.group().rstrip(".,;:!?/") for m in _LINK.finditer(plain_text(text))}
 
 
+def shortened(text: str, most: int) -> str:
+    """The text on one line, at most ``most`` characters: cut after a whole word, and marked as cut."""
+    line = " ".join(text.split())
+    if len(line) <= most:
+        return line
+    start = line[: most - 2]
+    return (start.rpartition(" ")[0] or start).rstrip(' ,;:“"(') + " …"
+
+
 def cleaned(text: str) -> str:
     """Typed text without control characters (new lines and tabs stay)."""
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Co"})

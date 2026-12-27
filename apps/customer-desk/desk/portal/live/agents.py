@@ -16,7 +16,7 @@ from desk.portal.live.common import HERE, Body, Empty, Id, Json, Signed, options
 from desk.portal.live.crew import MAX_TASK, Task, crew_of, seen, settle, tasks
 from desk.portal.live.roles import BY_ROLE, WORKERS, Worker
 from desk.store import Tx
-from desk.words import cleaned
+from desk.words import cleaned, shortened
 from desk.world import Mine, W, World
 
 type Day = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -28,7 +28,7 @@ class Switch(Body):
     """On or off, and the monthly cap."""
 
     enabled: bool
-    cap_minor: int | None = Field(ge=0, le=MAX_CAP)
+    cap_minor: int | None = Field(ge=0, le=10**15)  # over MAX_CAP it is refused with a reason
 
 
 class SignedSwitch(Signed, Switch):
@@ -125,6 +125,10 @@ class Decision(Body):
     decision: Literal["accepted", "set_aside"]
 
 
+def _days(times: Times) -> str:
+    return "1 day" if len(times.days) == 1 else f"{len(times.days)} days"
+
+
 def _worker(desk_id: str, wanted: str) -> Worker:
     worker = team.worker_of(desk_id, wanted)
     if worker is None:
@@ -164,7 +168,8 @@ def notifications(tx: Tx, desk_id: str, slug: str, name: str) -> list[Json]:
         {
             "workspace": slug, "workspace_name": name,
             "agent_id": team.agent_id(desk_id, BY_ROLE[task["role"]]),
-            "agent_title": BY_ROLE[task["role"]].title, "task_id": task["id"], "task": task["text"][:120],
+            "agent_title": BY_ROLE[task["role"]].title, "task_id": task["id"],
+            "task": shortened(task["text"], 120),
             "state": task["state"], "finished_at": task["finished_at"],
         }
         for task in tasks(tx, desk_id)
@@ -194,6 +199,8 @@ def _agent_routes(app: FastAPI) -> None:
         return (change.enabled and not on) or (change.cap_minor or 0) > (cap or 0)
 
     def about(agent: str, change: Switch) -> list[object]:
+        if (change.cap_minor or 0) > MAX_CAP:
+            raise HTTPException(422, "agents.cap_too_big")
         return [agent, change.enabled, change.cap_minor]
 
     def cap_words(cap: int | None) -> str:
@@ -209,9 +216,10 @@ def _agent_routes(app: FastAPI) -> None:
 
     @app.post(f"{HERE}/settings")
     async def project(body: SignedSwitch, mine: Mine, world: W) -> Json:
+        wanted = about("project", body)
         with world.store.tx() as tx:
             if rises(tx, mine, None, body):
-                signed(tx, mine, world.clock(), action="project", about=about("project", body),
+                signed(tx, mine, world.clock(), action="project", about=wanted,
                        credential=body.credential, failed="agents.passkey_failed")  # fmt: skip
             team.set_project(tx, mine, enabled=body.enabled, cap=body.cap_minor)
             said = f"on, with {cap_words(body.cap_minor)}" if body.enabled else "paused"
@@ -227,10 +235,10 @@ def _agent_routes(app: FastAPI) -> None:
 
     @app.post(HERE + "/agents/{agent}")
     async def one(agent: str, body: SignedSwitch, mine: Mine, world: W) -> Json:
-        worker = _worker(mine, agent)
+        worker, wanted = _worker(mine, agent), about(agent, body)
         with world.store.tx() as tx:
             if rises(tx, mine, worker, body):
-                signed(tx, mine, world.clock(), action="agent", about=about(agent, body),
+                signed(tx, mine, world.clock(), action="agent", about=wanted,
                        credential=body.credential, failed="agents.passkey_failed")  # fmt: skip
             team.set_agent(tx, mine, worker, enabled=body.enabled, cap=body.cap_minor)
             said = f"{'on' if body.enabled else 'off'}, with {cap_words(body.cap_minor)}"
@@ -309,7 +317,7 @@ def _schedule_routes(app: FastAPI) -> None:
         worker, wanted = _worker(mine, agent), body.schedule
         says = f"{worker.title} does not start by itself any more?"
         if wanted.on:
-            says = f"{worker.title} starts by itself at {wanted.time}, on {len(wanted.days)} days a week?"
+            says = f"{worker.title} starts by itself at {wanted.time}, on {_days(wanted)} a week?"
         with world.store.tx() as tx:
             return options(tx, mine, world.clock(), action="schedule", about=about(agent, wanted), says=says)
 
@@ -388,6 +396,12 @@ def _chain_routes(app: FastAPI) -> None:
             elif body.change == "schedule":
                 wanted = None if body.schedule is None else body.schedule.model_dump()
             says = f"{body.change.capitalize()} the chain “{name[:80]}”?"
+            if body.change == "schedule":
+                says = f"The chain “{name[:80]}” does not start by itself any more?"
+                if (times := body.schedule) is not None:
+                    says = (
+                        f"The chain “{name[:80]}” starts by itself at {times.time}, on {_days(times)} a week?"
+                    )
             about = _chain_yes(body.change, body.chain_id, wanted)
             return options(tx, mine, world.clock(), action="chain", about=about, says=says)
 

@@ -15,8 +15,10 @@ from datetime import datetime
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.email_triage import MailClass
+from agentzaaheen.core.sdk.injection import injection_signs
 from desk import seed
 from desk.store import Row, Tx, strings
+from desk.words import links_named
 
 MARKS_NEEDED = 3
 UNKNOWN = "lesson.unknown"
@@ -70,6 +72,20 @@ def mark(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:
     _maybe_propose(tx, desk_id, email["sender"].lower(), email["from_name"], now)
 
 
+MAX_LESSON, FEWEST_WORDS = 300, 3  # characters and words of a lesson the owner writes, for every business
+
+
+def shape_problem(said: str) -> str | None:
+    """Why words of the owner's own may be no lesson whatever it is about, as the page's code, or ``None``."""
+    if len(said) > MAX_LESSON:
+        return "lesson.too_long"
+    if len(said.split()) < FEWEST_WORDS:
+        return "lesson.too_short"
+    if links_named(said):
+        return "lesson.link"
+    return "lesson.orders_an_ai" if injection_signs(said) else None
+
+
 def handled(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:
     """The owner dealt with an email that was left to them. Nothing is sent, and it teaches nothing."""
     email = tx.one("SELECT state FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
@@ -120,6 +136,8 @@ def set_state(tx: Tx, desk_id: str, lesson_id: str, state: str, now: datetime) -
         return
     tx.run("UPDATE lessons SET state = ? WHERE id = ? AND desk_id = ?", state, lesson_id, desk_id)
     said = "accepted this lesson" if state == "active" else "switched this lesson off"
+    if row["state"] == "proposed" and state == "off":
+        said = "set this lesson aside"
     tx.history(desk_id, now, "you", f"You {said}: {row['text']}")
     offer = seed.NEXT_OFFER
     here = tx.one(

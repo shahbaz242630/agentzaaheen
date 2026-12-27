@@ -56,6 +56,8 @@ class Everything:
 
     def __init__(self, tx: Tx, desk_id: str, now: datetime) -> None:
         self.now, self.clock = now, clock_of(tx, desk_id)
+        row = tx.one("SELECT created_at FROM desks WHERE id = ?", desk_id)
+        self.opened = now if row is None else datetime.fromisoformat(row["created_at"])
         self.stories: list[Story] = [story_of(tx, desk_id, slug, now) for slug in shown_on(tx, desk_id)]
         self.live = live.project(tx, desk_id, now)
         self.live_flags = [
@@ -80,8 +82,9 @@ class Everything:
         line = daily.HEALTH_WORDS[self.live["health"]]
         if self.live_flags:
             line += f"; {views.plural(len(self.live_flags), 'thing to look at', 'things to look at')}"
+        made = max(self.clock.made_at(day), self.opened)  # nothing was worked out before the desk was there
         return {
-            "day": day.isoformat(), "made_at": self.clock.made_at(day).isoformat(),
+            "day": day.isoformat(), "made_at": made.isoformat(),
             "health": self.live["health"],
             "line": f"{line}.",
         }  # fmt: skip
@@ -106,7 +109,7 @@ class Everything:
         ]  # fmt: skip
         if self.live["id"] in lines:
             told.insert(0, (self.live["name"], lines[self.live["id"]], (0, 0)))
-        return daily.briefing(told, day, self.now, self.clock)
+        return daily.briefing(told, day, self.clock)
 
 
 def _all(world: World, mine: str) -> Everything:

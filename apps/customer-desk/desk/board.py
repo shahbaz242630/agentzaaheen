@@ -51,6 +51,8 @@ BAD_ANSWER, SHORT = "board.bad_answer", "board.kept_for_the_work"
 WITHHELD = "(lines that give orders to an AI are left out)"
 ORDERS = "The draft holds text that gives orders to an AI. Leave it out."
 
+UNHAPPY = "The Board is not satisfied with it, and leaves it to you"
+
 type Verdict = Literal["ready", "needs_changes", "left_out"]
 type Maker = Literal["customers", "marketing"]
 
@@ -264,19 +266,21 @@ class Board:
                 json.dumps(found.points), draft[:MAX_KEPT], code, stamp(self._clock()), found.micro,
                 round(took, 3),
             )  # fmt: skip
-            text, detail = _said_in_words(found, code, last=number > MAX_BACK)
+            text, detail = _said_in_words(found, code, last=number > MAX_BACK, post=piece.email_id is None)
             if piece.email_id is not None:
                 tx.step(desk_id, piece.email_id, self._clock(), "review", text, by="board", detail=detail)
             else:
                 tx.job_step(desk_id, "content", self._clock(), "review", text, by="board", detail=detail)
 
 
-def _said_in_words(found: Review, code: str | None, *, last: bool) -> tuple[str, str | None]:
+def _said_in_words(found: Review, code: str | None, *, last: bool, post: bool) -> tuple[str, str | None]:
     """The step's sentence, and what stands under it."""
     if found.verdict == READY:
         return "The Board read it: ready for you.", None
     if found.verdict == NEEDS_CHANGES:
-        start = "The Board still has a note, and leaves it to you" if last else "The Board sent it back"
+        start = "The Board sent it back"
+        if last:  # a reply somebody waits for goes to the owner all the same, a post does not
+            start = "The Board did not accept the last try either" if post else UNHAPPY
         return f"{start}: {found.points[0]}", "\n".join(found.points)
     if code == SHORT:
         why = "what is left of the limit is kept for the work itself"
@@ -292,6 +296,17 @@ def link(tx: Tx, desk_id: str, work: str, proposal_id: str) -> None:
     tx.run(
         "UPDATE board_reviews SET proposal_id = ? WHERE desk_id = ? AND work = ?", proposal_id, desk_id, work
     )
+
+
+def objection(tx: Tx, proposal_id: str) -> str | None:
+    """What the Board still had against a draft it left to the owner; ``None`` when it was content."""
+    row = tx.one(
+        "SELECT verdict, points FROM board_reviews WHERE proposal_id = ? ORDER BY id DESC LIMIT 1",
+        proposal_id,
+    )
+    if row is None or row["verdict"] != NEEDS_CHANGES:
+        return None
+    return next(iter(strings(row["points"])), None)
 
 
 def reviews(tx: Tx, desk_id: str) -> list[dict[str, Any]]:

@@ -78,12 +78,12 @@ async function send(path: string, body?: unknown): Promise<void> {
 
 export const steps = {
   start: (choice: Choice) => send("/start", { source: "sample", ...choice }),
+  byHand: (choice: Choice) => send("/by-hand", { source: "sample", ...choice }), // when the scout cannot finish
   lookAgain: () => send("/scout"),
   team: (areas: string[]) => send("/team", { areas }),
   connect: (pillar: string, option: string) => send(`/pillars/${encodeURIComponent(pillar)}`, { option }),
   connectRest: () => send("/pillars", {}),
   finish: () => send("/finish"),
-  skip: () => send("/skip"),
 };
 
 const WORDS: Record<string, string> = {
@@ -94,7 +94,7 @@ const WORDS: Record<string, string> = {
   "setup.not_scouted": "The scout has not finished yet. Please go back and start it.",
 };
 export const LIMIT_WORDS =
-  "The demo's spending limit is reached, so the scout cannot read now. You can still use “Skip, set it up for me”.";
+  "The demo's spending limit is reached, so the scout cannot read now. You can choose the team yourself.";
 export const isLimit = (code: string | null) => code === "scout.limit" || code?.startsWith("limit.") === true;
 
 export function problemOf(error: unknown): string {

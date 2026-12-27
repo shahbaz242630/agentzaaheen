@@ -3,27 +3,28 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import Field
 
-from agentzaaheen.core.sdk.injection import injection_signs
 from desk import advice, approvals, lessons, site
 from desk.portal import state, yes
 from desk.portal.live import notes
 from desk.portal.live.common import HERE, Body, Empty, Id, Json, No, Signed, signed
 from desk.portal.live.mail import MARKS
+from desk.portal.live.notes import DECIDED
 from desk.portal.live.roles import BY_JOB, Worker
 from desk.portal.live.team import agent_id, made_id
 from desk.store import Row, Tx, stamp
-from desk.words import cleaned, links_named
+from desk.words import cleaned
 from desk.world import Mine, W
 
-DECIDED, SET_ASIDE = "live:decided", "live:lessons-aside"
+SET_ASIDE = "live:lessons-aside"
 SITE = "the made-up website"
-MAX_LESSON, MOST_LESSONS = 300, 20
+MOST_LESSONS = 20
 TAUGHT = ":taught:"
 # Who can be taught: the two agents that write, and what each writes.
 PUPILS: dict[str, tuple[Worker, advice.About]] = {
@@ -66,21 +67,16 @@ def _what(row: Row) -> tuple[str, Json]:
     return name, {**shown, "before": action["before"], "after": action["after"]}
 
 
-def _shown(tx: Tx, desk_id: str, row: Row, decided: dict[str, str]) -> Json:
+def _shown(desk_id: str, row: Row, decided: dict[str, str]) -> Json:
     name, arguments = _what(row)
     worker = BY_JOB["content" if row["kind"] == "post" else "website"]
-    kind = "draft" if row["kind"] == "post" else "wait"
-    made = tx.one(
-        "SELECT MAX(at) AS at FROM job_steps WHERE desk_id = ? AND job = ? AND kind IN (?, 'draft')",
-        desk_id, worker.job, kind,
-    )  # fmt: skip
     at, status = decided.get(row["id"]), _STATUS[row["state"]]
     return {
         "id": row["id"], "run_id": made_id(desk_id, f"run/{row['id']}"), "tool": f"website.{row['kind']}",
         "server": SITE, "server_tool": name, "arguments": arguments, "status": status, "held": False,
         "tainted": False, "approved_at": at if status == "sent" else None, "finished_at": at,
         "outcome": "mcp_call.done" if status == "sent" else None,
-        "created_at": None if made is None else made["at"], "reached": "yes" if status == "sent" else None,
+        "created_at": row["made_at"], "reached": "yes" if status == "sent" else None,
         "agent": agent_id(desk_id, worker),
     }  # fmt: skip
 
@@ -92,10 +88,15 @@ def _turn(row: Row) -> tuple[bool, int]:
 
 
 def listed(tx: Tx, desk_id: str) -> list[Json]:
-    """What agents propose for the website (``Proposal``), what waits first."""
+    """What agents propose for the website (``Proposal``), what waits first.
+
+    A fix an agent took back, because its reason was gone at the next check, is left out: nobody decided it.
+    """
     decided: dict[str, str] = state.read(tx, desk_id, DECIDED) or {}
     rows = sorted(tx.all(f"{_OTHERS} ORDER BY rowid DESC LIMIT 40", desk_id), key=_turn)
-    return [_shown(tx, desk_id, row, decided) for row in rows]
+    return [
+        _shown(desk_id, row, decided) for row in rows if row["state"] != "turned_down" or row["id"] in decided
+    ]
 
 
 def _open(tx: Tx, desk_id: str, proposal_id: str) -> Row:
@@ -266,16 +267,26 @@ def learned(tx: Tx, desk_id: str) -> Json:
     }
 
 
-def _own_words(text: str, now: datetime, about: advice.About | None = None) -> str:
-    """The owner's sentence, or the page's code for one that may not be a lesson.
+def _names_a_customer(tx: Tx, desk_id: str, said: str) -> bool:
+    """Whether it holds the name of somebody who wrote in: the whole name, or a part written as a name."""
+    names = {row["from_name"] for row in tx.all("SELECT from_name FROM emails WHERE desk_id = ?", desk_id)}
+    words = set(re.findall(r"\w+", said.partition(" ")[2]))  # the first word has a capital anyway
+    parts = {part for name in names for part in re.findall(r"\w{4,}", name) if part[:1].isupper()}
+    return any(name.casefold() in said.casefold() for name in names if name) or bool(words & parts)
+
+
+def _own_words(tx: Tx, desk_id: str, text: str, now: datetime, about: advice.About | None = None) -> str:
+    """The owner's sentence, or the page's code for what a lesson may not hold.
 
     A lesson about writing stands in an agent's prompt, so it passes the engine's own check for that.
     """
     said = " ".join(cleaned(text).split())
-    if about is not None and not advice.own_words(said, about, "", now):
-        raise HTTPException(422, "lesson.text_refused")
-    if not 1 <= len(said) <= MAX_LESSON or links_named(said) or injection_signs(said):
-        raise HTTPException(422, "lesson.text_refused")
+    code = lessons.shape_problem(said)
+    if code is None and about is not None:
+        named = _names_a_customer(tx, desk_id, said)
+        code = "lesson.name" if named else advice.taught_problem(said, about, now)
+    if code is not None:
+        raise HTTPException(422, code)
     return said
 
 
@@ -325,7 +336,7 @@ def _lesson_routes(app: FastAPI) -> None:
             if row["sender"].startswith(advice.STYLE):
                 about = "post" if row["sender"].startswith(f"{advice.STYLE}post:") else "reply"
             if body.text is not None:
-                text = _own_words(body.text, world.clock(), about)
+                text = _own_words(tx, mine, body.text, world.clock(), about)
                 tx.run("UPDATE lessons SET text = ? WHERE id = ? AND desk_id = ?", text, lesson_id, mine)
             return moved(tx, mine, lesson_id, "active", world.clock())
 
@@ -356,13 +367,13 @@ def _other_lesson_routes(app: FastAPI) -> None:
         if body.applies_to not in PUPILS:
             raise HTTPException(422, "lesson.unknown_role")
         now, about = world.clock(), PUPILS[body.applies_to][1]
-        text = _own_words(body.text, now, about)
-        name = f"{advice.STYLE}{about}{TAUGHT}{made_id(mine, text.casefold())}"
         find = "SELECT * FROM lessons WHERE desk_id = ? AND sender = ?"
         with world.store.tx() as tx:
+            text = _own_words(tx, mine, body.text, now, about)
+            name = f"{advice.STYLE}{about}{TAUGHT}{made_id(mine, text.casefold())}"
             if tx.one(find, mine, name) is None:
                 if tx.number("SELECT COUNT(*) FROM lessons WHERE desk_id = ?", mine) >= MOST_LESSONS:
-                    raise HTTPException(422, "lesson.text_refused")
+                    raise HTTPException(422, "lesson.too_many")
                 lessons.insert(tx, mine, name, text, ["You taught it in your own words."])
             (row,) = tx.all(find, mine, name)
             lessons.set_state(tx, mine, row["id"], "active", now)

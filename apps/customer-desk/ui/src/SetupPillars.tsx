@@ -1,19 +1,13 @@
 // Step 4: the five areas a business connects. Each opens in this same place and comes back here with its tick.
-import { Activity, ChevronRight, CodeXml, CreditCard, type LucideIcon, Mail, PenLine, Plug } from "lucide-react";
+import { ChevronRight, Plug } from "lucide-react";
 import { useState } from "react";
 
+import { areaIcon } from "./areaIcons";
 import type { Pillar } from "./setupApi";
 import { Connector } from "./SetupConnector";
 import { type Act, Body, Foot } from "./SetupFrame";
 import { Connected, Pic } from "./SetupParts";
 
-const ICON: Record<string, LucideIcon> = {
-  communication: Mail,
-  monitoring: Activity,
-  code: CodeXml,
-  content: PenLine,
-  payments: CreditCard,
-};
 const nameOf = (pillar: Pillar) => pillar.options.find((one) => one.id === pillar.connected)?.name ?? pillar.connected;
 
 interface Props {
@@ -22,14 +16,15 @@ interface Props {
   busy: string | null; // the step being done
   problem: string | null;
   onBack: () => void;
-  onOpen: () => void; // another view: an old problem goes
+  open: string | null; // the area that is shown, instead of the list
+  onOpen: (id: string | null) => void;
   onConnect: (pillar: string, option: string) => Promise<boolean>;
   onRest: () => void;
   onFinish: () => void;
 }
 
-export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnect, onRest, onFinish }: Props) {
-  const [open, setOpen] = useState<string | null>(null);
+export function Pillars({ pillars, back, busy, problem, open, onBack, onOpen, onConnect, onRest, onFinish }: Props) {
+  const [was, setWas] = useState(open);
   const [came, setCame] = useState(back); // back from one area
   const connected = pillars.filter((one) => one.connected !== null).map((one) => one.id);
   const [seen, setSeen] = useState(connected); // the ticks the judge has seen; only a new one is drawn
@@ -37,25 +32,25 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
   const left = pillars.filter((one) => one.connected === null);
   const next = left[0];
 
-  const show = (id: string | null) => {
-    onOpen();
-    setCame(id === null);
-    if (id !== null) setSeen(connected);
-    setOpen(id);
-  };
+  // Also when the browser's own Back or Forward changed it.
+  if (open !== was) {
+    setWas(open);
+    setCame(open === null);
+    if (open !== null) setSeen(connected);
+  }
   if (shown !== undefined) {
     return (
       <Connector
         key={shown.id}
         pillar={shown}
-        icon={ICON[shown.id] ?? Plug}
+        icon={areaIcon(shown.id)}
         busy={busy !== null}
         problem={problem}
         onBack={() => {
-          show(null);
+          onOpen(null);
         }}
         onConnect={async (option) => {
-          if (option === shown.connected || (await onConnect(shown.id, option))) show(null);
+          if (option === shown.connected || (await onConnect(shown.id, option))) onOpen(null);
         }}
       />
     );
@@ -67,7 +62,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
     : {
         label: `Connect ${next.name}`,
         onClick: () => {
-          show(next.id);
+          onOpen(next.id);
         },
       };
   const rest: Act | undefined = all
@@ -93,7 +88,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
       >
         <ul className="divide-y divide-line overflow-hidden rounded-[10px] border border-line">
           {pillars.map((one) => {
-            const Icon = ICON[one.id] ?? Plug;
+            const Icon = areaIcon(one.id);
             const done = one.connected !== null;
             const still = seen.includes(one.id);
             const after = connected.filter((id) => !seen.includes(id)).indexOf(one.id) * 90; // several: one after the other
@@ -104,7 +99,7 @@ export function Pillars({ pillars, back, busy, problem, onBack, onOpen, onConnec
                   aria-disabled={busy !== null}
                   className="setup-area group flex w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-tile-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
                   onClick={() => {
-                    if (busy === null) show(one.id);
+                    if (busy === null) onOpen(one.id);
                   }}
                 >
                   <Pic icon={Icon} done={done} />

@@ -109,9 +109,10 @@ def mine_of(request: Request, world: W) -> str:
     desk_id = world.desks.find(request.cookies.get(COOKIE))
     if desk_id is None:
         raise HTTPException(401, "login.needed")
-    if request.path_params.get("slug", setup.OWN) != setup.OWN:
+    slug = request.path_params.get("slug", setup.OWN)
+    if slug != setup.OWN:
         with world.store.tx() as tx:
-            if not setup.others_shown(tx, desk_id):
+            if slug not in setup.samples_of(tx, desk_id):
                 raise HTTPException(404, "workspace.unknown")
     return desk_id
 

@@ -24,13 +24,15 @@ from desk.chat import Choice, Place, Refused
 from desk.chat_facts import Facts, Known
 from desk.limits import LimitError
 from desk.portal import state
-from desk.portal.live import chains, pages, team, waits
+from desk.portal.live import chains, connected, pages, team, waits
 from desk.portal.live.common import Body, Credential, Empty, Id, Json
 from desk.portal.live.crew import ChatDoors, NoDoors, tasks
 from desk.portal.live.roles import WORKERS, mission_of
 from desk.portal.samples import LIVE, SAMPLES, daily, shown_on, story_of, views
+from desk.portal.samples.shapes import figures
+from desk.portal.samples.story import Story
 from desk.store import Row, Tx, stamp
-from desk.words import cleaned
+from desk.words import SHOP_ZONE, cleaned, day_text, shortened
 from desk.world import Mine, W, World
 
 BOARD = "board"
@@ -89,14 +91,6 @@ def _choices(world: World) -> dict[str, Choice]:
 # ---- what each chat knows
 
 
-def _figure(value: Json) -> str:
-    if value["kind"] == "money":
-        return f"{value['currency']} {value['minor'] / 100:,.2f}"
-    if value["kind"] == "percent":
-        return f"{value['basis_points'] / 100:g}%"
-    return str(value.get("value", "not known"))
-
-
 _HEALTH = {"ok": "all good", "warn": "needs a look", "alert": "urgent"}  # as the pages say it
 
 
@@ -121,25 +115,55 @@ def sample_facts(tx: Tx, desk_id: str, slug: str, now: datetime) -> list[Known]:
         )
     ]
     for one in views.cards(told):
-        figures = "; ".join(
-            f"{m['label']}: {_figure(m['value'])}{' (' + m['detail'] + ')' if m['detail'] else ''}"
-            for m in one["metrics"]
-        )
         said = " ".join(entry["text"] for entry in one["entries"])
-        text = f"{name}, {one['title']}: {figures}. {said}"
+        text = f"{name}, {one['title']}: {figures(one['metrics'])}. {said}"
         found.append(known(f":{one['id']}", text, f"{name}: {one['title']}"))
+    if not any(one["id"] == "revenue" for one in views.cards(told)):
+        found.append(
+            known(":revenue", f"{name} has no payments connected, so there is no number for it.", name)
+        )
     on = [agent["title"] for agent in team_page["agents"] if agent["enabled"]]
     spent = f"USD {team_page['spent_minor'] / 100:,.2f}"
     text = f"{name}, agents on ({len(on)}): {', '.join(on)}. Spent this month: {spent}."
     found.append(known(":agents", text, f"{name}: agents"))
     open_ = [one for one in views.proposals(told)["proposals"] if one["status"] == "proposed"]
-    left = views.results(told)["undecided"]
-    waits = "; ".join(str(one["server_tool"] or one["tool"]) for one in open_) or "none"
-    text = f"{name}, waiting for the owner: {len(open_)} proposals ({waits}) and {left} results."
+    text = f"{name}, waiting for the owner: {views.waits(told).words()}."
+    if open_:
+        text += f" To approve: {'; '.join(str(one['server_tool'] or one['tool']) for one in open_)}."
     found.append(known(":waiting", text, f"{name}: what waits"))
     lines = " | ".join(one["line"] for one in daily.activity(told, told.clock.day(now))[:8]) or "nothing yet"
     found.append(known(":today", f"{name}, changes today: {lines}", f"{name}: today"))
+    found.append(known(":yesterday", f"{name}, yesterday: {_yesterday(told)}", f"{name}: yesterday"))
     return found
+
+
+def _yesterday(told: Story) -> str:
+    """What a sample's agents did the day before, in one line."""
+    day = told.clock.day(told.now) - timedelta(days=1)
+    done = [task for task in told.tasks if told.clock.day(task.finished) == day]
+    if not done:
+        return "no agent finished a task."
+    titles = "; ".join(  # every task that is counted is named
+        f"{told.agent[task.role].title}: {task.answers[0].title if task.answers else 'nothing new'}"
+        for task in done
+    )
+    return f"its agents finished {views.plural(len(done), 'task')}. {titles}."
+
+
+def _own_facts(tx: Tx, desk_id: str, now: datetime) -> list[Known]:
+    """The live business's connected samples with numbers, and what was done there yesterday."""
+    found = [
+        Known(f"connected:{pillar}", f"{pages.NAME}, {text}", "The Overview", "history")
+        for pillar, text in connected.told(tx, desk_id).items()
+    ]
+    day = now.astimezone(SHOP_ZONE).date() - timedelta(days=1)
+    lines = [one["line"] for one in pages.changes(tx, desk_id, day)[:12]]
+    opened = tx.one("SELECT created_at FROM desks WHERE id = ?", desk_id)
+    text = f"{pages.NAME}, yesterday: {' | '.join(lines) or 'nothing was done.'}"
+    if not lines and opened is not None:
+        at = datetime.fromisoformat(opened["created_at"]).astimezone(SHOP_ZONE)
+        text += f" This demo was opened at {at:%H:%M} on {day_text(at.date())}."
+    return [*found, Known("yesterday", text, "Yesterday", "history", outside=bool(lines))]
 
 
 def _team_facts(tx: Tx, desk_id: str) -> list[Known]:
@@ -163,7 +187,9 @@ def _team_facts(tx: Tx, desk_id: str) -> list[Known]:
     recent = [task for task in tasks(tx, desk_id) if task["role"] != "scout"][:5]
     if recent:
         titles = {worker.role: worker.title for worker in WORKERS}
-        said = " | ".join(f"{titles[task['role']]}, {task['state']}: {task['text'][:120]}" for task in recent)
+        said = " | ".join(
+            f"{titles[task['role']]}, {task['state']}: {shortened(task['text'], 120)}" for task in recent
+        )
         found.append(Known("tasks", f"Their newest tasks: {said}", "The agents' tasks", "team", outside=True))
     return found
 
@@ -178,7 +204,10 @@ def _businesses(every: list[Json], wait: waits.Waits) -> str:
         f"{pages.NAME}, where the agents work. What waits for the owner there: {wait.total} in all, of which "
         f"{wait.emails} emails left to a person, {wait.severe} of them severe."
     )
-    return text if len(every) == 1 else f"{text} The others are samples to tell about."
+    if len(every) == 1:
+        return text
+    rest = "The other one is a sample" if len(every) == 2 else "The others are samples"
+    return f"{text} {rest} to tell about."
 
 
 def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str, str], Facts]:
@@ -187,7 +216,9 @@ def _known_facts(scope: str, clock: Callable[[], datetime]) -> Callable[[Tx, str
         if scope in SAMPLES:
             line = views.summary(story_of(tx, desk_id, scope, now))
             return Facts(tuple(sample_facts(tx, desk_id, scope, now)), _look([line]))
-        here = [*waits.known(tx, desk_id, question), *_team_facts(tx, desk_id)]
+        here = [
+            *waits.known(tx, desk_id, question), *_team_facts(tx, desk_id), *_own_facts(tx, desk_id, now),
+        ]  # fmt: skip
         own = pages.project(tx, desk_id, now)
         if scope != BOARD:
             return Facts(tuple(here), _look([own]))
@@ -267,7 +298,8 @@ def _ask(tx: Tx, desk_id: str, offer: Json, now: datetime) -> Json:
     """Work the person did not ask for in their own words: a card with buttons, never a start."""
     if offer["email_id"] is not None:
         email = tx.one("SELECT subject FROM emails WHERE id = ? AND desk_id = ?", offer["email_id"], desk_id)
-        says = f"Prepare a reply to “{email['subject'][:120] if email else 'that email'}”, for your yes."
+        what = shortened(email["subject"], 120) if email else "that email"
+        says = f"Prepare a reply to “{what}”, for your yes."
     elif offer["job"] is None:
         says = "Start all agents, one after the other. What they write waits for your yes."
     else:

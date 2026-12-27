@@ -292,9 +292,8 @@ def test_the_summary_pages_are_empty_before_the_first_report_and_name_only_its_d
         }
 
 
-def test_the_project_has_no_repository_and_cannot_be_archived() -> None:
+def test_the_project_cannot_be_archived() -> None:
     with desk() as (_, me):
-        assert me.get(L + "profile")["state"] == "no_repo"
         for path in ("archive", "archive/options"):
             assert refused(me.post(L + path)) == (409, "demo.not_here")
 
@@ -325,17 +324,32 @@ def test_a_draft_the_board_could_not_read_says_so_everywhere() -> None:
         assert any("The Board did not read the post" in line["what"] for line in lines)
 
 
-def test_a_board_that_is_never_content_leaves_it_to_the_owner_with_its_note() -> None:
+def test_a_board_that_is_never_content_gets_no_post_offered() -> None:
     never = json.dumps({"verdict": "needs_changes", "points": ["Say what it costs"]})
     with desk(Judged(never)) as (_, me):
         task = give(me, "Content Writer", "Write a post")
-        assert "leaves it to you" in str(task["answers"])
+        assert (task["state"], task["answers"][1]["title"]) == ("finished", "No new post")
+        assert "nothing good enough" in task["answers"][1]["body"]
         said = str(me.get(L + "board")["messages"])
-        assert "I leave it to the owner, with my note" in said
+        assert "There is no post this time" in said
         assert "Say what it costs" in said
-        path = f"{L}proposals/{me.get(L + 'proposals')['proposals'][0]['id']}"
-        ok(me.post(f"{path}/reject"))
-        assert [one["status"] for one in me.get(L + "proposals")["proposals"]] == ["rejected"]
+        assert me.get(L + "proposals")["proposals"] == []
+        assert full_round(me)["state"] == "finished"  # the report comes all the same
+
+
+def test_a_reply_the_board_never_liked_is_offered_and_says_so() -> None:
+    never = json.dumps({"verdict": "needs_changes", "points": ["Name the day."]})
+    note = "The Board is not satisfied with this reply: Name the day"
+    with desk(Judged(never)) as (_, me):
+        task = give(me, "Customer Support", "Read the inbox")
+        assert "The Board is not satisfied with it: Name the day." in task["answers"][1]["body"]
+        assert "The customer waits, so I leave it to the owner" in str(me.get(L + "board")["messages"])
+        found = drafts(me)
+        assert found
+        assert all(note in one["email"]["rule_ids"] for one in found)
+        body = {"body": "Hello,\n\nWe look at it today."}
+        ok(me.post(f"{L}email-drafts/{found[0]['id']}/edit", body))  # now the words are the owner's
+        assert sum(note in one["email"]["rule_ids"] for one in drafts(me)) == len(found) - 1
 
 
 # ---- proposals and lessons
@@ -388,7 +402,7 @@ def test_a_desk_keeps_only_so_many_lessons(monkeypatch: pytest.MonkeyPatch) -> N
         body = {"applies_to": "role:support-triage", "text": "Always thank the customer first."}
         ok(me.post(L + "lessons/teach", body))
         more = {**body, "text": "Use the customer's first name."}
-        assert refused(me.post(L + "lessons/teach", more)) == (422, "lesson.text_refused")
+        assert refused(me.post(L + "lessons/teach", more)) == (422, "lesson.too_many")
         assert len(ok(me.post(L + "lessons/read"))["lessons"]) == 1
 
 

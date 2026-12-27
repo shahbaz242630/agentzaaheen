@@ -18,6 +18,9 @@ JOB = "report"
 TITLE = "Your daily report"
 
 
+LEFT = "It is left as it is: you turned the fix down."  # said of a fault that is still on the website
+
+
 def _line(text: str, kind: str | None = None, to: str | None = None) -> dict[str, Any]:
     return {"text": text, "link": None if kind is None else {"kind": kind, "id": to}}
 
@@ -85,6 +88,12 @@ def _found(tx: Tx, desk_id: str) -> list[dict[str, Any]]:
         for row in tx.all(
             "SELECT * FROM findings WHERE desk_id = ? AND state IN ('waiting', 'owner') ORDER BY rowid",
             desk_id,
+        )
+    ]
+    lines += [
+        _line(f"{row['text']} {LEFT}", "website", row["id"])
+        for row in tx.all(
+            "SELECT * FROM findings WHERE desk_id = ? AND state = 'turned_down' ORDER BY rowid", desk_id
         )
     ]
     checked = tx.one("SELECT last_run_at FROM jobs WHERE desk_id = ? AND job = 'website'", desk_id)

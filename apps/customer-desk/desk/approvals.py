@@ -66,7 +66,17 @@ def propose(  # noqa: PLR0913  # one field each
 
 
 def propose_change(  # noqa: PLR0913  # one field each
-    tx: Tx, desk_id: str, *, block: str, path: str, title: str, what: str, before: str, after: str, kind: str
+    tx: Tx,
+    desk_id: str,
+    *,
+    now: datetime,
+    block: str,
+    path: str,
+    title: str,
+    what: str,
+    before: str,
+    after: str,
+    kind: str,
 ) -> str:
     """Keep one fix to the website as an open proposal; its id."""
     proposal_id = str(uuid4())
@@ -75,22 +85,24 @@ def propose_change(  # noqa: PLR0913  # one field each
     subject = f"{title}: {'price' if kind == 'price' else 'link'}"
     tx.run(
         "INSERT INTO proposals (id, desk_id, kind, target, after, recipient, subject, body, action, facts, "
-        "digest) "
-        "VALUES (?, ?, 'site_change', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "digest, made_at) "
+        "VALUES (?, ?, 'site_change', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         proposal_id, desk_id, block, after, WEBSITE, subject, what, exact, json.dumps([what]),
-        digest_of(WEBSITE, subject, what, exact),
+        digest_of(WEBSITE, subject, what, exact), stamp(now),
     )  # fmt: skip
     return proposal_id
 
 
-def propose_post(tx: Tx, desk_id: str, title: str, body: str, facts: list[str]) -> str:
+def propose_post(  # noqa: PLR0913  # one field each
+    tx: Tx, desk_id: str, *, now: datetime, title: str, body: str, facts: list[str]
+) -> str:
     """Keep a checked post as an open proposal; its id."""
     proposal_id, exact = str(uuid4()), json.dumps({"kind": "post", "page": site.NEWS})
     tx.run(
-        "INSERT INTO proposals (id, desk_id, kind, recipient, subject, body, action, facts, digest) "
-        "VALUES (?, ?, 'post', ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO proposals (id, desk_id, kind, recipient, subject, body, action, facts, digest, "
+        "made_at) VALUES (?, ?, 'post', ?, ?, ?, ?, ?, ?, ?)",
         proposal_id, desk_id, WEBSITE, title, body, exact, json.dumps(facts),
-        digest_of(WEBSITE, title, body, exact),
+        digest_of(WEBSITE, title, body, exact), stamp(now),
     )  # fmt: skip
     return proposal_id
 

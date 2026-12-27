@@ -214,7 +214,8 @@ def _sample() -> Parsed:
 
 
 def keep(tx: Tx, desk_id: str, file: Parsed, *, source: str, now: datetime) -> str:
-    """Keep a file, in place of one with the same name; its id."""
+    """Keep a file, in place of one with the same name; its id. Bringing one opens a closed folder again."""
+    open_all(tx, desk_id)
     for row in all_of(tx, desk_id):
         if row["name"].casefold() == file.name.casefold():
             tx.run("DELETE FROM files WHERE id = ? AND desk_id = ?", row["id"], desk_id)
@@ -255,11 +256,26 @@ def remove(tx: Tx, desk_id: str, file_id: str, now: datetime) -> None:
     tx.history(desk_id, now, "you", f"You removed the file {row['name']}.")
 
 
+def close_all(tx: Tx, desk_id: str) -> None:
+    """Keep the files, but let nothing read them: every read below leaves a closed one out."""
+    tx.run("UPDATE files SET closed = 1 WHERE desk_id = ?", desk_id)
+
+
+def open_all(tx: Tx, desk_id: str) -> None:
+    """Let the files be read again."""
+    tx.run("UPDATE files SET closed = 0 WHERE desk_id = ?", desk_id)
+
+
+def closed(tx: Tx, desk_id: str) -> int:
+    """How many files are kept in a closed folder."""
+    return tx.number("SELECT COUNT(*) FROM files WHERE desk_id = ? AND closed = 1", desk_id)
+
+
 def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
-    """This desk's files, oldest first, without their contents."""
+    """This desk's files that may be read, oldest first, without their contents."""
     return tx.all(
         "SELECT id, name, kind, size, added_at, source, lines, prices, withheld FROM files "
-        "WHERE desk_id = ? ORDER BY rowid",
+        "WHERE desk_id = ? AND closed = 0 ORDER BY rowid",
         desk_id,
     )
 
@@ -286,7 +302,7 @@ def listed(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
     """The same with the lines whose price could not be used (it is empty): only to tell the owner so."""
     rows = tx.all(
         "SELECT f.name, r.offers FROM files f JOIN list_readings r ON r.file_id = f.id "
-        "WHERE f.desk_id = ? ORDER BY f.rowid",
+        "WHERE f.desk_id = ? AND f.closed = 0 ORDER BY f.rowid",
         desk_id,
     )
     return [(row["name"], [_whole(row["name"], offer) for offer in _unpacked(row["offers"])]) for row in rows]
@@ -296,7 +312,7 @@ def doubts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
     """The lists the owner must hear about as a whole: the file's name, and what is not clear."""
     rows = tx.all(
         "SELECT f.name, r.doubt FROM files f JOIN list_readings r ON r.file_id = f.id "
-        "WHERE f.desk_id = ? AND r.doubt != '' ORDER BY f.rowid",
+        "WHERE f.desk_id = ? AND f.closed = 0 AND r.doubt != '' ORDER BY f.rowid",
         desk_id,
     )
     return [(row["name"], row["doubt"]) for row in rows]
@@ -304,7 +320,7 @@ def doubts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
 
 def texts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
     """Every file's name and text, for the scout."""
-    rows = tx.all("SELECT name, text FROM files WHERE desk_id = ? ORDER BY rowid", desk_id)
+    rows = tx.all("SELECT name, text FROM files WHERE desk_id = ? AND closed = 0 ORDER BY rowid", desk_id)
     return [(row["name"], row["text"]) for row in rows]
 
 
@@ -518,7 +534,8 @@ def unasked(tx: Tx, desk_id: str) -> Sequence[Row]:
     """The tables the AI has not had its say about, with their text."""
     return tx.all(
         "SELECT f.id, f.name, f.kind, f.text FROM files f LEFT JOIN list_readings r ON r.file_id = f.id "
-        "WHERE f.desk_id = ? AND f.kind = 'csv' AND COALESCE(r.final, 0) = 0 ORDER BY f.rowid",
+        "WHERE f.desk_id = ? AND f.closed = 0 AND f.kind = 'csv' "
+        "AND COALESCE(r.final, 0) = 0 ORDER BY f.rowid",
         desk_id,
     )
 

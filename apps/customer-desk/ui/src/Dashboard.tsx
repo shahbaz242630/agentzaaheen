@@ -1,7 +1,8 @@
-// The real app. It reads its list of projects when it opens, so it opens anew once the other three businesses are there.
+// The real app. It opens anew with the first added business: Home then starts on the businesses side by side.
 import { App } from "../../../dashboard/src/App";
 import { useSetup } from "./setupState";
 
 export function Dashboard() {
-  return <App key={useSetup()?.others === true ? "four" : "one"} />;
+  const several = useSetup()?.samples.some((one) => one.added) === true;
+  return <App key={several ? "several" : "one"} />;
 }

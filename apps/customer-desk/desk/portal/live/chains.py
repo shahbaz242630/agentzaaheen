@@ -24,6 +24,10 @@ NOT_REVIEWED = (
     "has its own note."
 )
 
+DRAFTS_REVIEWED = (
+    "The Board reads each draft by itself, not this summary of them. What it said is on the Messages tab."
+)
+
 type Chain = dict[str, Any]
 
 
@@ -128,7 +132,7 @@ def keep_result(tx: Tx, desk_id: str, task: dict[str, Any], chain: Chain | None,
         "agent_id": team.agent_id(desk_id, worker) if chain is None else None,
         "task": task["text"] if chain is None else chain["task"],
         "chain_name": worker.title if chain is None else chain["name"],
-        "chain_run": task["id"] if chain is None else task["chain"]["run"],
+        "chain_run": task["id"] if chain is None else task["chain"]["run"], "drafts": worker.uses_ai,
         "answers": [{"title": one["title"], "body": one["body"]} for one in task["answers"]],
         "at": stamp(now), "decision": None, "decided_at": None,
     }  # fmt: skip
@@ -139,7 +143,8 @@ def keep_result(tx: Tx, desk_id: str, task: dict[str, Any], chain: Chain | None,
 def review(result: dict[str, Any]) -> dict[str, Any]:
     """The Board's note on a result (``ReviewOut``): the Board reads drafts, not reports, and this says so."""
     return {
-        "verdict": None, "summary": None, "points": [], "skipped": "review.none", "reason": NOT_REVIEWED,
+        "verdict": None, "summary": None, "points": [], "skipped": "review.none",
+        "reason": DRAFTS_REVIEWED if result.get("drafts") else NOT_REVIEWED,
         "model": None, "cost_usd": "0", "at": result["at"], "decision": result["decision"],
         "decided_by": None if result["decision"] is None else "You", "decided_at": result["decided_at"],
     }  # fmt: skip

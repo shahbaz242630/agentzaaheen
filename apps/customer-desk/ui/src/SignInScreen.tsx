@@ -5,6 +5,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
 import { BUTTON_PRIMARY, FIELD } from "../../../dashboard/src/components/ui/controlStyles";
 import { restartGuide } from "./guideState";
+import { forgetPlaces } from "./places";
 import { forgetPlace } from "./setupPlace";
 import { setSignedIn, useEnded } from "./signedIn";
 
@@ -41,7 +42,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
         fetch("/api/session", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-AgentZaaheen-Request": "1" },
-          body: JSON.stringify({ username, password }),
+          body: JSON.stringify({ username: username.trim(), password }),
         });
       let response = await ask();
       // 503: many people of one office signed in at the same moment. A little later there is room.
@@ -52,6 +53,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
       if (response.ok) {
         restartGuide(); // a fresh demo
         forgetPlace();
+        forgetPlaces();
         setSignedIn(true);
         onSignedIn();
         return;
