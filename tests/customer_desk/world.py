@@ -283,6 +283,7 @@ def running(
     The first page's routes, which the real app does not have, are there to reach the engine by.
     """
     claude, clock = claude or Claude(), clock or Clock()
+    changes = {"ask_again_seconds": (), **changes}  # one try for each call, unless a test is about the others
     settings = Settings(site=SITE, web_folder=web or Path("no-such-folder"), **changes)
     kept = store or Store(":memory:")
     app = create_app(

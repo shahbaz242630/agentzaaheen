@@ -19,15 +19,17 @@ from typing import Any
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from agentzaaheen.core.llm_gateway.model_map import cost_micro_usd
-from agentzaaheen.core.net.errors import NetError
+from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from desk.config import SecretMissingError, Settings
 from desk.host import ModelHost, Reply, Where
-from desk.limits import Budget, worst_case_micro
+from desk.limits import Budget, LimitError, worst_case_micro
 from desk.turns import Turn, Turns
 
 CLOSE_SECONDS = 8.0  # Docker gives a stopping container ten
 MODEL_STOPPED = "model.stopped"  # the answer was cut off or declined
 MODEL_NO_COUNTS = "model.no_counts"
+# Over in a moment, as a rule. Not a timeout: the visitor has waited long enough by then.
+_PASSES = frozenset({NetErrorCode.UNAVAILABLE, NetErrorCode.RATE_LIMITED, NetErrorCode.SERVER_ERROR})
 
 
 class ModelError(Exception):
@@ -104,7 +106,39 @@ class Model:
         max_tokens: int,
         effort: str,
     ) -> Answer:
-        """One question, one answer. Raises ``LimitError`` (nothing was sent) or :class:`ModelError`."""
+        """One question, one answer. Raises ``LimitError`` (nothing was sent) or :class:`ModelError`.
+
+        A call that did not get through is made again after a short pause. ``micro`` counts every try.
+        """
+        lost, failed = 0, None
+        for pause in (0.0, *self._settings.ask_again_seconds):
+            if failed is not None:
+                await asyncio.sleep(pause)
+            try:
+                answer = await self._once(desk_id, system, messages, max_tokens=max_tokens, effort=effort)
+            except LimitError:
+                if failed is None:
+                    raise
+                break  # what went wrong first is what the visitor should read
+            except ModelError as exc:
+                lost += exc.micro
+                failed = ModelError(exc.code, lost)
+                if exc.code not in _PASSES:
+                    break
+            else:
+                return Answer(answer.text, answer.micro + lost)
+        raise failed or ModelError(MODEL_STOPPED, lost)
+
+    async def _once(
+        self,
+        desk_id: str,
+        system: str,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        max_tokens: int,
+        effort: str,
+    ) -> Answer:
+        """One try."""
         who = self._budget.who(desk_id)
         turn = await self._turns.take(who, desk_id)  # dropped while it waits: nothing was reserved or sent
         try:

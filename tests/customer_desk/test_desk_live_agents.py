@@ -392,7 +392,7 @@ def test_the_logs_tell_desert_roses_story_in_plain_words() -> None:
 
 
 def test_the_bell_starts_calm() -> None:
-    with desk(others=True) as (_, me):
+    with desk() as (_, me):
         assert len(me.get("notifications")["items"]) == 3
 
 

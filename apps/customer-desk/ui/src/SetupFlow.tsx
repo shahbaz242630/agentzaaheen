@@ -128,9 +128,9 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
     }
   }
 
-  const begin = async () => {
+  const unlessBusy = async (work: () => Promise<void>) => {
     try {
-      await steps.start(choice);
+      await work();
     } catch (error) {
       if (!(error instanceof Refused && error.code === "run.busy")) throw error; // it reads already: watch it
     }
@@ -196,8 +196,8 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
               onBack={() => {
                 change({ at: "bring" }, true);
               }}
-              onStart={() => void act("scout", begin)}
-              onAgain={() => void act("scout", steps.lookAgain)}
+              onStart={() => void act("scout", () => unlessBusy(() => steps.start(choice)))}
+              onAgain={() => void act("scout", () => unlessBusy(steps.lookAgain))}
               onReport={() => {
                 change({ at: "team" });
               }}

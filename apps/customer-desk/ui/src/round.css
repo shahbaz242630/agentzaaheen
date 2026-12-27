@@ -1,0 +1,95 @@
+/* The moving part of a round (RoundProgress): the bar, and the words that come and go. */
+.round-line {
+  flex-basis: 100%;
+  min-width: 0;
+  min-height: 2.25rem;
+}
+.home-part > p + .round-line {
+  margin-top: 0.75rem;
+}
+.round-bar {
+  position: relative;
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-line);
+}
+.round-bar-edge {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 4px;
+  border-radius: 0;
+}
+.round-bar-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--color-brand);
+  transform-origin: left;
+  transition: transform 1.8s cubic-bezier(0.2, 0.6, 0.35, 1);
+}
+/* The end is not waited for. */
+.round-bar[data-state="done"] .round-bar-fill {
+  transition: transform 0.35s ease-out;
+}
+/* A soft light runs along the bar, so it is alive also while one long answer is awaited. */
+.round-bar[data-state="working"] .round-bar-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  animation: round-light 1.9s linear infinite;
+}
+@keyframes round-light {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.round-doing {
+  display: grid;
+  min-width: 0;
+}
+.round-words {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.round-comes {
+  animation: round-comes 0.3s 0.1s cubic-bezier(0.2, 0.7, 0.3, 1) both; /* after the last one has gone */
+}
+.round-goes {
+  animation: round-goes 0.14s ease-in both;
+}
+@keyframes round-comes {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+}
+@keyframes round-goes {
+  to {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-bar-fill,
+  .round-bar[data-state="done"] .round-bar-fill {
+    transition: none;
+  }
+  .round-bar[data-state="working"] .round-bar-fill::after {
+    content: none;
+  }
+  .round-comes,
+  .round-goes {
+    animation: none;
+  }
+}

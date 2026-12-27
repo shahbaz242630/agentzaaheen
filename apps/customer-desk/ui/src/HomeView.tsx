@@ -13,7 +13,8 @@ import { openPlace, pointAt } from "./guideState";
 import { useHeld } from "./held";
 import { LIVE } from "./guideSteps";
 import { useTell } from "./homeTells";
-import { canRun, Mark, putRight, RoundActions, Steps, stoppedWords, titleOf, unread } from "./RoundStrip";
+import { Doing, RoundLine, useDoing } from "./RoundProgress";
+import { canRun, Mark, putRight, RoundActions, stoppedWords, titleOf, unread } from "./RoundStrip";
 import { Pic, Tick } from "./SetupParts";
 import { roleOf } from "./setupRoles";
 import { type Area, type Mate, type Round, type Setup, useSetup } from "./setupState";
@@ -66,15 +67,15 @@ function Head({ setup }: { setup: Setup }) {
         </h1>
         <p className="mt-1 max-w-[62ch] text-[13.5px] text-body">{held !== null && round.state !== "done" ? held : now(round)}</p>
       </div>
-      {round.state === "working" && <Steps at={round.step} of={round.steps} />}
       <RoundActions setup={setup} />
+      <RoundLine round={round} />
     </section>
   );
 }
 
 // What the round did, in the numbers the project's own pages show.
 function Did({ round, team }: { round: Round; team: readonly Mate[] }) {
-  const checked = round.website_faults > 0 || team.some((one) => one.on && one.area === "website");
+  const checked = round.website_faults > 0 || team.some((one) => one.on && one.area === "website" && wentIn(one, round));
   const drafts = round.replies_waiting + round.posts_waiting;
   const figures = [
     { n: round.emails_read, name: round.emails_read === 1 ? "email read" : "emails read" },
@@ -147,20 +148,26 @@ function Areas({ setup }: { setup: Setup }) {
   );
 }
 
-type State = "ready" | "waits" | "working" | "done";
-const STATE: Record<State, string> = { ready: "Ready", waits: "Waits for its turn", working: "At work", done: "Done" };
+type State = "ready" | "waits" | "working" | "done" | "next";
+const STATE: Record<State, string> = { ready: "Ready", waits: "Waits for its turn", working: "At work", done: "Done", next: "Joins the next round" };
+
+// An agent that was added since the round began did not work in it.
+const wentIn = (mate: Mate, { areas = [] }: Round) => areas.length === 0 || areas.includes(mate.area);
 
 // Where each agent is in the round. The owner may put them in another order: then only the one at work is known.
 function stateOf(mate: Mate, team: readonly Mate[], round: Round): State {
+  if (round.state !== "done" && round.state !== "working") return "ready";
+  if (!wentIn(mate, round)) return "next";
   if (round.state === "done") return "done";
-  if (round.state !== "working") return "ready";
   if (round.agent === mate.agent) return "working";
-  const inOrder = team[round.step - 1]?.agent === round.agent;
-  return inOrder && team.indexOf(mate) < round.step - 1 ? "done" : "waits";
+  const went = team.filter((one) => wentIn(one, round));
+  const inOrder = went[round.step - 1]?.agent === round.agent;
+  return inOrder && went.indexOf(mate) < round.step - 1 ? "done" : "waits";
 }
 
 function Team({ setup }: { setup: Setup }) {
   const team = setup.team.filter((one) => one.on);
+  const doing = useDoing(setup.round);
   return (
     <Part
       title={`The team of ${LIVE}`}
@@ -184,7 +191,11 @@ function Team({ setup }: { setup: Setup }) {
               <Pic icon={agentIcon(roleOf(one.area))} done={state === "done"} />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-ink">{one.agent}</span>
-                <span className="block text-[13px] text-muted">{one.what}</span>
+                {state === "working" && doing?.agent === one.agent ? (
+                  <Doing round={setup.round} own className="text-[13px]" />
+                ) : (
+                  <span className="block text-[13px] text-muted">{one.what}</span>
+                )}
               </span>
               <span
                 className={`flex shrink-0 items-center gap-1.5 text-[13px] ${state === "done" ? "text-ok" : state === "working" ? "font-medium text-brand-ink" : "text-muted"}`}

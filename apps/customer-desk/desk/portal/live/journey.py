@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 
 from desk import setup
 from desk.abilities import AREAS, LATER_AREAS, PILLARS, WORKING_AREAS, Pillar
-from desk.portal.live import chains, team
+from desk.portal.live import chains, progress, team
 from desk.portal.live.common import Json
 from desk.portal.live.crew import settle, tasks
 from desk.portal.live.roles import BY_AREA, BY_ROLE, WORKERS
@@ -79,7 +79,7 @@ def _pillar(pillar: Pillar, chosen: dict[str, str]) -> Json:
         "id": pillar.id, "name": pillar.name, "what": pillar.what,
         "works_here": pillar.turns_on is not None, "connected": chosen.get(pillar.id),
         "options": [
-            {"id": one.id, "name": one.name, "what": one.what, "guide": list(one.guide)}
+            {"id": one.id, "name": one.name, "what": one.what, "guide": list(one.guide), "soon": one.soon}
             for one in pillar.options
         ],
     }  # fmt: skip
@@ -111,6 +111,8 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     shown: Json = {
         "state": "never", "step": 0, "steps": steps,
         "agent": None, "chain_id": None if chain is None else chain_id, "reason": None,
+        "areas": [],  # who set out in it: an agent added since did not work in it
+        "run": None, "progress": 0.0, "next": 0.0, "recent": [],
         **dict.fromkeys(
             ("emails_read", "replies_waiting", "left_to_you", "website_faults", "faults_left",
              "posts_waiting"),
@@ -119,11 +121,18 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     }  # fmt: skip
     if chain is None or ran is None:
         return shown
-    newest = next((one for one in tasks(tx, desk_id) if (one["chain"] or {}).get("id") == chain_id), None)
+    kept = tasks(tx, desk_id)
+    newest = next((one for one in kept if (one["chain"] or {}).get("id") == chain_id), None)
     at_work = None
+    # Kept with the chain, for its tasks are forgotten in time.
+    went = chain.get("went") or (None if newest is None else newest["chain"].get("roles") or chain["roles"])
+    if went is not None:
+        shown["steps"], shown["areas"] = len(went), [BY_ROLE[role].area for role in went]
     if newest is not None:
-        shown["steps"] = len(newest["chain"].get("roles") or chain["roles"])
         at_work = BY_ROLE[newest["role"]].title if ran["state"] == "running" else None
+        shown |= progress.of_round(tx, desk_id, kept, newest)
+    if ran["state"] == "finished":
+        shown |= progress.DONE
     wait = waits(tx, desk_id)
     return {
         **shown, "state": _ENDED[ran["state"]], "step": ran["step"], "agent": at_work,

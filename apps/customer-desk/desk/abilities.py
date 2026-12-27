@@ -128,6 +128,10 @@ CONNECTIONS: tuple[Item, ...] = (
     _ours("revenuecat", "RevenueCat", "Reads the subscriptions of an app.", "How many subscribers it has."),
     _ours("uptime", "Uptime", "Asks your addresses whether they answer.", "The app was away for 4 minutes."),
     _ours("health_checks", "Health checks", "Notices when a job stops reporting.", "The backup did not run."),
+    Item("aws", "AWS", "planned", "Reads the state of your servers.", "A server's disk is almost full."),
+    Item("azure", "Microsoft Azure", "planned", "Reads the state of your servers.", "The same, on Azure."),
+    Item("google_cloud", "Google Cloud", "planned", "Reads the state of your servers.",
+         "The same, on Google Cloud."),
     Item("vercel", "Vercel", "planned", "Reads deployments.", "Which release is live, and since when."),
     Item("grafana", "Grafana", "planned", "Reads your dashboards.", "The one number that moved."),
     Item("social_media", "Social media", "planned", "Publishes approved posts.",
@@ -145,6 +149,7 @@ class Option:
     name: str
     what: str
     guide: tuple[str, ...]
+    soon: bool = False  # not in our product yet: the page says so, and the guide tells the plan
 
 
 @dataclass(frozen=True)
@@ -160,6 +165,16 @@ class Pillar:
 
 _CUSTOMIZE = "Open Customize, then Connectors, and choose"
 _LAST = "Agent Zaaheen tests it, and only then shows it as connected."
+
+
+def _cloud(item: str, name: str, what: str, access: str) -> Option:
+    """A place where servers and apps run. We have none of these connections yet, only the plan."""
+    return Option(item, name, what, (
+        f"You will choose {name} under Customize, then Connectors.",
+        access,
+        "It will read the state only. Starting, stopping or changing anything stays with you.",
+    ), soon=True)  # fmt: skip
+
 
 PILLARS: tuple[Pillar, ...] = (
     Pillar(
@@ -196,6 +211,14 @@ PILLARS: tuple[Pillar, ...] = (
                 "Make a token in your Supabase account and save it in your own install.",
                 "It reads the state and the health of the database, never the data in it.",
             )),
+            _cloud("aws", "AWS", "Watches your servers and services on Amazon Web Services.",
+                   "You will give it a role in AWS that can only read."),
+            _cloud("azure", "Microsoft Azure", "Watches your servers and services on Azure.",
+                   "You will give it an app registration in Azure with the Reader role."),
+            _cloud("google_cloud", "Google Cloud", "Watches your servers and services on Google Cloud.",
+                   "You will give it a service account in Google Cloud that can only view."),
+            _cloud("vercel", "Vercel", "Watches your website's releases on Vercel.",
+                   "You will give it access to one project in Vercel."),
         ),
     ),
     Pillar(
@@ -295,6 +318,8 @@ ABILITIES: tuple[Ability, ...] = (
     Ability("private_models", "Private AI models", "being_built",
             "The same agents on a model on your own server, so your data stays with you."),
     Ability("writing_code", "Writing code", "planned", "One agent writes the fix, another one reviews it."),
+    Ability("clouds", "AWS, Azure, Google Cloud and Vercel", "planned",
+            "Watches your servers and releases there, and tells you when something stops."),
     Ability("social", "Social media and ads", "planned", "Prepares posts and small campaigns for your yes."),
     Ability("tenders", "Tenders", "planned", "Puts a quotation together from your price list, in time."),
     Ability("live_pricing", "Live pricing", "planned", "Follows supplier prices and proposes your new ones."),

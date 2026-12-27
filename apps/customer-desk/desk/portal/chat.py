@@ -181,7 +181,8 @@ def _team_facts(tx: Tx, desk_id: str) -> list[Known]:
         starts = (
             f"by itself at {times['time']} on {len(times['days'])} days a week" if times else "when asked"
         )
-        orders.append(f"The chain {chain['name']} runs {len(chain['roles'])} of them in order, {starts}.")
+        going = len(chains.roles_now(tx, desk_id, chain))  # without the ones that are off
+        orders.append(f"The chain {chain['name']} runs {going} of them in order, {starts}.")
     found = [Known("agents", f"The {len(WORKERS)} agents: {' '.join(lines)}", "The agents", "team")]
     if orders:  # the names were typed
         found.append(Known("chains", " ".join(orders), "The chains", "team", outside=True))
