@@ -41,6 +41,7 @@ MOST_ASKS, ASK_MINUTES = 10, 10
 MAX_QUESTION = 1_000
 MAX_USED, MAX_LABEL, MAX_ANSWER, MOST_TURNS = 8, 120, 4_000, 50
 BEAT_SECONDS = 5.0  # a line now and then, so nothing between us closes a quiet connection
+REOPEN_SECONDS = 20.0  # a page that is loaded again waits at most so long for the answer under way
 LIMIT = "The demo's spending limit is reached, so I cannot answer now. Everything that is done already stays."
 CAPPED = (
     f"{pages.NAME} may spend nothing more this month, so I asked no AI. You can set or raise its monthly cap "
@@ -440,7 +441,10 @@ def _routes(app: FastAPI, address: str, scope_of: Callable[[str], str]) -> None:
 
     @app.get(f"{address}/conversation")
     async def conversation(mine: Mine, world: W, slug: str = "") -> Json:
-        return _conversation(world, mine, scope_of(slug))
+        scope = scope_of(slug)
+        if world.chat.busy_in(mine, scope):  # the page asks once, so an answer under way is waited for
+            await world.chat.wait(mine, REOPEN_SECONDS)
+        return _conversation(world, mine, scope)
 
     @app.post(f"{address}/new")
     async def new(body: Empty, mine: Mine, world: W, slug: str = "") -> dict[str, bool]:

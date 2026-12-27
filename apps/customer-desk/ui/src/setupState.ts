@@ -21,6 +21,7 @@ const Setup = z.object({
     step: Count,
     steps: Count,
     agent: z.string().nullable(),
+    reason: z.string().nullable().optional(), // why it stopped, when it did
     chain_id: z.string().nullable(), // null: the visitor removed the full round
     emails_read: Count,
     replies_waiting: Count,

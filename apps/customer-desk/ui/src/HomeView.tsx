@@ -15,7 +15,7 @@ import { openPlace, pointAt } from "./guideState";
 import { useHeld } from "./held";
 import { LIVE } from "./guideSteps";
 import { useTell } from "./homeTells";
-import { canRun, Mark, putRight, RoundActions, ShowOthers, Steps, titleOf, unread } from "./RoundStrip";
+import { canRun, Mark, putRight, RoundActions, ShowOthers, Steps, stoppedWords, titleOf, unread } from "./RoundStrip";
 import { Pic, Tick } from "./SetupParts";
 import { roleOf } from "./setupRoles";
 import { type Area, type Mate, type Round, type Setup, useHasRun, useSetup } from "./setupState";
@@ -91,7 +91,7 @@ function Several({ ran }: { ran: boolean }) {
 function now(round: Round): string {
   if (!canRun(round)) return "Give an agent a task on its own page.";
   if (round.state === "working") return `Step ${String(Math.max(1, round.step))} of ${String(round.steps)}. The Board checks each draft.`;
-  if (round.state === "failed") return "What is already done stays.";
+  if (round.state === "failed") return stoppedWords(round);
   if (round.state === "done") return "Nothing is sent or changed without your yes.";
   return "Nothing has run yet. Press Run now: the agents work one after the other, and the Board checks each draft.";
 }

@@ -117,7 +117,10 @@ export function SetupFlow({ first, onDone, onSignedOut }: Props) {
       return true;
     } catch (error) {
       if (error instanceof SignedOut) onSignedOut();
-      else setProblem(problemOf(error));
+      else if (error instanceof Refused && error.code === "setup.finished") {
+        leaveAll(); // finished in another tab: the dashboard is open there already
+        onDone();
+      } else setProblem(problemOf(error));
       return false;
     } finally {
       locked.current = false;

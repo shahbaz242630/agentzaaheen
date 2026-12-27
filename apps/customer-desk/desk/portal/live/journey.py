@@ -94,6 +94,15 @@ def _sample(about: Business, shown: tuple[str, ...]) -> Json:
     }  # fmt: skip
 
 
+def _why(task: Json | None) -> str | None:
+    """Why the newest round stopped, in the words its agent's own page has."""
+    if task is None or task["state"] != "failed":
+        return None
+    if task["code"] == "task.interrupted":
+        return "The demo was started again in the middle of it."
+    return str(task["answers"][0]["body"]) if task["answers"] else None
+
+
 def first_round(tx: Tx, desk_id: str) -> Json:
     """The newest full round, in the numbers the project's own pages show."""
     chain_id = team.made_id(desk_id, chains.FULL)
@@ -102,7 +111,7 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     steps = len(WORKERS) if chain is None else len(chains.roles_now(tx, desk_id, chain))
     shown: Json = {
         "state": "never", "step": 0, "steps": steps,
-        "agent": None, "chain_id": None if chain is None else chain_id,
+        "agent": None, "chain_id": None if chain is None else chain_id, "reason": None,
         **dict.fromkeys(
             ("emails_read", "replies_waiting", "left_to_you", "website_faults", "faults_left",
              "posts_waiting"),
@@ -119,6 +128,7 @@ def first_round(tx: Tx, desk_id: str) -> Json:
     wait = waits(tx, desk_id)
     return {
         **shown, "state": _ENDED[ran["state"]], "step": ran["step"], "agent": at_work,
+        "reason": _why(newest) if ran["state"] == "stopped" else None,
         "emails_read": tx.number(
             "SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id
         ),

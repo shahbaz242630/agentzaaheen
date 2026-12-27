@@ -40,7 +40,7 @@ from desk.limits import LimitError
 from desk.log import note
 from desk.model import Model, ModelError
 from desk.store import Store, Tx, stamp, strings
-from desk.words import cleaned, day_text, last_object, links_named
+from desk.words import cleaned, day_text, last_object, links_named, shortened
 
 MAX_BACK = 2  # how often the agent tries again
 MAX_POINTS, MAX_POINT = 3, 240
@@ -182,7 +182,7 @@ def judged(answer: str, asked: str) -> Review | None:
     ]
     if said.verdict == READY and not said.points:
         return Review("ready")
-    points = tuple(f"{line[: MAX_POINT - 1]}…" if len(line) > MAX_POINT else line for line in usable)
+    points = tuple(shortened(line, MAX_POINT) for line in usable)
     return Review("needs_changes", points[:MAX_POINTS]) if points else None
 
 

@@ -8,6 +8,7 @@ const PULSE = "/api/workspaces/desert-rose/pulse";
 // Said on the window after each step of the set-up, so what shows how far it is asks again (./setupState).
 export const SETUP_MOVED = "az-demo:setup-moved";
 const QUIET_MS = 700; // several steps close together are one change
+const REOPEN_MS = 5000; // a browser gives up for good when a reconnect is answered with an error
 
 interface Pulse {
   mark: string; // moves when an agent got further
@@ -23,6 +24,7 @@ let last: Pulse | null = null;
 let rounds: Rounds = { agents: 0, owner: 0 };
 let source: EventSource | null = null;
 let timer: number | undefined;
+let reopening: number | undefined;
 const listeners = new Set<() => void>();
 
 async function look(): Promise<void> {
@@ -78,12 +80,24 @@ window.fetch = async (input, init) => {
   return answer;
 };
 
+function listen(): void {
+  const opened = new EventSource("/api/events");
+  source = opened;
+  opened.addEventListener("desk", soon);
+  opened.addEventListener("error", () => {
+    if (source !== opened || opened.readyState !== EventSource.CLOSED) return; // it comes back by itself
+    window.clearTimeout(reopening);
+    reopening = window.setTimeout(() => {
+      if (source !== opened) return;
+      listen();
+      soon(); // what happened meanwhile
+    }, REOPEN_MS);
+  });
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (source === null) {
-    source = new EventSource("/api/events");
-    source.addEventListener("desk", soon);
-  }
+  if (source === null) listen();
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
@@ -91,6 +105,7 @@ function subscribe(listener: () => void): () => void {
     source = null;
     last = null;
     window.clearTimeout(timer);
+    window.clearTimeout(reopening);
   };
 }
 
