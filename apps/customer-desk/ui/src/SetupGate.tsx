@@ -1,6 +1,7 @@
 // Stands where the app would until the set-up is finished. The app is mounted only then, so it opens freshly read.
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
+import { BrandMark } from "../../../dashboard/src/components/ui/BrandMark";
 import { BUTTON_PRIMARY } from "../../../dashboard/src/components/ui/controlStyles";
 import { endSession, setSettingUp, setSignedIn, useSignedIn } from "./signedIn";
 import { isSignedIn, readSetup, type SetupState, SignedOut } from "./setupApi";
@@ -84,9 +85,18 @@ export function SetupGate({ children }: { children: ReactNode }) {
           </button>
         </div>
       ) : (
-        <p role="status" className="setup-late text-[13px] text-muted">
-          Opening your demo…
-        </p>
+        // Painted at once, not after a pause: a preview tool takes its picture here, before the server has answered.
+        <div>
+          <p className="flex items-center justify-center gap-3 text-[30px] font-semibold tracking-[-0.02em] text-ink">
+            <BrandMark className="size-12" />
+            Agent Zaaheen
+          </p>
+          <p className="mt-3 text-[15px] text-body">A team of AI agents for your business.</p>
+          <p className="mt-1 text-[15px] text-body">Nothing goes out without your approval.</p>
+          <p role="status" className="setup-late mt-5 text-[13px] text-muted">
+            Opening your demo…
+          </p>
+        </div>
       )}
     </main>
   );
