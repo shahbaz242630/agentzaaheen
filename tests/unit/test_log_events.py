@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ CATALOGUE = ROOT / "src" / "agentzaaheen" / "core" / "sdk" / "events.py"
 LEVELS = {"debug", "info", "warning", "error", "exception", "critical", "msg"}
 
 
+@cache  # reading all our code takes seconds, and five tests ask for it
 def calls() -> list[tuple[Path, ast.Call]]:
     out: list[tuple[Path, ast.Call]] = []
     for path in CODE:

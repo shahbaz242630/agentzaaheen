@@ -8,8 +8,10 @@ from collections.abc import Iterator
 import pytest
 from hypothesis import settings
 
+import tests.full_speed  # noqa: F401  # importing it is what asks for full speed
 from agentzaaheen.core.api.principal import act_as
 from tests.fixtures.principals import OWNER
+from tests.untraced import build_routes_untraced
 from tools.dashboard_reread import HourlyReads
 from tools.dashboard_uptime import UptimeLive
 
@@ -17,6 +19,8 @@ from tools.dashboard_uptime import UptimeLive
 # example slower than 0.2 seconds by default, which blocked a push with nothing wrong in the code.
 settings.register_profile("agentzaaheen", deadline=None)
 settings.load_profile("agentzaaheen")
+
+build_routes_untraced()
 
 
 @pytest.fixture(autouse=True)

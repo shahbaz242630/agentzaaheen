@@ -11,6 +11,7 @@ added here on purpose, in review.
 from __future__ import annotations
 
 import ast
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -208,6 +209,7 @@ def _opens_a_workspace(call: ast.Call) -> bool:
     return call.func.attr == "scoped" and (len(call.args) >= 2 or "workspace_id" in named)
 
 
+@cache  # reading all our code takes seconds
 def _openers() -> dict[str, int]:
     found: dict[str, int] = {}
     for path in [*SRC.rglob("*.py"), *(ROOT / "tools").rglob("*.py")]:
