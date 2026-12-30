@@ -354,3 +354,21 @@ def test_a_question_asked_during_a_turn_does_not_hold_the_turn_for_what_was_sent
         await d.wait()
 
     desk(body)
+
+
+def test_a_question_that_is_gone_before_it_is_taken_leaves_the_others_to_their_turn() -> None:
+    async def body(d: Desk) -> None:
+        await d.give(SHOP, A, "shop")
+        d.keep(B, "scheduled")
+        d.keep(B, "question", PERSON)
+        gone = d.kept.waiting[-1]
+        d.kept.meanwhile = lambda: d.kept.waiting.remove(gone)
+        d.wake(CAFE, B, person=True)
+        await settle()
+        assert list(d.going) == ["shop"]
+        await d.finish("shop")
+        assert list(d.going) == ["scheduled"]
+        await d.finish("scheduled")
+        await d.wait()
+
+    desk(body)

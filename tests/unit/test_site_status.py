@@ -162,3 +162,22 @@ def test_hostile_code_is_read_in_a_short_time(piece: str) -> None:
         began = time.perf_counter()
         site_words((start + piece * 200_000)[:200_000])
         assert time.perf_counter() - began < 5  # about a second; a pattern that reads again takes minutes
+
+
+def test_a_letter_that_grows_in_small_print_moves_nothing() -> None:
+    """The Turkish dotted I is one letter and its small form two: places after it must still match."""
+    page = (
+        "<style>.a { color: red }</style><p>\u0130stanbul has a new cafe.</p>"
+        "<!-- a note --><p>Open every single day.</p>"
+    )
+    assert site_words(page).splitlines() == ["\u0130stanbul has a new cafe.", "Open every single day."]
+
+
+def test_a_setting_that_is_not_a_name_is_no_planned_feature() -> None:
+    assert planned_names(site_words('const flags = [{ name: "chat_v2_x9", live: false }];')) == ()
+
+
+def test_a_badge_alone_deep_in_the_page_belongs_to_nothing() -> None:
+    deep = f"{'<div>' * 30}<span>Coming soon</span>{'</div>' * 30}"
+    page = f"<section><h3>Shared lists</h3>{deep}</section>"
+    assert planned_names(site_words(page)) == ()
