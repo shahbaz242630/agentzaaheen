@@ -244,6 +244,7 @@
   "claude_key": false,
   "zone": null,
   "taken": [],
+  "latest_here": null,
   "free": [],
   "unserved": []
  },

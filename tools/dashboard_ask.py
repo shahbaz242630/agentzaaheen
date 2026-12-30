@@ -43,8 +43,9 @@ done, sent back to the agent (twice at most), or finished by the Board itself;
 anything else waits for a person.
 
 Every project's agents share one local model, so tasks nobody waits for take turns
-across projects (:mod:`tools.dashboard_turns`). A task a person gave needs no turn,
-and an agent works it before any scheduled one still in its queue.
+across projects (:mod:`tools.dashboard_turns`). A task a person gave needs no turn
+(nor does a later step of a chain run a person started), and an agent works it before
+any scheduled one still in its queue.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from enum import StrEnum
+from functools import partial
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -92,6 +94,7 @@ from agentzaaheen.core.store import (
     AgentTasks,
     StoreError,
     TaskState,
+    Waiting,
     WorkspaceRow,
 )
 from tools.dashboard_turns import Turns
@@ -101,11 +104,6 @@ _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what 
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
 ProductName = Callable[[], Awaitable[str]]  # the tenant's own product name (Customize), read per task
-
-
-def by_itself(asked_by: str) -> bool:
-    """Whether no person gave the task: a schedule, a chain's hand-over or the Board did."""
-    return asked_by.startswith("system:")
 
 
 class AskVerdict(StrEnum):
@@ -206,7 +204,7 @@ class LaptopAsk:
         await (await self._switches.agent_tasks(workspace.workspace_id)).add(kept)
         await self._audit(workspace, agent_id, actor, now, AskVerdict.STARTED.value, chars=len(task))
         say(self._log, "agent_asked", workspace=workspace.slug, role=role_id, chars=len(task))
-        self.wake(workspace, agent_id)
+        self.wake(workspace, agent_id, person=not actor.startswith("system:"))
         return Asked(AskVerdict.STARTED.value, kept.task_id)
 
     async def start_scheduled(
@@ -293,9 +291,15 @@ class LaptopAsk:
 
     # ---- working tasks
 
-    def wake(self, workspace: WorkspaceRow, agent_id: UUID) -> None:
-        """Start the agent's worker unless it is already working through its tasks."""
-        if agent_id in self._running:
+    def wake(self, workspace: WorkspaceRow, agent_id: UUID, *, person: bool = False) -> None:
+        """Start the agent's worker unless it is already working through its tasks.
+
+        Its place in line for a turn is from now, unless a ``person`` gave the task: that needs none.
+        """
+        busy = agent_id in self._running
+        if not person:
+            self._turns.expect(agent_id, workspace.workspace_id, settled=busy)
+        if busy:
             # Its worker may be finding the queue empty right now: it looks once more before it stops.
             self._again.add(agent_id)
             self._turns.call(agent_id)  # it may be waiting for its turn, and this may need none
@@ -307,19 +311,31 @@ class LaptopAsk:
             tasks = await self._switches.agent_tasks(workspace.workspace_id)
             while True:
                 self._again.discard(agent_id)
-                givers = await tasks.queued_by(agent_id)
-                # The store hands out a person's task first: if one is queued, that is the one taken.
-                if not givers or not all(by_itself(giver) for giver in givers):
+                queued = await tasks.queued(agent_id)  # in the order the store hands them out
+                if all(why is Waiting.PERSON for why in queued):
+                    self._turns.leave(agent_id)
+                    worked = await self._next(workspace, tasks, agent_id)
+                elif queued[0] is Waiting.PERSON:
+                    self._turns.expect(agent_id, workspace.workspace_id)
+                    self._turns.away(agent_id)
                     worked = await self._next(workspace, tasks, agent_id)
                 else:
-                    if self._turns.full and not self._turns.in_line(agent_id):
-                        say(self._log, "agent_waits_its_turn", workspace=workspace.slug)
-                    if not await self._turns.take(agent_id):
+                    reader = queued[0] is Waiting.SCHEDULE and await self._reads_others(workspace, agent_id)
+                    if not await self._turns.take(
+                        agent_id,
+                        workspace.workspace_id,
+                        front=queued[0] is Waiting.SENT_BACK,
+                        reader=reader,
+                        on_wait=partial(say, self._log, "agent_waits_its_turn", workspace=workspace.slug),
+                    ):
                         continue  # a task was kept meanwhile, maybe a person's
                     try:
                         worked = await self._next(workspace, tasks, agent_id)
+                        # What the Board sent back is the same piece of work: it is done in the same turn.
+                        while worked and Waiting.SENT_BACK in await tasks.queued(agent_id):
+                            worked = await self._next(workspace, tasks, agent_id)
                     finally:
-                        self._turns.give_back()
+                        self._turns.give_back(agent_id)
                 if not worked and agent_id not in self._again:  # else one was kept while the queue was read
                     break
         except StoreError as exc:
@@ -327,6 +343,11 @@ class LaptopAsk:
         finally:
             self._turns.leave(agent_id)
             self._running.pop(agent_id, None)
+
+    async def _reads_others(self, workspace: WorkspaceRow, agent_id: UUID) -> bool:
+        """Whether its job card says it works after the team, from what the others found."""
+        role = self._library.get(await self._role_of(workspace, agent_id))
+        return role is not None and role.starts == "last"
 
     async def _next(self, workspace: WorkspaceRow, tasks: AgentTasks, agent_id: UUID) -> bool:
         """Take the agent's next task and work it; ``False`` when none waits."""
@@ -506,6 +527,7 @@ class LaptopAsk:
 
     async def start(self) -> None:
         """At start: tasks left running are failed (interrupted); queued ones are picked up."""
+        waiting: list[tuple[datetime, WorkspaceRow, UUID]] = []
         for workspace in self._workspaces() if self._workspaces is not None else ():
             try:
                 tasks = await self._switches.agent_tasks(workspace.workspace_id)
@@ -529,8 +551,10 @@ class LaptopAsk:
                     count=len(stopped),
                     waiting=len(queued),
                 )
-            for agent_id in queued:
-                self.wake(workspace, agent_id)
+            waiting += [(since, workspace, agent_id) for agent_id, since in queued.items()]
+        # The line for a turn is as it was before the stop: the longest waiting first, across all projects.
+        for _, workspace, agent_id in sorted(waiting, key=lambda one: one[0]):
+            self.wake(workspace, agent_id)
 
     async def _interrupted(self, workspace: WorkspaceRow, stopped: Sequence[AgentTask]) -> None:
         """A "blocked" note for each task cut off by a stop (its own conversation: the first is long gone)."""

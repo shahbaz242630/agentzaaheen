@@ -5,10 +5,11 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
 - ``GET .../setup``: what was approved before (its brief and documents), if
   anything, whether the person asking may approve one (and switch the Board
   on), whether a Claude key is saved for the Board, and the tenant's time zone.
-  Someone who may approve also gets start times that are free, the ones already
-  taken on this install (times and days only: never whose, what or how many,
-  since they may have no role in the other projects), and the roles whose main
-  tool has nothing connected behind it here.
+  Someone who may approve also gets start times that are free on this install,
+  the latest start this project has already, and the roles whose main tool has
+  nothing connected behind it here. The times already taken (times and days
+  only: never whose, what or how many) go only to someone who may see every
+  project they come from: the walls between projects come first.
 - ``PUT .../setup`` approves exactly the setup sent: the brief, the documents,
   the agents and when each starts, the monthly cap, and the Board on or not.
   Without a signed answer it says ``setup.needs_passkey``; the page asks
@@ -24,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -68,7 +70,8 @@ def need_of(tools: frozenset[str]) -> Need | None:
 class Around:
     """What a project's setup has to fit in with."""
 
-    starts: Sequence[Start] = ()  # everything planned to start by itself, in every project of the install
+    # Everything planned to start by itself in any project of the install, by project (only those with some).
+    starts: Mapping[UUID, Sequence[Start]] = field(default_factory=dict)
     unserved: Mapping[str, Need] = field(default_factory=dict)  # role id: what is not connected here
 
 
@@ -121,7 +124,7 @@ class ApprovedSetupOut(_View):
 
 
 class TakenOut(_View):
-    """A time something already starts at, on this install."""
+    """A time something already starts at, in a project the person may see."""
 
     time: str
     days: tuple[str, ...]
@@ -144,6 +147,7 @@ class SetupOut(_View):
     claude_key: bool = False
     zone: str | None = None
     taken: tuple[TakenOut, ...] = ()
+    latest_here: str | None = None  # this project's own latest start: who reads the others' work goes after
     free: tuple[str, ...] = ()  # times to suggest, the first ones first; enough for every agent
     unserved: tuple[UnservedOut, ...] = ()
 
@@ -187,9 +191,11 @@ class DashboardSetup:
         role = Role.OWNER if asking is None else asking.role  # nobody known: this computer's owner
         kept = await control.approved(workspace.workspace_id)
         may_approve = control.may(role, board=False)
-        # Who cannot plan starts is told nothing about the other projects', and gets the plain suggestions.
+        # Who cannot plan starts is told nothing about any, and gets the plain suggestions.
         around = Around() if self._around is None or not may_approve else await self._around(workspace)
-        taken = merged(around.starts)
+        taken = merged(start for starts in around.starts.values() for start in starts)
+        here = around.starts.get(workspace.workspace_id, ())
+        sees_all = asking is None or all(asking.sees(project) for project in around.starts)
         return SetupOut(
             connected=True,
             approved=None
@@ -199,7 +205,8 @@ class DashboardSetup:
             may_board=control.may(role, board=True),
             claude_key=await control.claude_key(),
             zone=(await self._zone()).key,
-            taken=tuple(TakenOut(time=time_text(s.at), days=day_names(s.days)) for s in taken),
+            taken=tuple(TakenOut(time=time_text(s.at), days=day_names(s.days)) for s in taken if sees_all),
+            latest_here=time_text(max(s.at for s in here)) if here else None,
             free=tuple(time_text(at) for at in free_times(taken, MAX_AGENTS)),
             unserved=tuple(UnservedOut(role_id=r, needs=n) for r, n in sorted(around.unserved.items())),
         )

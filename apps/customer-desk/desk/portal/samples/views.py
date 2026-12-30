@@ -576,7 +576,7 @@ def setup(story: Story) -> Json:
     one = story.about.scout
     return {
         "connected": True, "may_approve": True, "may_board": True, "claude_key": True,
-        "zone": story.clock.zone.key, "taken": [], "free": [], "unserved": [],
+        "zone": story.clock.zone.key, "taken": [], "free": [], "unserved": [], "latest_here": None,
         "approved": {
             "brief": one.brief, "documents": list(one.documents),
             "set_at": _iso(story.at(one.at, 14) + timedelta(minutes=9)),

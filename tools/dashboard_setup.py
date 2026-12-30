@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
+from uuid import UUID
 
 from agentzaaheen.core.api.project_setup import Around, Need, need_of
 from agentzaaheen.core.policy.project_setup import SetupControl
@@ -95,9 +96,11 @@ class LaptopSetups:
 
     async def around(self, workspace: WorkspaceRow) -> Around:
         """What setting ``workspace`` up has to fit in with."""
-        starts: list[Start] = []
+        starts: dict[UUID, list[Start]] = {}
         for one in self._workspaces():
-            starts += await self._starts(one, setting_up=one.workspace_id == workspace.workspace_id)
+            found = await self._starts(one, setting_up=one.workspace_id == workspace.workspace_id)
+            if found:
+                starts[one.workspace_id] = found
         return Around(starts, await self._unserved(workspace))
 
     async def _starts(self, workspace: WorkspaceRow, *, setting_up: bool) -> list[Start]:

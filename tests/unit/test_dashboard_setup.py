@@ -166,12 +166,10 @@ def installed(monkeypatch: pytest.MonkeyPatch, **more: Any) -> dashboard_setup.L
 def test_a_setup_sees_what_really_starts_in_every_project(monkeypatch: pytest.MonkeyPatch) -> None:
     around = asyncio.run(installed(monkeypatch).around(EVA))
     # Its own agents count though it is still off; agents that are off and other projects that are off do not.
-    assert list(around.starts) == [
-        Start(time(19, 0), 127),
-        Start(time(20, 0), 127),
-        Start(time(6, 0), 1),
-        Start(time(6, 20), 1),
-    ]
+    assert around.starts == {
+        EVA.workspace_id: [Start(time(19, 0), 127)],
+        SAGE.workspace_id: [Start(time(20, 0), 127), Start(time(6, 0), 1), Start(time(6, 20), 1)],
+    }
     assert around.unserved == {}  # nothing said about connections that were not looked at
 
 

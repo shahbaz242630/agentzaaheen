@@ -97,6 +97,13 @@ def test_only_a_due_agent_is_claimed_and_started() -> None:
     assert starter.started == [("eva", due.agent_id)]
 
 
+def test_after_a_stop_the_evening_goes_on_in_its_own_order_across_projects() -> None:
+    eva = Store(schedule(1, at=time(19, 40)), schedule(2, at=time(18, 0)))
+    cafe, starter = Store(schedule(3, at=time(19, 0))), Starter()
+    assert asyncio.run(job({EVA.workspace_id: eva, CAFE.workspace_id: cafe}, starter).tick()) == 3
+    assert [agent.int for _, agent in starter.started] == [2, 3, 1]
+
+
 def test_whoever_loses_the_claim_starts_nothing_and_a_refusal_is_not_a_start() -> None:
     starter = Starter()
     assert asyncio.run(job({EVA.workspace_id: Store(schedule(1), win=False)}, starter).tick()) == 0

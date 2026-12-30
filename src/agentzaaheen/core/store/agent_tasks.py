@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from uuid import UUID
 
 import asyncpg
@@ -43,6 +43,15 @@ class TaskState(StrEnum):
     RUNNING = "running"
     FINISHED = "finished"
     FAILED = "failed"
+
+
+class Waiting(IntEnum):
+    """Why a queued task is there. The lowest is taken first, however long another has waited (S9)."""
+
+    PERSON = 0  # a person waits for it: they gave it, or started the chain run it is a step of
+    SENT_BACK = 1  # the Board sent its result back: the same piece of work, done again
+    CHAIN = 2  # a step of a chain that started by itself
+    SCHEDULE = 3  # its agent's own schedule gave it
 
 
 @dataclass(frozen=True)
@@ -98,13 +107,22 @@ _ADD_STEP = (
     + """ON CONFLICT (tenant_id, project_id, chain_id)
     WHERE chain_id IS NOT NULL AND state IN ('queued', 'running') DO NOTHING"""
 )
-# A person's task goes before one that started by itself, however long that one has waited (S9).
+# Why a queued task ``t`` waits, as ``Waiting`` numbers it. A chain run is a person's when its first step is.
+_WHY = """CASE
+    WHEN NOT starts_with(t.asked_by, 'system:') OR EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS f
+        WHERE f.tenant_id = t.tenant_id AND f.project_id = t.project_id AND f.chain_run = t.chain_run
+            AND f.chain_step = 0 AND NOT starts_with(f.asked_by, 'system:')) THEN 0
+    WHEN t.asked_by = 'system:board' THEN 1
+    WHEN t.chain_id IS NOT NULL THEN 2
+    ELSE 3 END"""
+# A step of a chain goes by its age among the tasks that started by themselves, like any of them.
+_NEXT_FIRST = f"least({_WHY}, 2), t.asked_at, t.task_id"
 _CLAIM = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'running', started_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = (
-    SELECT task_id FROM agentzaaheen.agent_tasks
-    WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state = 'queued'
-    ORDER BY starts_with(asked_by, 'system:'), asked_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
+    SELECT t.task_id FROM agentzaaheen.agent_tasks AS t
+    WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.agent_id = $3 AND t.state = 'queued'
+    ORDER BY {_NEXT_FIRST} LIMIT 1 FOR UPDATE OF t SKIP LOCKED
 )
 RETURNING {_COLUMNS}
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
@@ -118,13 +136,15 @@ WHERE tenant_id = $1 AND project_id = $2 AND state = 'running'
 RETURNING {_COLUMNS}
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _QUEUED_AGENTS = """
-SELECT DISTINCT agent_id FROM agentzaaheen.agent_tasks
+SELECT agent_id, min(asked_at) AS since FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'queued'
+GROUP BY agent_id ORDER BY since, agent_id
 """
-_QUEUED_BY = """
-SELECT asked_by FROM agentzaaheen.agent_tasks
-WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state = 'queued'
-"""
+_QUEUED = f"""
+SELECT {_WHY} AS why FROM agentzaaheen.agent_tasks AS t
+WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.agent_id = $3 AND t.state = 'queued'
+ORDER BY {_NEXT_FIRST}
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _WAITING = """
 SELECT count(*) FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state IN ('queued', 'running')
@@ -332,7 +352,7 @@ class AgentTasks:
     async def claim(self, agent_id: UUID, now: datetime) -> AgentTask | None:
         """Take the agent's next queued task and mark it running; ``None`` when none waits.
 
-        The oldest one a person gave, else the oldest one that started by itself (``system:...``).
+        The oldest one a person waits for, else one the Board sent back, else the oldest (:class:`Waiting`).
         """
         require_aware(now)
         async with self._scope.write("an agent task started") as conn:
@@ -362,15 +382,15 @@ class AgentTasks:
         async with self._scope.write("agent tasks interrupted") as conn:
             return [_task(row) for row in await conn.fetch(_INTERRUPT, *self._key, now, TASK_INTERRUPTED)]
 
-    async def queued_agents(self) -> list[UUID]:
-        """The agents with a task waiting to start."""
+    async def queued_agents(self) -> dict[UUID, datetime]:
+        """The agents with a task waiting to start, and since when; the longest waiting first."""
         async with self._scope.connection() as conn:
-            return [row["agent_id"] for row in await conn.fetch(_QUEUED_AGENTS, *self._key)]
+            return {row["agent_id"]: row["since"] for row in await conn.fetch(_QUEUED_AGENTS, *self._key)}
 
-    async def queued_by(self, agent_id: UUID) -> list[str]:
-        """Who gave each task that waits to start for this agent (a person, or ``system:...``)."""
+    async def queued(self, agent_id: UUID) -> list[Waiting]:
+        """Why each queued task of this agent waits, in the order :meth:`claim` takes them."""
         async with self._scope.connection() as conn:
-            return [row["asked_by"] for row in await conn.fetch(_QUEUED_BY, *self._key, agent_id)]
+            return [Waiting(row["why"]) for row in await conn.fetch(_QUEUED, *self._key, agent_id)]
 
     async def waiting(self, agent_id: UUID) -> int:
         """How many of the agent's tasks are queued or running."""

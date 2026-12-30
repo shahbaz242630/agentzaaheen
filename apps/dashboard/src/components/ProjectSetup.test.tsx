@@ -14,6 +14,7 @@ const OPEN: SetupOut = {
   claude_key: true,
   zone: "Asia/Dubai",
   taken: [],
+  latest_here: null,
   free: ["20:00", "20:20", "20:40", "21:00", "21:20"],
   unserved: [],
 };
@@ -81,6 +82,15 @@ describe("when each agent works, before anyone changes it", () => {
       free: ["23:40", "19:40", "19:20", "19:00"],
     });
     expect([plans.writer?.time, plans.dev?.time, plans.boss?.time]).toEqual(["19:20", "19:40", "23:40"]);
+  });
+
+  it("starts one that reads the others' work after the agents the project already has, if the day has a free time", () => {
+    const boss = [picked("boss", "last")];
+    const free = ["20:20", "22:20", "22:40", "19:40"];
+    expect(firstPlans(boss, { ...OPEN, free, latest_here: "22:00" }).boss?.time).toBe("22:20");
+    const two = firstPlans([...boss, picked("writer")], { ...OPEN, free: ["20:20", "20:40", "22:20"], latest_here: "22:00" });
+    expect([two.writer?.time, two.boss?.time]).toEqual(["20:20", "22:20"]);
+    expect(firstPlans(boss, { ...OPEN, free: ["19:40", "19:20"], latest_here: "23:40" }).boss?.time).toBe("19:40");
   });
 
   it("does not start one that has nothing connected to work on, and gives its time to the others", () => {

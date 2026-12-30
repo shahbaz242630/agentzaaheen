@@ -50,7 +50,6 @@ WANTED = WantedSetup(
     2000,
     True,
 )
-EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
 
 
 class Control:
@@ -82,8 +81,14 @@ class Control:
         return self.verdict
 
 
+EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
+OTHER = UUID(int=78)
 AROUND = Around(
-    (Start(time(20, 0), 127), Start(time(20, 30), 2), Start(time(20, 30), 1)), {"support": "mailbox"}
+    {
+        EVA.workspace_id: (Start(time(20, 0), 127), Start(time(20, 30), 2)),
+        OTHER: (Start(time(20, 30), 1), Start(time(21, 0), 1)),
+    },
+    {"support": "mailbox"},
 )
 
 
@@ -126,6 +131,7 @@ def test_approving_goes_through_whole_and_the_documents_are_read_at_once() -> No
         "claude_key": True,
         "zone": "Asia/Dubai",
         "taken": [],
+        "latest_here": None,
         "unserved": [],
     }
     ((args, who),) = control.calls
@@ -186,14 +192,37 @@ def test_the_board_is_shown_as_the_owners_alone() -> None:
 
 def test_the_times_offered_are_clear_of_every_start_and_say_only_when() -> None:
     shown = asyncio.run(desk(Control(), around=AROUND).view(EVA)).model_dump(mode="json")
-    assert shown["free"][:2] == ["20:50", "21:10"]
+    assert shown["free"][:2] == ["21:20", "21:40"]
     every = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
     # Two starts at one time read as one: not how many there are, nor whose.
     assert shown["taken"] == [
         {"time": "20:00", "days": every},
         {"time": "20:30", "days": ["monday", "tuesday"]},
+        {"time": "21:00", "days": ["monday"]},
     ]
+    assert shown["latest_here"] == "20:30"  # its own latest, not the other project's
     assert shown["unserved"] == [{"role_id": "support", "needs": "mailbox"}]
+
+
+@pytest.mark.parametrize(
+    ("rooms", "around", "times"),
+    [
+        ((EVA.workspace_id,), AROUND, 0),
+        ((EVA.workspace_id, OTHER), AROUND, 3),
+        ((EVA.workspace_id,), Around({EVA.workspace_id: AROUND.starts[EVA.workspace_id]}), 2),
+    ],
+)
+def test_taken_times_go_only_to_who_may_see_every_project_they_are_from(
+    rooms: tuple[UUID, ...], around: Around, times: int
+) -> None:
+    who = Principal(
+        role=Role.ADMIN, user_id=UUID(int=5), tenant_role=None,
+        workspace_roles=tuple((room, Role.ADMIN) for room in rooms),
+    ).in_workspace(EVA.workspace_id)  # fmt: skip
+    shown = asyncio.run(acting_as(who, desk(Control(), around=around).view(EVA)))
+    assert len(shown.taken) == times
+    assert shown.latest_here == "20:30"  # this project is theirs
+    assert shown.free[0] == ("21:20" if OTHER in around.starts else "20:50")  # still clear of all of them
 
 
 @pytest.mark.parametrize("who", [MEMBER, VIEWER])

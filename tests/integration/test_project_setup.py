@@ -157,9 +157,9 @@ def test_the_next_project_is_offered_times_clear_of_the_first_ones(
             setups = LaptopSetups(
                 switches, load_roles(tmp_path), clock=desk.clock, workspaces=lambda: [shop, cafe]
             )
-            assert (await setups.around(cafe)).starts == []
+            assert (await setups.around(cafe)).starts == {}
             assert await desk.approve(WANTED) is SetupVerdict.DONE
-            assert (await setups.around(cafe)).starts == [Start(time(20, 0), 127)]
+            assert (await setups.around(cafe)).starts == {SHOP: [Start(time(20, 0), 127)]}
             # Its agent switched off starts nothing, so its time is free again.
             agent = await desk.agents.agent_of(SHOP, FIRST)
             assert agent is not None
@@ -168,7 +168,7 @@ def test_the_next_project_is_offered_times_clear_of_the_first_ones(
                 channel=Channel.DASHBOARD, step_up_at=None,
             )  # fmt: skip
             assert off is AgentVerdict.DONE
-            assert (await setups.around(cafe)).starts == []
+            assert (await setups.around(cafe)).starts == {}
 
     run(body())
 

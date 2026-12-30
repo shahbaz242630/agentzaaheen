@@ -63,12 +63,23 @@ const APART = 20; // minutes between two starts, as the server's suggestions kee
 // What each agent does unless the person says otherwise. All projects share one local model, so the server names the
 // times nothing else starts at. One that reads the others' work starts last; one that waits for a task to be handed to
 // it, or has nothing connected here to work on, does not start by itself.
-export function firstPlans(agents: readonly PickedAgent[], setup: Pick<SetupOut, "free" | "unserved">): Record<string, Plan> {
+export function firstPlans(agents: readonly PickedAgent[], setup: Pick<SetupOut, "free" | "unserved" | "latest_here">): Record<string, Plan> {
   const unserved = new Set(setup.unserved.map((u) => u.role_id));
   const alone = agents.filter((a) => a.starts !== "asked" && !unserved.has(a.id));
   const order = [...alone.filter((a) => a.starts !== "last"), ...alone.filter((a) => a.starts === "last")];
+  const readers = alone.filter((a) => a.starts === "last").length;
   // The best free times, in the order of the day; the others get the next ones, for when the person ticks them.
-  const times = [...setup.free.slice(0, order.length).sort(), ...setup.free.slice(order.length)];
+  const best = setup.free.slice(0, order.length).sort();
+  const early = best.slice(0, order.length - readers);
+  let last = best.slice(order.length - readers);
+  // This project's own agents may start later than that: then a free time after them, if that day has one.
+  const after = [...early, setup.latest_here ?? ""].sort().at(-1) ?? "";
+  if (last[0] !== undefined && last[0] <= after) {
+    const later = setup.free.filter((time) => time > after).sort();
+    if (later.length >= readers) last = later.slice(0, readers);
+  }
+  const used = [...early, ...last];
+  const times = [...used, ...setup.free.filter((time) => !used.includes(time))];
   order.push(...agents.filter((a) => !alone.includes(a)));
   return Object.fromEntries(
     order.map((agent, n) => [
@@ -312,7 +323,7 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
         {agents.length > 0 && (
           <p className="text-xs text-muted">
             All agents share one local model and take turns, so the suggested times are {APART} minutes apart
-            {setup.taken.length > 0 && " and keep clear of what already starts by itself on this install"}.
+            and keep clear of what already starts by itself on this install.
             {early && " The evening is full, so some start earlier in the day."} You can change any of them.
           </p>
         )}

@@ -40,6 +40,7 @@ from agentzaaheen.core.store import (
     SendBack,
     StoreError,
     TaskState,
+    Waiting,
     migrate,
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardChange, BoardSettings, BoardSettingsRows
@@ -178,6 +179,22 @@ def test_a_scheduled_result_is_fixed_twice_at_most_and_only_after_the_board_sent
             cafe = db.scoped(TENANT, CAFE)
             assert await ChainReviews(cafe).rounds([shop.first]) == {}
             assert await AgentTasks(cafe).result_tasks(shop.first) == []
+
+    run(body())
+
+
+def test_one_sent_back_is_taken_before_an_older_scheduled_task(test_db: ScratchDb, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            shop = await _shop(db, tmp_path)
+            older = replace(shop.task(), task_id=uuid4(), asked_at=NOW - timedelta(minutes=5))
+            await shop.tasks.add(older)
+            review, again = shop.review(shop.first), shop.again(2)
+            assert await shop.reviews.add(review)
+            await shop.reviews.send_back(review.review_id, again, by=BOARD_ACTOR, at=NOW)
+            assert await shop.tasks.queued(shop.agent) == [Waiting.SENT_BACK, Waiting.SCHEDULE]
+            assert await shop.finish() == again.task_id
+            assert await shop.finish() == older.task_id
 
     run(body())
 

@@ -17,7 +17,8 @@ import pytest
 
 from agentzaaheen.core.api.agent_chains import last_run
 from agentzaaheen.core.registry.roles import RoleLibrary
-from agentzaaheen.core.runner.chains import ChainCode, RunStarted, StepEnd, chain_actor
+from agentzaaheen.core.runner.chain_review import agent_schedule_actor
+from agentzaaheen.core.runner.chains import ChainCode, RunStarted, StepEnd, chain_actor, schedule_actor
 from agentzaaheen.core.store import (
     TASK_DECLINED,
     AgentChain,
@@ -30,6 +31,7 @@ from agentzaaheen.core.store import (
     ChainReviews,
     ChainState,
     TaskState,
+    Waiting,
 )
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import Rig, rig
@@ -138,6 +140,45 @@ def test_a_run_hands_each_finished_step_on_and_the_next_reads_it_as_untrusted(
         ("chain.finished", "chain.finished"),
         ("chain.run", "chain.started"),
     ]
+
+
+@pytest.mark.parametrize("person", [True, False])
+def test_the_steps_of_a_run_a_person_started_wait_behind_no_schedule(
+    test_db: ScratchDb, library: RoleLibrary, person: bool
+) -> None:
+    async def use(r: Rig) -> list[list[Waiting]]:
+        first, second = await two_agents(r)
+        chain = await chain_of(r, (first, second))
+        tasks, run_id = AgentTasks(r.db.scoped(TENANT, EVA)), uuid4()
+        by = ME if person else schedule_actor(chain.chain_id)
+        one = AgentTask(
+            uuid4(),
+            first,
+            "One.",
+            by,
+            r.clock(),
+            TaskState.QUEUED,
+            chain=ChainLink(chain.chain_id, run_id, 0),
+        )
+        assert await tasks.add_step(one)
+        seen = [await tasks.queued(first)]
+        assert await tasks.claim(first, r.clock()) is not None
+        await tasks.end(one.task_id, TaskState.FINISHED, r.clock(), outcome="ok")
+        mine = AgentTask(uuid4(), second, "Daily.", agent_schedule_actor(second), r.clock(), TaskState.QUEUED)
+        await tasks.add(mine)  # older than the step, and only behind it when a person waits
+        r.clock.now += timedelta(seconds=1)
+        link = ChainLink(chain.chain_id, run_id, 1, one.task_id)
+        by = chain_actor(chain.chain_id)
+        assert await tasks.add_step(
+            AgentTask(uuid4(), second, "Two.", by, r.clock(), TaskState.QUEUED, chain=link)
+        )
+        return [*seen, await tasks.queued(second)]
+
+    assert rig(test_db, library, use) == (
+        [[Waiting.PERSON], [Waiting.PERSON, Waiting.SCHEDULE]]
+        if person
+        else [[Waiting.CHAIN], [Waiting.SCHEDULE, Waiting.CHAIN]]
+    )
 
 
 def test_a_failed_step_stops_the_run_and_says_why(test_db: ScratchDb, library: RoleLibrary) -> None:
