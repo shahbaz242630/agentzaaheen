@@ -10,15 +10,28 @@ code (React, Vue, Svelte, plain HTML). Two steps, the same for every project:
   the product says to its customers.
 
 Which strings are sentences is told by simple rules, so a stray line of code may
-stay and a very short label may go. What is kept is still untrusted text.
+stay and a very short label may go. An item the page marks as live, in beta or
+only planned (:mod:`~agentzaaheen.core.sdk.site_status`) is one line that starts
+with that status, however short: ``[planned] Shared lists | One list for the
+whole house.`` What is kept is still untrusted text.
 """
 
 from __future__ import annotations
 
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
+
+from agentzaaheen.core.sdk.site_status import (
+    LIVE,
+    MIN_WORDS,
+    PLANNED,
+    marked_items,
+    mostly_words,
+    plain_words,
+    status_of,
+)
 
 MAX_SITE_FILES = 3
 _PAGE_SUFFIXES = frozenset({".tsx", ".jsx", ".vue", ".svelte", ".html"})
@@ -35,21 +48,24 @@ _NOT_SITE = re.compile(
     r"|dist|build|public|vendor|api)(?:[-_./]|$)",
     re.IGNORECASE,
 )
-_COMMENT = re.compile(r"/\*.*?\*/|<!--.*?-->|(?<![:\"'`\w])//[^\n]*", re.DOTALL)
-_CODE_BLOCK = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
-_IMPORT = re.compile(r"^\s*(?:import|export)\b[^;\n]*\bfrom\b[^\n]*$", re.MULTILINE)
+# What opens a comment, a style or a script, and what closes it. Looked up one by one: a single pattern for
+# both ends reads the rest of the file again for every opening that is never closed.
+_COMMENT = re.compile(r"/\*|<!--|(?<![:\"'`\w])//[^\n]*")
+_COMMENT_ENDS = {"/*": "*/", "<!--": "-->"}
+_CODE_BLOCK = re.compile(r"<(style|script)\b[^<>]*+>", re.IGNORECASE)
+_BLOCK_ENDS = {"style": "</style>", "script": "</script>"}
+_IMPORT = re.compile(r"^[ \t]*+(?:import|export)\b[^;\n]*\bfrom\b[^\n]*$", re.MULTILINE)
 _STYLE = re.compile(r"\b(?:className|class|style|d|viewBox|src|href)=(?:\"[^\"]*\"|'[^']*'|\{`[^`]*`\})")
 # Text between two tags, or a quoted string: in the order they stand in the file.
 _TEXT = re.compile(
-    r">([^<>{}]+)<|\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`", re.DOTALL
+    r">([^<>{}]++)<|(?<!\\)\"((?:[^\"\\\n]|\\.)*+)\"|(?<!\\)'((?:[^'\\\n]|\\.)*+)'"
+    r"|(?<!\\)`((?:[^`\\]|\\.)*+)`",
+    re.DOTALL,
 )
-_META = re.compile(r"<meta\b[^>]*\bcontent=\"([^\"]{15,})\"", re.IGNORECASE)
-_PLAIN_WORD = re.compile(
-    r"[^\W\d_]+(?:['\u2019][^\W\d_]+)?[,.;:!?)]*|\(?[^\W\d_]+\)?|&|[-\u2013\u2014]|[£$€]?\d[\d,.%]*"
-)
-_CODE_MARK = re.compile(r"=>|&&|\|\||===|[{};]\s*$|\bconst\b|\breturn\b|\$\{")
-MIN_WORDS = 3
-_MOSTLY = 0.75  # of a string's parts that must be plain words, or it is styling or code
+_META = re.compile(r"<meta\b[^<>]*\bcontent=\"([^\"]{15,})\"", re.IGNORECASE)
+_MARK = re.compile(r"\[(planned|live)\] (.+)")
+_BETWEEN = " | "  # between the texts of one marked item
+_MAX_NAME_WORDS = 6  # a longer text beside a mark is a sentence about the item, not its name
 
 
 def pick_site_files(paths: Sequence[str]) -> list[str]:
@@ -71,22 +87,58 @@ def is_site_file(path: str) -> bool:
 
 
 def site_words(text: str) -> str:
-    """The sentences in a page's code, one a line, each once."""
-    body = _IMPORT.sub("", _COMMENT.sub(" ", text))
+    """The sentences in a page's code, one a line, each once; a marked item starts with its status."""
+    body = _IMPORT.sub("", _without(text, _COMMENT, _COMMENT_ENDS))
     said = [html.unescape(m) for m in _META.findall(body)]
-    body = _STYLE.sub("", _CODE_BLOCK.sub(" ", body))
-    for groups in _TEXT.findall(body):
-        words = " ".join(html.unescape("".join(groups)).replace("\\n", " ").replace("\\", "").split())
-        if _is_sentence(words):
-            said.append(words)
-    return "\n".join(dict.fromkeys(said))
+    body = _STYLE.sub("", _without(body, _CODE_BLOCK, _BLOCK_ENDS))
+    items = marked_items(body)
+    lines = [(item.at, f"[{item.status}] {_BETWEEN.join(dict.fromkeys(item.parts))}") for item in items]
+    marked = {part for item in items for part in item.parts}
+    for match in _TEXT.finditer(body):
+        words = plain_words(match.group(match.lastindex or 0))
+        if words in marked or status_of(words, expected=False):  # said in its item's line; or only the mark
+            continue
+        if mostly_words(words, MIN_WORDS):
+            lines.append((match.start(), words))
+    return "\n".join(dict.fromkeys([*said, *(line for _, line in sorted(lines, key=lambda at: at[0]))]))
 
 
-def _is_sentence(words: str) -> bool:
-    parts = words.split()
-    if len(parts) < MIN_WORDS or _CODE_MARK.search(words):
-        return False
-    return sum(_PLAIN_WORD.fullmatch(p) is not None for p in parts) >= _MOSTLY * len(parts)
+def planned_names(words: str) -> tuple[str, ...]:
+    """The names of the items :func:`site_words` marked as planned, unless the page also has them live."""
+    names: dict[str, list[str]] = {PLANNED: [], LIVE: []}
+    for line in words.splitlines():
+        mark = _MARK.fullmatch(line)
+        if mark:
+            names[mark.group(1)] += [
+                part
+                for part in mark.group(2).split(_BETWEEN)
+                if len(part.split()) <= _MAX_NAME_WORDS and not part.endswith((".", "!", "?"))
+            ]
+    return tuple(name for name in dict.fromkeys(names[PLANNED]) if name not in names[LIVE])
 
 
-__all__ = ["MAX_SITE_FILES", "is_site_file", "pick_site_files", "site_words"]
+def _without(text: str, opening: re.Pattern[str], ends: Mapping[str, str]) -> str:
+    """``text`` with every block that is opened and closed again replaced by a space."""
+    lower = text.lower()
+    if len(lower) != len(text):  # a letter whose small form is longer: the places would not match
+        lower = text
+    kept: list[str] = []
+    unclosed: set[str] = set()  # ends that do not come any more
+    at = 0
+    while match := opening.search(text, at):
+        kind = (match.group(1) if opening.groups else match.group()).lower()
+        end = match.end()
+        if kind in ends:
+            found = -1 if kind in unclosed else lower.find(ends[kind], end)
+            if found < 0:
+                unclosed.add(kind)
+                kept.append(text[at:end])
+                at = end
+                continue
+            end = found + len(ends[kind])
+        kept.append(text[at : match.start()] + " ")
+        at = end
+    return "".join(kept) + text[at:]
+
+
+__all__ = ["MAX_SITE_FILES", "is_site_file", "pick_site_files", "planned_names", "site_words"]
