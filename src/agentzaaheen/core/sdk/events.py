@@ -1070,6 +1070,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The {role} agent of {workspace} was given its scheduled task.",
         why="Its time today has come in the owner's time zone, and it had not started on its schedule today.",
     ),
+    "agent_waits_its_turn": LogEvent(
+        "info",
+        what="An agent of {workspace} has work that started by itself and waits for its turn.",
+        why="All projects share one local model, so such work runs one after another across projects. "
+        "A person's own question does not wait for it.",
+    ),
     "agent_schedule_skipped": LogEvent(
         "info",
         what="The {role} agent of {workspace} did not start its scheduled task today.",

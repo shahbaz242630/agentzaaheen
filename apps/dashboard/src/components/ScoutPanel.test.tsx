@@ -16,6 +16,9 @@ const OPEN: SetupOut = {
   may_board: true,
   claude_key: true,
   zone: "Asia/Dubai",
+  taken: [],
+  free: ["20:00", "20:20", "20:40"],
+  unserved: [],
 };
 
 const ROLES: RoleChoice[] = [

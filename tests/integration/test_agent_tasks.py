@@ -8,6 +8,7 @@ tenant sees none of it.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -138,5 +139,25 @@ def test_a_task_only_moves_forward_and_keeps_its_words(test_db: ScratchDb, tmp_p
             assert await other.fetchval("SELECT count(*) FROM agentzaaheen.agent_tasks") == 0
         finally:
             await other.close()
+
+    run(body())
+
+
+def test_a_persons_task_is_taken_before_older_ones_that_started_by_themselves(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    async def body() -> None:
+        agent = await _agent(test_db.app_url, tmp_path)
+        async with open_db(test_db.app_url) as db:
+            shop = AgentTasks(db.scoped(TENANT, SHOP))
+            by_itself = f"system:agent-schedule-{agent}"
+            await shop.add(replace(_task(1, agent), asked_by=by_itself))
+            await shop.add(replace(_task(2, agent, NOW + timedelta(seconds=1)), asked_by=by_itself))
+            await shop.add(_task(3, agent, NOW + timedelta(seconds=2)))
+            assert sorted(await shop.queued_by(agent)) == sorted([by_itself, by_itself, WHO])
+            assert await AgentTasks(db.scoped(TENANT, CAFE)).queued_by(agent) == []  # behind the wall
+            taken = [await shop.claim(agent, NOW + timedelta(minutes=1)) for _ in range(3)]
+            assert [t.task_id.int for t in taken if t is not None] == [3, 1, 2]
+            assert await shop.queued_by(agent) == []
 
     run(body())

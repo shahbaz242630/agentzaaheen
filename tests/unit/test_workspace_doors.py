@@ -94,6 +94,8 @@ DOORS = {
     "src/agentzaaheen/core/policy/agent_schedules.py",
     # A project's approved setup (0078): the workspace comes from the API door's address; the approved brief
     # and documents are kept, and read for that same workspace's agents and knowledge, behind its wall.
+    # What a new setup keeps clear of (S9) goes through the server's own list, one workspace at a time: only
+    # times and days leave each wall, merged so nothing says whose they are, and only to who may approve one.
     "src/agentzaaheen/core/policy/project_setup.py",
     "tools/dashboard_setup.py",
     # Chain results and their Board reviews (ADR-049 slice d): the workspace comes from the API door's

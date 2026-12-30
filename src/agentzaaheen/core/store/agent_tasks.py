@@ -98,12 +98,13 @@ _ADD_STEP = (
     + """ON CONFLICT (tenant_id, project_id, chain_id)
     WHERE chain_id IS NOT NULL AND state IN ('queued', 'running') DO NOTHING"""
 )
+# A person's task goes before one that started by itself, however long that one has waited (S9).
 _CLAIM = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'running', started_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = (
     SELECT task_id FROM agentzaaheen.agent_tasks
     WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state = 'queued'
-    ORDER BY asked_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ORDER BY starts_with(asked_by, 'system:'), asked_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
 RETURNING {_COLUMNS}
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
@@ -119,6 +120,10 @@ RETURNING {_COLUMNS}
 _QUEUED_AGENTS = """
 SELECT DISTINCT agent_id FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'queued'
+"""
+_QUEUED_BY = """
+SELECT asked_by FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state = 'queued'
 """
 _WAITING = """
 SELECT count(*) FROM agentzaaheen.agent_tasks
@@ -325,7 +330,10 @@ class AgentTasks:
             return {row["chain_id"]: _task(row) for row in await conn.fetch(_CHAINS_LATEST, *self._key)}
 
     async def claim(self, agent_id: UUID, now: datetime) -> AgentTask | None:
-        """Take the agent's oldest queued task and mark it running; ``None`` when none waits."""
+        """Take the agent's next queued task and mark it running; ``None`` when none waits.
+
+        The oldest one a person gave, else the oldest one that started by itself (``system:...``).
+        """
         require_aware(now)
         async with self._scope.write("an agent task started") as conn:
             row = await conn.fetchrow(_CLAIM, *self._key, agent_id, now)
@@ -358,6 +366,11 @@ class AgentTasks:
         """The agents with a task waiting to start."""
         async with self._scope.connection() as conn:
             return [row["agent_id"] for row in await conn.fetch(_QUEUED_AGENTS, *self._key)]
+
+    async def queued_by(self, agent_id: UUID) -> list[str]:
+        """Who gave each task that waits to start for this agent (a person, or ``system:...``)."""
+        async with self._scope.connection() as conn:
+            return [row["asked_by"] for row in await conn.fetch(_QUEUED_BY, *self._key, agent_id)]
 
     async def waiting(self, agent_id: UUID) -> int:
         """How many of the agent's tasks are queued or running."""

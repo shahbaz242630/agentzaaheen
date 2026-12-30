@@ -57,26 +57,60 @@ export function usualTask(mission: string): string {
   return `Do today's work for this project. Your job: ${mission.trim()} Give the finished result, ready to use.`;
 }
 
-const FIRST_START = 20 * 60; // 20:00, in minutes
-const APART = 20;
-const LAST_START = 23 * 60 + 40;
+const EVENING = "20:00"; // the server suggests times from here on first
+const APART = 20; // minutes between two starts, as the server's suggestions keep them (start_times.py)
 
-// What each agent does unless the person says otherwise. They share one model, so they start one after another; one
-// that reads the others' work starts last, and one that waits for a task to be handed to it does not start by itself.
-export function firstPlans(agents: readonly PickedAgent[]): Record<string, Plan> {
-  const daily = agents.filter((a) => a.starts !== "asked");
-  const order = [...daily.filter((a) => a.starts !== "last"), ...daily.filter((a) => a.starts === "last")];
+// What each agent does unless the person says otherwise. All projects share one local model, so the server names the
+// times nothing else starts at. One that reads the others' work starts last; one that waits for a task to be handed to
+// it, or has nothing connected here to work on, does not start by itself.
+export function firstPlans(agents: readonly PickedAgent[], setup: Pick<SetupOut, "free" | "unserved">): Record<string, Plan> {
+  const unserved = new Set(setup.unserved.map((u) => u.role_id));
+  const alone = agents.filter((a) => a.starts !== "asked" && !unserved.has(a.id));
+  const order = [...alone.filter((a) => a.starts !== "last"), ...alone.filter((a) => a.starts === "last")];
+  // The best free times, in the order of the day; the others get the next ones, for when the person ticks them.
+  const times = [...setup.free.slice(0, order.length).sort(), ...setup.free.slice(order.length)];
+  order.push(...agents.filter((a) => !alone.includes(a)));
   return Object.fromEntries(
-    agents.map((agent) => {
-      const at = Math.min(FIRST_START + Math.max(0, order.indexOf(agent)) * APART, LAST_START);
-      const time = `${String(Math.floor(at / 60)).padStart(2, "0")}:${String(at % 60).padStart(2, "0")}`;
-      return [
-        agent.id,
-        { byItself: agent.starts !== "asked", time, days: [...DAYS], task: usualTask(agent.mission).slice(0, MAX_TASK) },
-      ];
+    order.map((agent, n) => [
+      agent.id,
+      {
+        byItself: alone.includes(agent),
+        time: times[n % times.length] ?? EVENING,
+        days: [...DAYS],
+        task: usualTask(agent.mission).slice(0, MAX_TASK),
+      },
+    ]),
+  );
+}
+
+interface Start {
+  time: string;
+  days: readonly Weekday[];
+}
+
+const DAY = 24 * 60;
+
+function minutesOfWeek({ time, days }: Start): number[] {
+  const [hours = 0, minutes = 0] = time.split(":").map(Number);
+  return days.map((day) => DAYS.indexOf(day) * DAY + hours * 60 + minutes);
+}
+
+// Whether two starts come close together on any day, also over midnight.
+export function tooClose(one: Start, other: Start): boolean {
+  const others = minutesOfWeek(other);
+  return minutesOfWeek(one).some((a) =>
+    others.some((b) => {
+      const apart = Math.abs(a - b);
+      return Math.min(apart, 7 * DAY - apart) < APART;
     }),
   );
 }
+
+const NEEDS: Record<SetupOut["unserved"][number]["needs"], string> = {
+  mailbox: "No mailbox is connected to this project, so it has nothing to work on yet. Connect one first, or tick it anyway.",
+  payments:
+    "No payment service is connected to this project, so it has nothing to work on yet. Connect one first, or tick it anyway.",
+};
 
 interface Props {
   slug: string;
@@ -135,8 +169,28 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  const first = firstPlans(agents);
+  const first = firstPlans(agents, setup);
   const planOf = (agent: PickedAgent): Plan => plans[agent.id] ?? (first[agent.id] as Plan);
+  // What else starts close to this agent's time, in words, or null. It only advises: the person may keep the time.
+  const clashOf = (agent: PickedAgent): string | null => {
+    const plan = planOf(agent);
+    if (!plan.byItself || whenProblem(plan.time, plan.days) !== null) return null;
+    const here = agents
+      .filter((other) => other.id !== agent.id)
+      .map((other) => ({ title: other.title, plan: planOf(other) }))
+      .filter((other) => other.plan.byItself && whenProblem(other.plan.time, other.plan.days) === null);
+    const close = [
+      ...here.filter((other) => tooClose(plan, other.plan)).map((other) => `${other.title} starts at ${other.plan.time}`),
+      ...setup.taken.filter((start) => tooClose(plan, start)).map((start) => `other work already starts at ${start.time}`),
+    ];
+    if (close.length === 0) return null;
+    const all = [...here.map((other) => other.plan), ...setup.taken];
+    const free = setup.free.find((time) => !all.some((start) => tooClose({ time, days: plan.days }, start)));
+    return `Close to something else: ${close.join(", ")}. You can keep this time; it then waits for its turn.${
+      free === undefined ? "" : ` ${free} is free.`
+    }`;
+  };
+  const early = agents.some((agent) => first[agent.id]?.byItself === true && (first[agent.id]?.time ?? EVENING) < EVENING);
   const cap = centsFrom(capText);
   const badPlan = agents
     .map((agent) => ({ agent, plan: planOf(agent) }))
@@ -255,12 +309,21 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
         {agents.length === 0 && (
           <p className="text-[13px] text-muted">No new agent is ticked above. The agents {name} already has stay as they are.</p>
         )}
+        {agents.length > 0 && (
+          <p className="text-xs text-muted">
+            All agents share one local model and take turns, so the suggested times are {APART} minutes apart
+            {setup.taken.length > 0 && " and keep clear of what already starts by itself on this install"}.
+            {early && " The evening is full, so some start earlier in the day."} You can change any of them.
+          </p>
+        )}
         {agents.map((agent) => (
           <AgentPlan
             key={agent.id}
             agent={agent}
             zone={setup.zone}
             plan={planOf(agent)}
+            clash={clashOf(agent)}
+            needs={setup.unserved.find((u) => u.role_id === agent.id)?.needs ?? null}
             onPlan={(plan) => {
               setPlans((now) => ({ ...now, [agent.id]: plan }));
             }}
@@ -334,10 +397,12 @@ interface PlanProps {
   agent: PickedAgent;
   zone: string | null;
   plan: Plan;
+  clash: string | null;
+  needs: keyof typeof NEEDS | null;
   onPlan: (plan: Plan) => void;
 }
 
-function AgentPlan({ agent, zone, plan, onPlan }: PlanProps) {
+function AgentPlan({ agent, zone, plan, clash, needs, onPlan }: PlanProps) {
   const id = useId();
   return (
     <fieldset className="flex flex-col gap-3 rounded-md border border-line p-3">
@@ -353,6 +418,7 @@ function AgentPlan({ agent, zone, plan, onPlan }: PlanProps) {
         />
         Starts by itself
       </label>
+      {needs !== null && <p className="text-[13px] text-muted">{NEEDS[needs]}</p>}
       {plan.byItself ? (
         <>
           <WhenFields
@@ -366,6 +432,9 @@ function AgentPlan({ agent, zone, plan, onPlan }: PlanProps) {
               onPlan({ ...plan, days });
             }}
           />
+          <p role="status" className="text-[13px] text-muted empty:hidden">
+            {clash}
+          </p>
           <div>
             <label htmlFor={id} className={`${LABEL} mb-1.5`}>
               What should {agent.title} do each time?

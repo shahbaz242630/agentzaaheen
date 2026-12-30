@@ -5,6 +5,10 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
 - ``GET .../setup``: what was approved before (its brief and documents), if
   anything, whether the person asking may approve one (and switch the Board
   on), whether a Claude key is saved for the Board, and the tenant's time zone.
+  Someone who may approve also gets start times that are free, the ones already
+  taken on this install (times and days only: never whose, what or how many,
+  since they may have no role in the other projects), and the roles whose main
+  tool has nothing connected behind it here.
 - ``PUT .../setup`` approves exactly the setup sent: the brief, the documents,
   the agents and when each starts, the monthly cap, and the Board on or not.
   Without a signed answer it says ``setup.needs_passkey``; the page asks
@@ -17,8 +21,9 @@ back as plain text to people with a role in the workspace, never logged.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -26,6 +31,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.agent_chains import StepUpOptions
 from agentzaaheen.core.api.agent_schedules import AgentScheduleIn
+from agentzaaheen.core.api.email_reads import EMAIL_TOOLS
+from agentzaaheen.core.api.findings_reads import FINDINGS_READ
+from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
 from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
@@ -38,8 +46,30 @@ from agentzaaheen.core.policy.project_setup import (
     WantedAgent,
     WantedSetup,
 )
+from agentzaaheen.core.scheduler.chain_schedule import day_names, time_text
+from agentzaaheen.core.scheduler.start_times import Start, free_times, merged
 from agentzaaheen.core.sdk import MAX_DOCUMENTS
+from agentzaaheen.core.sdk.revenue import REVENUE_READ
 from agentzaaheen.core.store import StoreError, WorkspaceRow
+
+Need = Literal["mailbox", "payments"]  # what a role cannot do its job without
+_ANYWHERE = frozenset({FINDINGS_READ, FOLDER_SEARCH})  # help with a job, but are never the job itself
+
+
+def need_of(tools: frozenset[str]) -> Need | None:
+    """The one kind of service this role's own tools read, or ``None`` when it can work without."""
+    own = tools - _ANYWHERE
+    if own and own <= set(EMAIL_TOOLS):
+        return "mailbox"
+    return "payments" if own == {REVENUE_READ} else None
+
+
+@dataclass(frozen=True)
+class Around:
+    """What a project's setup has to fit in with."""
+
+    starts: Sequence[Start] = ()  # everything planned to start by itself, in every project of the install
+    unserved: Mapping[str, Need] = field(default_factory=dict)  # role id: what is not connected here
 
 
 class _View(BaseModel):
@@ -90,6 +120,20 @@ class ApprovedSetupOut(_View):
     set_at: AwareDatetime
 
 
+class TakenOut(_View):
+    """A time something already starts at, on this install."""
+
+    time: str
+    days: tuple[str, ...]
+
+
+class UnservedOut(_View):
+    """A role that has nothing to work on here yet, and what to connect for it."""
+
+    role_id: str
+    needs: Need
+
+
 class SetupOut(_View):
     """The project's setup. ``connected``: one can be kept here (a database)."""
 
@@ -99,6 +143,9 @@ class SetupOut(_View):
     may_board: bool = False  # the owner's alone
     claude_key: bool = False
     zone: str | None = None
+    taken: tuple[TakenOut, ...] = ()
+    free: tuple[str, ...] = ()  # times to suggest, the first ones first; enough for every agent
+    unserved: tuple[UnservedOut, ...] = ()
 
 
 class ProjectSetupApi(Protocol):
@@ -127,25 +174,34 @@ class DashboardSetup:
         control: Callable[[], Awaitable[SetupControl]],
         zone: Callable[[], Awaitable[ZoneInfo]],
         on_change: Callable[[], None] | None = None,
+        around: Callable[[WorkspaceRow], Awaitable[Around]] | None = None,
     ) -> None:
         self._control = control  # opens the database on first use
         self._zone = zone  # the tenant's time zone (the settings'), read fresh each time
         self._on_change = on_change  # the approved documents are read at once, not at the next round
+        self._around = around  # what else starts by itself on this install, and what is connected here
 
     async def view(self, workspace: WorkspaceRow) -> SetupOut:
         """What was approved, and what the person asking may do."""
         control, asking = await self._control(), current()
         role = Role.OWNER if asking is None else asking.role  # nobody known: this computer's owner
         kept = await control.approved(workspace.workspace_id)
+        may_approve = control.may(role, board=False)
+        # Who cannot plan starts is told nothing about the other projects', and gets the plain suggestions.
+        around = Around() if self._around is None or not may_approve else await self._around(workspace)
+        taken = merged(around.starts)
         return SetupOut(
             connected=True,
             approved=None
             if kept is None
             else ApprovedSetupOut(brief=kept.brief, documents=kept.documents, set_at=kept.set_at),
-            may_approve=control.may(role, board=False),
+            may_approve=may_approve,
             may_board=control.may(role, board=True),
             claude_key=await control.claude_key(),
             zone=(await self._zone()).key,
+            taken=tuple(TakenOut(time=time_text(s.at), days=day_names(s.days)) for s in taken),
+            free=tuple(time_text(at) for at in free_times(taken, MAX_AGENTS)),
+            unserved=tuple(UnservedOut(role_id=r, needs=n) for r, n in sorted(around.unserved.items())),
         )
 
     async def options(self, workspace: WorkspaceRow, setup: SetupIn) -> dict[str, Any]:
