@@ -15,7 +15,8 @@ class. Four nets, in order, and any one refuses the whole call:
    ("Grace", "Mark") matches only when written like a name, with a capital
    (or in a script with no capitals, such as Arabic), so "a 7-day grace
    period" is not refused; "Grace periods..." at the start of a sentence
-   still is, on the safe side. Without a name list, no cloud call may go.
+   still is, on the safe side. A well-known service's name (:data:`SERVICE_NAMES`) is no customer's
+   one-word name. Without a name list, no cloud call may go.
 3. **The second net:** things that look like a customer's details (an email,
    a phone number, a card number, a payment provider's customer or
    subscription ID), so a part tagged wrongly is still caught.
@@ -38,6 +39,24 @@ from agentzaaheen.core.sdk import DataClass, Finding, Payment, Refund, Subscript
 MAX_CHECKED_CHARS = 2_000_000  # far above any prompt we send; anything longer is refused unread
 MIN_NAME_CHARS = 3  # shorter "names" ("Al", "Jo") would refuse ordinary words
 MAX_NAME_WORDS = 6
+# Services a business builds on, never a customer's one-word name. Their people write to us too, so "Supabase"
+# had become a customer's name (30 Dec 2026) and every result naming the database was kept from the Board.
+# Only names that are no person's (so not "Claude"), in lower case; a full name is still matched.
+SERVICE_NAMES = frozenset({
+    "airtable", "amazon", "anthropic", "apple", "asana", "atlassian", "aws", "azure", "bitbucket",
+    "bitwarden", "brevo", "calendly", "canva", "clickhouse", "clickup", "cloudflare", "cloudinary",
+    "contentful", "datadog", "digitalocean", "discord", "docker", "dropbox", "elevenlabs", "expo",
+    "facebook", "fastly", "figma", "firebase", "framer", "gemini", "github", "gitlab", "gmail",
+    "godaddy", "google", "grafana", "groq", "healthchecks", "heroku", "hetzner", "hotmail", "hubspot",
+    "hubstaff", "huggingface", "instagram", "intercom", "jira", "kubernetes", "linkedin", "mailchimp",
+    "mailgun", "meta", "microsoft", "mistral", "mixpanel", "mongodb", "namecheap", "neon", "netlify",
+    "notion", "npm", "nvidia", "okta", "openai", "openrouter", "outlook", "ovh", "ovhcloud", "paddle",
+    "paypal", "perplexity", "pinecone", "postgres", "posthog", "postman", "postmark", "pypi",
+    "quickbooks", "railway", "redis", "replicate", "resend", "revenuecat", "salesforce", "sendgrid",
+    "sentry", "shopify", "slack", "snowflake", "stripe", "supabase", "tavily", "telegram", "tiktok",
+    "trello", "twilio", "twitter", "typeform", "upstash", "uptimerobot", "vercel", "webflow", "whatsapp",
+    "wordpress", "xero", "youtube", "zapier", "zendesk", "zoho", "zoom",
+})  # fmt: skip
 
 
 class Found(StrEnum):
@@ -86,6 +105,12 @@ class NamePrint:
 
     kind: PrintKind
     print: bytes
+
+
+def names_a_service(name: str) -> bool:
+    """Whether ``name`` is just one well-known service's name (:data:`SERVICE_NAMES`), so no customer's."""
+    words = _words(name)
+    return len(words) == 1 and words[0] in SERVICE_NAMES
 
 
 def prints_of(names: Iterable[str], printer: Printer) -> set[NamePrint]:
@@ -160,7 +185,7 @@ class KnownNames:
                 for n in range(2, min(MAX_NAME_WORDS, len(words) - i) + 1)
             ):
                 return Found.KNOWN_NAME
-            if written_as_name and printed in self._single:
+            if written_as_name and word not in SERVICE_NAMES and printed in self._single:
                 return Found.KNOWN_SINGLE_NAME
         return None
 

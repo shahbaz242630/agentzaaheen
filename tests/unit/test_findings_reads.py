@@ -76,6 +76,9 @@ class Rows:
             raise Rows.error
         return Rows.found[:limit]
 
+    async def held_back(self, _since: datetime) -> int:
+        return 0
+
 
 @pytest.fixture
 def db(monkeypatch: pytest.MonkeyPatch) -> Db:
@@ -142,13 +145,15 @@ def test_anything_else_is_refused_in_plain_words(args: dict[str, object], why: s
 
 def test_a_finding_shows_when_who_what_and_its_first_line_without_source_numbers() -> None:
     assert finding_text(_finding()) == (
-        "- 2026-12-21 09:00 UTC | analytics | info P3 | open | Signups rose 0\n  Up a fifth this week."
+        "- 2026-12-21 09:00 UTC | analytics | info P3 | open | Signups rose 0\n"
+        "  rests on: nothing it read (its run used no tool), so treat it as unconfirmed\n"
+        "  Up a fifth this week."
     )
-    bare = finding_text(_finding(role=None, body=""))
+    bare = finding_text(_finding(role=None, body="")).splitlines()[0]
     assert bare == "- 2026-12-21 09:00 UTC | no role (not an agent's run) | info P3 | open | Signups rose 0"
     long = finding_text(_finding(body="x" * 500))
     assert long.endswith("…")
-    assert len(long.splitlines()[1].strip()) == MAX_LINE_CHARS
+    assert len(long.splitlines()[2].strip()) == MAX_LINE_CHARS
 
 
 def test_the_answer_says_what_was_asked_and_how_many_are_shown() -> None:
@@ -190,3 +195,13 @@ def test_an_unknown_or_archived_workspace_gets_nothing(db: Db) -> None:
 
     reads = FindingsReads(opened, TENANT, lambda _wid: None, lambda: NOW)  # type: ignore[arg-type]
     assert asyncio.run(reads.tools_for(SHOP.workspace_id)) == RunTools()
+
+
+def test_a_finding_says_what_it_rests_on_and_the_newest_of_a_role_says_more() -> None:
+    newest = _finding(0, tools=("github.read",), links=("https://a.example/1",))
+    older = _finding(5)
+    said = findings_text([newest, older], since=NOW, days=1, role=None, held_back=2)
+    assert "rests on: github.read; links: https://a.example/1" in said
+    assert "rests on: nothing it read" in said
+    assert said.count("Second line.") == 1  # only the newest one's body goes past its first line
+    assert "2 more not shown to you, because they may hold customer details" in said

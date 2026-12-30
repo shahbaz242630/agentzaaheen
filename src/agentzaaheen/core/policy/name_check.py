@@ -20,7 +20,8 @@ from a terminal; here a customer's admin does it alone:
   body, so a reply to that sender may greet them by it: ``core.runner.leak``).
   Only people outside our team: the reader leaves out automated and list mail
   and our own domain (``core.sdk.email_triage.from_a_person``), and here a name
-  that is a member's own display name is left out too (14 Dec 2026).
+  that is a member's own display name is left out too (14 Dec 2026), and so is a well-known service's
+  ("Supabase", 30 Dec 2026).
 - **Typed names** (:meth:`NameCheck.add_typed`): one per line, fingerprinted in
   the request at once. The text is never stored, logged or audited.
 
@@ -64,7 +65,14 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.llm_gateway import KeyedPrinter, NameKey, NamePrint, PrintKind, prints_of
+from agentzaaheen.core.llm_gateway import (
+    KeyedPrinter,
+    NameKey,
+    NamePrint,
+    PrintKind,
+    names_a_service,
+    prints_of,
+)
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
 from agentzaaheen.core.policy.ledger import Ledger
@@ -457,7 +465,8 @@ class NameCheck:
         """Fingerprint the names email senders gave (the mailbox reader, as emails arrive); new prints.
 
         Quiet while the check is off. A name that is a member's own display name is left out (our own
-        people are never customers). The names are dropped as soon as they are fingerprinted.
+        people are never customers), and so is a well-known service's. The names are dropped as
+        soon as they are fingerprinted.
         """
         printer = self._key.printer
         if printer is None or not names:
@@ -465,7 +474,9 @@ class NameCheck:
         now = self._clock()
         db = await self._database()
         ours = whole_prints(await self._members(db), printer)  # our own people are never customers
-        kept = [name for name in names if not whole_prints([name], printer) & ours]
+        kept = [
+            name for name in names if not names_a_service(name) and not whole_prints([name], printer) & ours
+        ]
         prints = prints_of(kept, printer)
         rows = NamePrints(db.scoped(self._tenant, workspace_id))
         new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)

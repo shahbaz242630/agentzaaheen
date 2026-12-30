@@ -139,10 +139,12 @@ async def _raw(  # each is a separate field of the row
     chairman: bool = False,
     customer_side: bool = False,
     workspace: UUID = EVA,
+    by: str = "",
 ) -> UUID:
     """One message written straight into the table, as the app role (around the runner)."""
     message_id = uuid4()
-    author, role, run_id = (CHAIRMAN, None, None) if chairman else (f"agent:{uuid4()}", "monitoring", uuid4())
+    by = by or ("customer-support" if customer_side else "monitoring")
+    author, role, run_id = (CHAIRMAN, None, None) if chairman else (f"agent:{uuid4()}", by, uuid4())
     conn = await connect_as(url, TENANT, workspace)
     try:
         await conn.execute(
@@ -247,6 +249,27 @@ def test_what_a_run_writes_after_reading_customer_side_is_customer_side_too(
     assert (refused.outcome, refused.messages, refused.messages_refused) == (RunOutcome.OK, 0, 1)
     assert all(m.channel is not BoardChannel.BOARD for m in messages)
     assert head.tickets[0].board == ()  # the Claude head sees neither
+
+
+def test_a_retelling_reaches_only_customer_roles_so_its_mark_stops_spreading(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    """30 Dec 2026: one marked note marked every later agent's work, day after day."""
+    run(_raw(test_db.app_url, body="retold", customer_side=True, by="sales"))
+
+    async def body() -> tuple[FakeAgent, FakeAgent, list[BoardMessage]]:
+        async with open_db(test_db.app_url) as db:
+            ids = await _give(db, library, "monitoring", "customer-support")
+            other = _agent("monitoring", MessageDraft(body="All up."))
+            await _runner(db, library).run(EVA, ids["monitoring"], other)
+            support = FakeAgent(role_id="customer-support")
+            await _runner(db, library).run(EVA, ids["customer-support"], support)
+            return other, support, await _all(db)
+
+    other, support, messages = run(body())
+    assert other.tickets[0].board == ()
+    assert {m.body for m in support.tickets[0].board} == {"retold", "All up."}
+    assert [m.customer_side for m in messages if m.body == "All up."] == [False]
 
 
 # ---- where an agent may post

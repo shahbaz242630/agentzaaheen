@@ -45,11 +45,14 @@ from agentzaaheen.core.sdk.code_review import (
     MAX_CHECK_NAME,
     MAX_CHECKS,
     MAX_CODE_CHARS,
+    MAX_OPEN_PULLS,
     MAX_PATCH_CHARS,
     MAX_PATCHES_CHARS,
     MAX_PR_FILES,
     MAX_TITLE_CHARS,
     CheckResult,
+    OpenPull,
+    OpenPulls,
     PullRequestChecks,
     WorkflowCheck,
 )
@@ -85,11 +88,15 @@ def _branch(found: Json, key: str) -> str:
     return ref if isinstance(ref, str) and is_plain_ref(ref) else NOT_SHOWN_BRANCH
 
 
+def _one_line(text: str) -> str:
+    """``text`` on one line, printable characters only: people wrote it."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def _workflow_name(run: Json) -> str:
     """A workflow's name on one line, printable characters only, cut: people wrote it."""
     name = run.get("name")
-    words = "".join(c if c.isprintable() else " " for c in name) if isinstance(name, str) else ""
-    return " ".join(words.split())[:MAX_CHECK_NAME] or "(no name)"
+    return (_one_line(name) if isinstance(name, str) else "")[:MAX_CHECK_NAME] or "(no name)"
 
 
 class GitHubCode:
@@ -101,6 +108,28 @@ class GitHubCode:
             raise ValueError("the repository must be written owner/name")
         self._http = http
         self._repo = repo
+
+    async def open_pulls(self) -> OpenPulls:
+        """The open pull requests, the last updated first, one page of :data:`MAX_OPEN_PULLS`."""
+        where = f"/repos/{self._repo}/pulls"
+        query = {"state": "open", "sort": "updated", "direction": "desc", "per_page": str(MAX_OPEN_PULLS + 1)}
+        try:
+            found = mapping.objects(await self._http.get_json_list(where, query), "list of pull requests")
+            listed = tuple(
+                OpenPull(
+                    number=mapping.count(pull, "number"),
+                    title=_one_line(mapping.text(pull, "title"))[:MAX_TITLE_CHARS],
+                    draft=pull.get("draft") is True,
+                    updated=mapping.time(pull, "updated_at").date(),
+                )
+                for pull in found[:MAX_OPEN_PULLS]
+            )
+            return OpenPulls(repo=self._repo, listed=listed, more=len(found) > MAX_OPEN_PULLS)
+        except ValidationError:
+            raise _bad("list of pull requests").at(f"GET {where}") from None
+        except SourceError as exc:
+            exc.at(f"GET {where}")
+            raise
 
     async def pull_request(self, number: int) -> PullRequestRead:
         """Pull request ``number``: what it says and every changed file's patch, within the caps."""

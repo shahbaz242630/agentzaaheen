@@ -2,13 +2,15 @@
 
 Each finding comes with the role of the agent whose run wrote it (``None`` when
 no agent's run wrote it, or that agent was removed). Only what a summary needs
-is read: when, which role, kind, severity, status, title and the body. A
+is read: when, which role, kind, severity, status, title, the body and what it
+rests on (the tools that answered its run and its links, written by code). A
 finding that may hold customer details (``customer-pii``) is never read here,
 and the handle's workspace wall keeps every other workspace's findings out.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,7 +22,7 @@ _ROLE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _MAX_ROLE = 64
 
 _RECENT = """
-SELECT f.created_at, f.kind, f.severity, f.status, f.title, f.body, a.role_id
+SELECT f.created_at, f.kind, f.severity, f.status, f.title, f.body, f.evidence, a.role_id
 FROM agentzaaheen.findings f
 LEFT JOIN agentzaaheen.runs r
     ON r.tenant_id = f.tenant_id AND r.project_id = f.project_id AND r.id = f.run_id
@@ -30,6 +32,11 @@ WHERE f.tenant_id = $1 AND f.project_id = $2 AND f.created_at >= $3 AND f.data_c
     AND ($4::text IS NULL OR a.role_id = $4)
 ORDER BY f.created_at DESC, f.id
 LIMIT $5
+"""
+
+_HELD_BACK = """
+SELECT count(*) FROM agentzaaheen.findings
+WHERE tenant_id = $1 AND project_id = $2 AND created_at >= $3 AND data_class = 'customer-pii'
 """
 
 
@@ -44,6 +51,19 @@ class TeamFinding:
     status: str
     title: str
     body: str
+    tools: tuple[str, ...] = ()  # the tools that answered its run, as code recorded them
+    links: tuple[str, ...] = ()  # the links it cites, each seen in one of those answers
+
+
+def _rests_on(evidence: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(tools, links) of a finding's kept evidence; an entry of another shape is left out."""
+    kept = json.loads(evidence) if isinstance(evidence, str) else evidence
+    entries = [e for e in kept if isinstance(e, dict)] if isinstance(kept, list) else []
+    metrics = [m for e in entries if isinstance(m := e.get("metric_id"), str)]
+    # A built-in check names what it measured; an asked agent's run names itself, which backs nothing.
+    tools = [m.removeprefix("tool:") for m in metrics if not m.startswith("agent_run:")]
+    links = [u for e in entries if isinstance(u := e.get("url"), str)]
+    return tuple(dict.fromkeys(tools)), tuple(dict.fromkeys(links))
 
 
 class TeamFindings:
@@ -62,15 +82,26 @@ class TeamFindings:
             raise ValueError("a role is named by its id, like head-of-operations")
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_RECENT, *self._key, since, role, limit)
-        return [
-            TeamFinding(
-                created_at=row["created_at"],
-                role=row["role_id"],
-                kind=row["kind"],
-                severity=row["severity"],
-                status=row["status"],
-                title=row["title"],
-                body=row["body"],
+        found = []
+        for row in rows:
+            tools, links = _rests_on(row["evidence"])
+            found.append(
+                TeamFinding(
+                    created_at=row["created_at"],
+                    role=row["role_id"],
+                    kind=row["kind"],
+                    severity=row["severity"],
+                    status=row["status"],
+                    title=row["title"],
+                    body=row["body"],
+                    tools=tools,
+                    links=links,
+                )
             )
-            for row in rows
-        ]
+        return found
+
+    async def held_back(self, since: datetime) -> int:
+        """How many findings since ``since`` are not shown here because they may hold customer details."""
+        require_aware(since)
+        async with self._scope.connection() as conn:
+            return int(await conn.fetchval(_HELD_BACK, *self._key, since))

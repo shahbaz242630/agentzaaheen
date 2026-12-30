@@ -20,7 +20,7 @@ from agentzaaheen.core.llm_gateway import FixedNames
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner
-from agentzaaheen.core.runner.tool_loop import MAX_CALLS, ToolLoopWork
+from agentzaaheen.core.runner.tool_loop import CHOOSE_TOPIC, MAX_CALLS, NOTHING_READ, ToolLoopWork
 from agentzaaheen.core.store import Board, BoardKind, McpCallRows
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, audited, rig
@@ -266,3 +266,64 @@ def test_the_answers_board_note_is_kept_on_the_projects_board(
     assert board == [("could Monitoring watch the status page?", BoardKind.REQUEST, "ops")]
     (finding,) = found
     assert "board:" not in finding["body"]  # the note is not part of the finding
+
+
+# --- look before you say (30 Dec 2026: Monitoring wrote "all operational" and had read nothing) ---
+
+FINE = "```answer\ntitle: All fine\nsources: none\nAll services are operational.\n```"
+NOT_MINE = "```answer\ndeclined: no topic was given, ask the owner for one\n```"
+
+
+def _bodies(test_db: ScratchDb, library: RoleLibrary, model: ScriptedModel, *, scheduled: bool) -> list[str]:
+    async def use(r: Rig) -> list[str]:
+        agent = await agent_with_tools(r)
+        r.server.answer = Answer("Everything answered.")
+        await runner(r, model).run(EVA, agent, ToolLoopWork("ops", "Check it.", only_new=scheduled))
+        return [str(row["body"]) for row in await findings(r)]
+
+    return rig(test_db, library, use)
+
+
+def test_a_scheduled_run_that_read_nothing_is_sent_to_look_first(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([FINE, SEARCH, FINE])
+    (body,) = _bodies(test_db, library, model, scheduled=True)
+    assert "You have not used any tool in this run" in model.seen[1][-1]["content"]
+    assert NOTHING_READ not in body
+
+
+def test_a_run_that_still_reads_nothing_keeps_its_answer_and_code_says_so(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([FINE, FINE])
+    (body,) = _bodies(test_db, library, model, scheduled=True)
+    assert NOTHING_READ in body
+    assert len(model.seen) == 2  # asked once, never in a circle
+
+
+def test_a_persons_question_is_not_sent_back_but_code_still_says_so(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([FINE])
+    (body,) = _bodies(test_db, library, model, scheduled=False)
+    assert NOTHING_READ in body
+
+
+def test_an_answer_that_names_a_tool_it_never_called_is_sent_back_once(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    claims = FINE.replace("operational.", "operational (mcp.example.search).")
+    model = ScriptedModel([claims, claims])
+    (body,) = _bodies(test_db, library, model, scheduled=False)
+    assert "you did not call it in this run" in model.seen[1][-1]["content"]
+    assert "do not rely on that part" in body
+
+
+def test_a_scheduled_run_that_declines_is_asked_once_to_choose_its_own_work(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([NOT_MINE, SEARCH, FINE])
+    (body,) = _bodies(test_db, library, model, scheduled=True)
+    assert model.seen[1][-1]["content"] == CHOOSE_TOPIC
+    assert "All services are operational." in body

@@ -19,6 +19,7 @@ they could not be read: unknown is said as unknown, never as passed.
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -32,6 +33,7 @@ MAX_BODY_CHARS = 4_000  # of a pull request's description
 MAX_PATCH_CHARS = 6_000  # of one changed file's patch
 MAX_PATCHES_CHARS = 24_000  # of every patch together (about 6k tokens)
 MAX_PR_FILES = 50  # changed files listed; more are counted, not listed
+MAX_OPEN_PULLS = 30  # open pull requests listed; whether there are more is said
 MAX_CHECKS = 30  # workflows listed with their result; more are counted, not listed
 MAX_CHECK_NAME = 100  # of a workflow's name
 MAX_CODE_CHARS = 12_000  # of one file's text
@@ -116,6 +118,23 @@ class PullRequestRead(_Shape):
         if sum(len(f.patch or "") for f in self.files) > MAX_PATCHES_CHARS:
             raise ValueError("the patches hold more text than an agent may read")
         return self
+
+
+class OpenPull(_Shape):
+    """One open pull request in the list. ``title`` is untrusted text on one line."""
+
+    number: int = Field(ge=1, le=MAX_PR_NUMBER)
+    title: str = Field(max_length=MAX_TITLE_CHARS)
+    draft: bool
+    updated: date
+
+
+class OpenPulls(_Shape):
+    """A repository's open pull requests, the last updated first; ``more``: some are not listed."""
+
+    repo: str = Field(pattern=REPO_PATTERN)
+    listed: tuple[OpenPull, ...] = Field(max_length=MAX_OPEN_PULLS)
+    more: bool
 
 
 class CodeFileRead(_Shape):

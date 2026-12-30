@@ -38,7 +38,13 @@ from agentzaaheen.core.sdk import (
     SourceErrorCode,
     Trust,
 )
-from agentzaaheen.core.sdk.code_review import ChangedFile, PullRequestChecks, WorkflowCheck
+from agentzaaheen.core.sdk.code_review import (
+    ChangedFile,
+    OpenPull,
+    OpenPulls,
+    PullRequestChecks,
+    WorkflowCheck,
+)
 from agentzaaheen.core.store import AgentChain, ChainState, SummaryRow, WorkspaceRow
 
 DAYS = 30
@@ -242,6 +248,17 @@ class FixedSources:
             )  # fmt: skip
             rows.append(SummaryRow(one.day, now, summary.model_dump(mode="json")))
         return rows[:days]
+
+    async def open_pulls(self, workspace: WorkspaceRow) -> OpenPulls | None:
+        """The made-up pull requests that are open."""
+        del workspace
+        day = self._clock().date()
+        listed = [
+            OpenPull(number=n, title=pull.title, draft=False, updated=day)
+            for n, pull in PULLS.items()
+            if pull.state == "open"
+        ]
+        return OpenPulls(repo=REPO, listed=tuple(listed), more=False)
 
     async def pull_request(self, workspace: WorkspaceRow, number: int) -> PullRequestRead | None:
         """One of the two made-up pull requests; any other number is "no such pull request"."""

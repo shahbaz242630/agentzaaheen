@@ -134,6 +134,7 @@ def test_a_team_agent_reads_its_project_help_and_its_department() -> None:
     assert seat.channels == {BoardChannel.PROJECT, BoardChannel.HELP, BoardChannel.TEAM_ENGINEERING}
     assert seat.team is BoardChannel.TEAM_ENGINEERING
     assert (seat.reads_customer_side, seat.posts_customer_side) == (True, False)
+    assert not seat.reads_retold
     assert not seat.may_post(BoardChannel.BOARD)
     assert not seat.may_post(BoardChannel.TEAM_CUSTOMERS)
 

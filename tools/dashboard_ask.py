@@ -326,7 +326,13 @@ class LaptopAsk:
             product = await self._product_name(workspace)
             brief = await self._brief(workspace)
             work = ToolLoopWork(
-                role_id, task.task, brief=brief, handed=handed, product=product, only_new=nobody_waits(task)
+                role_id,
+                task.task,
+                brief=brief,
+                handed=handed,
+                product=product,
+                only_new=nobody_waits(task),
+                project=workspace.name,
             )
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()

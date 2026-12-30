@@ -79,7 +79,8 @@ def test_an_agent_reads_its_own_workspaces_findings_with_their_roles(
         return await tool({}, None), await tool({"role": "monitoring"}, None), await tool({"days": 31}, None)
 
     everything, monitoring, refused = _with_db(test_db, library, use)
-    assert "| monitoring | risk P2 | open | Site down\n  Down since 08:00." in everything
+    assert "| monitoring | risk P2 | open | Site down\n  rests on: " in everything
+    assert "1 more not shown to you, because they may hold customer details" in everything
     assert "| analytics | risk P2 | open | Signups up" in everything
     assert "| no role (not an agent's run) | risk P2 | open | Added by hand" in everything
     assert "Customer complaint" not in everything  # may hold customer details: never shown

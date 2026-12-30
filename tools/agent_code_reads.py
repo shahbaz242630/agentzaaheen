@@ -18,6 +18,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.net import JsonClient, NetPolicy
 from agentzaaheen.core.sdk import CodeFileRead, PullRequestRead
+from agentzaaheen.core.sdk.code_review import OpenPulls
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.plugins.connectors import github
 from tools.dashboard_github_keys import GitHubKeys
@@ -31,6 +32,11 @@ class AgentCodeReads:
     keys: GitHubKeys
     saved: Repos
     transport: httpx.AsyncBaseTransport | None = None
+
+    async def open_pulls(self, workspace: WorkspaceRow) -> OpenPulls | None:
+        """The workspace's repository's open pull requests; ``None`` if GitHub is not connected."""
+        async with self._code(workspace) as code:
+            return None if code is None else await code.open_pulls()
 
     async def pull_request(self, workspace: WorkspaceRow, number: int) -> PullRequestRead | None:
         """Pull request ``number`` of the workspace's repository; ``None`` if GitHub is not connected."""
