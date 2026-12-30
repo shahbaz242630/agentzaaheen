@@ -29,10 +29,13 @@ and says what it changed:
   code already found them; they are shown as suggestions, never as found.
 
 It also writes the project's **brief** (what it is, who it is for, what it
-does), which its agents will read once a person has approved the setup: until
-then it is a draft from untrusted files. Code cleans and caps it, drops one
-that holds anything like a key, and adds what code itself found (languages,
-services). Which documents tell about the product is code's own choice
+does, and apart from that what is only planned), which its agents will read
+once a person has approved the setup: until then it is a draft from untrusted
+files. Code cleans and caps it, drops one that holds anything like a key, and
+adds what code itself found (languages, services). A thing the website's code
+marks as planned, or the model itself calls planned, is never left under "What
+it does" (:func:`_live_and_planned`): an agent would offer it to customers.
+Which documents tell about the product is code's own choice
 (:func:`~agentzaaheen.core.sdk.pick_documents`), never the model's.
 
 The model's server is held to the shape where it can be (:func:`answer_schema`): a small model otherwise
@@ -56,6 +59,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.sdk import Language, RepoBundle, RepoProfile, contains_secret, pick_documents
 from agentzaaheen.core.sdk.repo_files import MAX_DOCUMENTS
+from agentzaaheen.core.sdk.site_words import is_site_file, planned_names
 
 MAX_LISTING_CHARS = 7000  # characters of that list (about 2k tokens)
 MAX_PATHS_SHOWN = 300  # paths listed in the prompt (shallowest first); every path counts for checking
@@ -66,6 +70,8 @@ MAX_SUGGESTED = 5  # extra providers kept
 MAX_BRIEF_PART = 500  # characters of "what it is" and of "who it is for"
 MAX_BRIEF_POINTS = 6  # things the product does
 MAX_BRIEF_POINT = 160
+MAX_PLANNED = 6  # things that are planned and not there yet
+MAX_PLANNED_POINT = 80
 MAX_BRIEF = 2_500  # the whole brief, code's facts included
 MAX_WHO = 300  # characters asked for "who it is for", and for the problem it solves
 # What the model is asked to keep to, so its answer ends before SCOUT_TOKENS (a cut-off answer is lost).
@@ -159,7 +165,8 @@ Answer with ONE JSON object and nothing else, in this shape:
  "brief": {"problem": "what goes wrong for people without it, and when that happens, one or two sentences",
            "what": "what the product is, in plain words, two or three sentences",
            "who": "who it is for, one or two sentences",
-           "does": ["one thing it does for its users", "..."]},
+           "does": ["one thing it does for its users today", "..."],
+           "planned": ["one thing it does not do yet", "..."]},
  "roles": [{"role": "<role id from the list>", "sign": "<name of a sign, team or none>",
             "reason": "one sentence"}],
  "extra_providers": [{"name": "<outside service not in the facts>", "files": ["<path>"]}]}
@@ -174,6 +181,12 @@ only the brief must be able to tell it from every similar product. Product docum
 own words say this best, better than the README or the file names. Name the first market or group it is
 for, if it says so, and what it says it is NOT. "does" holds four to six things its users can do, the
 most important first.
+Never write that the product does something it does not do yet: its agents would promise it to customers.
+In the website's words, a line that starts with [planned] is an item the page shows as not available
+yet, [beta] one that is still being tried out and [live] one that works today; " | " stands between the
+texts of one item. Documents say the same with words such as soon, coming soon, planned, roadmap,
+waitlist or in development. Leave such things out of "summary", "problem", "what", "who" and "does",
+and name each one in "planned", in a few words. If nothing is planned, write [].
 Describe the product, never the code, and leave out ("") anything the repository does not say.
 Keep the whole answer short."""
 
@@ -321,6 +334,7 @@ def answer_schema(roles: Sequence[RoleBrief], paths: Sequence[str]) -> dict[str,
             what=_text_schema(MAX_BRIEF_PART),
             who=_text_schema(MAX_WHO),
             does=_texts(MAX_BRIEF_POINT, MAX_BRIEF_POINTS),
+            planned=_texts(MAX_PLANNED_POINT, MAX_PLANNED),
         ),
         roles={"type": "array", "items": role, "minItems": len(roles), "maxItems": len(roles)},
         extra_providers={"type": "array", "items": provider, "maxItems": MAX_SUGGESTED},
@@ -376,7 +390,7 @@ def check_answer(
     _lead(advice, leaders)
     ordered = tuple(advice[r.id] for r in roles if r.id in advice)
     suggested = _providers(data.get("extra_providers"), listed, profile)
-    brief, brief_notes = _brief(data.get("brief"), summary, profile)
+    brief, brief_notes = _brief(data.get("brief"), summary, profile, _site_planned(bundle))
     return ScoutReport(
         summary=_text(summary, MAX_SUMMARY),
         roles=ordered,
@@ -388,10 +402,12 @@ def check_answer(
     )
 
 
-def _brief(given: object, summary: str, profile: RepoProfile | None) -> tuple[str, tuple[str, ...]]:
+def _brief(
+    given: object, summary: str, profile: RepoProfile | None, marked: Sequence[str]
+) -> tuple[str, tuple[str, ...]]:
     """The project's draft brief and what code changed: the model's words cleaned, then code's facts."""
     parts = given if isinstance(given, dict) else {}
-    problem, what, who, does = (parts.get(part) for part in ("problem", "what", "who", "does"))
+    problem, what, who = (parts.get(part) for part in ("problem", "what", "who"))
     notes: list[str] = []
     if not isinstance(what, str) or not what.strip():
         what = summary
@@ -401,10 +417,21 @@ def _brief(given: object, summary: str, profile: RepoProfile | None) -> tuple[st
         lines.append(f"Why people need it: {_text(problem, MAX_BRIEF_PART)}")
     if isinstance(who, str) and who.strip():
         lines.append(f"Who it is for: {_text(who, MAX_BRIEF_PART)}")
-    points = [p for p in does if isinstance(p, str) and p.strip()] if isinstance(does, list) else []
+    points, planned, moved = _live_and_planned(parts.get("does"), parts.get("planned"), marked)
+    if moved:
+        notes.append(f"{moved} thing(s) the project only plans were taken out of what it does.")
+    if any(_names(name, line) for name in marked for line in lines):
+        notes.append("The brief's first lines name something the website shows as planned: check them.")
+    later = ["Coming, not available yet:", *(f"- {p}" for p in planned)] if planned else []
+    # What is planned keeps its place: when there is too little room, the least important points go.
+    room = MAX_BRIEF - len("\n".join([*lines, "What it does:", *later])) - 1
     if points:
         lines.append("What it does:")
-        lines += [f"- {_text(p, MAX_BRIEF_POINT)}" for p in points[:MAX_BRIEF_POINTS]]
+        for point in points:
+            room -= len(point) + 3
+            if room >= 0:
+                lines.append(f"- {point}")
+    lines += later
     if contains_secret("\n".join(lines)):
         return "", ("The brief held something that looks like a key or password, so it was dropped.",)
     if profile is not None and profile.languages:
@@ -412,6 +439,55 @@ def _brief(given: object, summary: str, profile: RepoProfile | None) -> tuple[st
     if profile is not None and profile.providers:
         lines.append(f"Services it uses: {', '.join(p.name for p in profile.providers[:20])}.")
     return "\n".join(lines)[:MAX_BRIEF], tuple(notes)
+
+
+def _site_planned(bundle: RepoBundle) -> tuple[str, ...]:
+    """The names of what the website's own code marks as planned (:func:`planned_names`)."""
+    return planned_names("\n".join(f.text for f in bundle.files if is_site_file(f.path)))
+
+
+def _live_and_planned(
+    does: object, planned: object, marked: Sequence[str]
+) -> tuple[list[str], list[str], int]:
+    """What the product does, what is only planned, and how many points code took out of the first.
+
+    The model may still list a planned thing as one the product does. A point that names a thing the
+    website marks as planned, or that the model itself gave as planned, is taken out; the website's
+    name for it is listed as planned instead.
+    """
+    coming = [_text(p, MAX_PLANNED_POINT) for p in _strings(planned)]
+    names = [*coming, *marked]
+    live: list[str] = []
+    moved = 0
+    for point in _strings(does)[:MAX_BRIEF_POINTS]:
+        named = [name for name in names if _names(name, point)]
+        if not named:
+            live.append(_text(point, MAX_BRIEF_POINT))
+            continue
+        moved += 1
+        coming += [_text(name, MAX_PLANNED_POINT) for name in named if name in marked]
+    unique = {" ".join(_plain_words(p)): p for p in reversed(coming)}
+    return live, list(reversed(unique.values()))[:MAX_PLANNED], moved
+
+
+def _strings(given: object) -> list[str]:
+    return [p for p in given if isinstance(p, str) and p.strip()] if isinstance(given, list) else []
+
+
+def _plain_words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _names(name: str, text: str) -> bool:
+    """Whether ``text`` names the thing: its whole name, of two words or more; a single word only alone.
+
+    One word ("Calendar") is too little to go by: "Reads your calendar" may be another thing, that works.
+    """
+    wanted = _plain_words(name)
+    said = _plain_words(re.split(r"[:\u2013\u2014]", text, maxsplit=1)[0]) if len(wanted) == 1 else None
+    if said is not None:
+        return said == wanted
+    return bool(wanted) and f" {' '.join(wanted)} " in f" {' '.join(_plain_words(text))} "
 
 
 def _object(answer: str) -> dict[str, object]:
