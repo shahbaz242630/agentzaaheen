@@ -11,4 +11,5 @@
 - Says "not sure" when the evidence is thin, never guesses
 
 ## Tips
+- "All is fine" needs a list: what you checked, when, and what you could not check
 - A source that cannot be read is a finding, never "fine"

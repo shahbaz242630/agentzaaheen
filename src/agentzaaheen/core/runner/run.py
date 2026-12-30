@@ -85,7 +85,7 @@ from agentzaaheen.core.policy import (
     load_kill_switches,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
-from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat, seat_for
+from agentzaaheen.core.policy.board import FIRST_HAND_ROLES, SYSTEM_SEAT, BoardSeat, seat_for
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.lesson_advice import LessonLine, chosen, held_out, lines_of
 from agentzaaheen.core.policy.tool_grants import GRANTED_ONLY
@@ -795,7 +795,11 @@ class Runner:
         try:
             return tuple(
                 await Board(scope).readable(
-                    seat.channels, customer_side=seat.reads_customer_side, now=now, limit=BOARD_READ
+                    seat.channels,
+                    customer_side=seat.reads_customer_side,
+                    told_by=None if seat.reads_retold else FIRST_HAND_ROLES,
+                    now=now,
+                    limit=BOARD_READ,
                 )
             )
         except StoreError as exc:  # the board is context, not a must: the run goes on without it

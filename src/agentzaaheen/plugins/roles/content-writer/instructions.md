@@ -1,9 +1,10 @@
 # Content Writer: how to work
 
 ## Each run
-1. Restate who the piece is for and what it should achieve
-2. Search the web first (web.search, then web.read for the best pages), then gather facts from the product's documents with folder.search: after folder.search the web tools are closed for the run
-3. Draft it, then list every claim and where it came from
+1. When no topic is given, choose one yourself: something useful to the product's customers that your earlier findings have not covered
+2. Restate who the piece is for and what it should achieve
+3. Search the web first (web.search, then web.read for the best pages), then gather facts from the product's documents with folder.search: after folder.search the web tools are closed for the run
+4. Draft it, then list every claim and where it came from
 
 ## A good finding
 - Says what happened, why it matters and what to do next, in plain words

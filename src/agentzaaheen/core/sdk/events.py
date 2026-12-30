@@ -675,6 +675,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "cannot read).",
         why="GitHub answered 404; the agent was told so in plain words, never given a guess.",
     ),
+    "github_tool_list_unread": LogEvent(
+        "warning",
+        what="An agent asked {tool} for {project}'s open pull requests; the list could not be read ({code}).",
+        why="GitHub refused or did not answer; the agent got the counts and was told the list is missing.",
+        next="If it happens again, check the project's GitHub connection on the Customize page.",
+    ),
     "findings_tool_read": LogEvent(
         "info",
         what="An agent in {project} read {count} of its team's findings with {tool}.",

@@ -188,7 +188,9 @@ _EMAIL_REPORTS = (
 # What runs read: never the email report (it is for people, and it holds outsiders' words).
 _READABLE = (
     _COLUMNS
-    + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side OR $6)"
+    + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side"
+    + " OR ($6 AND ($7::text[] IS NULL OR author LIKE 'user:%'"
+    + " OR (role = ANY($7::text[]) AND (channel <> 'project' OR kind = 'request')))))"
     + " AND author <> 'system:email-report' ORDER BY seq DESC LIMIT $4"
 )
 
@@ -411,17 +413,30 @@ class Board:
         channels: Collection[BoardChannel],
         *,
         customer_side: bool,
+        told_by: Collection[str] | None = None,
         now: datetime,
         limit: int = 10,
     ) -> list[BoardMessage]:
-        """The newest messages of ``channels``, newest first; customer-side ones only if ``customer_side``."""
+        """The newest messages of ``channels``, newest first; customer-side ones only if ``customer_side``.
+
+        ``told_by``: of the customer-side ones, only people's and what these roles ask the team (not their
+        "started" and "finished" notes in the project's channel); ``None``: anyone's.
+        """
         _check_limit(limit)
         require_aware(now)
         names = sorted(c.value for c in channels)
         if not names:
             return []
         async with self._scope.connection() as conn:
-            rows = await conn.fetch(_READABLE, *self._key, now, limit, names, customer_side)
+            rows = await conn.fetch(
+                _READABLE,
+                *self._key,
+                now,
+                limit,
+                names,
+                customer_side,
+                None if told_by is None else sorted(told_by),
+            )
         return [BoardMessage.model_validate(dict(row)) for row in rows]
 
 

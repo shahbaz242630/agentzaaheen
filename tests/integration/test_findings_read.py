@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -79,7 +79,8 @@ def test_an_agent_reads_its_own_workspaces_findings_with_their_roles(
         return await tool({}, None), await tool({"role": "monitoring"}, None), await tool({"days": 31}, None)
 
     everything, monitoring, refused = _with_db(test_db, library, use)
-    assert "| monitoring | risk P2 | open | Site down\n  Down since 08:00." in everything
+    assert "| monitoring | risk P2 | open | Site down\n  rests on: " in everything
+    assert "1 more not shown to you, because they may hold customer details" in everything
     assert "| analytics | risk P2 | open | Signups up" in everything
     assert "| no role (not an agent's run) | risk P2 | open | Added by hand" in everything
     assert "Customer complaint" not in everything  # may hold customer details: never shown
@@ -106,3 +107,35 @@ def test_the_store_reads_since_a_time_and_caps_what_it_lists(
         return len(later), len(capped), len(by_role)
 
     assert _with_db(test_db, library, use) == (0, 2, 1)
+
+
+def test_what_a_run_shown_customer_words_found_is_counted_and_never_shown(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    """Its finding may say again what a customer wrote, and the reader's own result goes to a cloud model."""
+
+    async def use(db: Database) -> tuple[list[str], int, int]:
+        scope = db.scoped(TENANT, PROJECT)
+        agents = {
+            v.agent.role_id: v.agent.agent_id
+            for v in (await AgentControl(db, TENANT, library, lambda: datetime.now(UTC)).view(PROJECT)).agents
+        }
+        told = run_record(agent=str(agents["analytics"]))
+        await Records(scope).add_run(told)
+        await Records(scope).add_finding(finding(told.id, title="People are upset"))
+        note = uuid4()
+        async with scope.write("a marked note") as conn:
+            await conn.execute(
+                "INSERT INTO agentzaaheen.board_messages (id, tenant_id, project_id, author, role,"
+                " run_id, kind, body, posted_at, channel, thread_id, customer_side)"
+                " VALUES ($1, $2, $3, $4, 'analytics', $5, 'discussion', 'x', now(), 'help', $1, true)",
+                note, TENANT, PROJECT, f"agent:{agents['analytics']}", told.id,
+            )  # fmt: skip
+        rows, day = TeamFindings(scope), datetime.now(UTC) - timedelta(days=1)
+        titles = [f.title for f in await rows.since(day)]
+        return titles, await rows.held_back(day), await rows.held_back(day, role="analytics")
+
+    titles, held_back, of_analytics = _with_db(test_db, library, use)
+    assert "People are upset" not in titles
+    assert "Signups up" in titles
+    assert (held_back, of_analytics) == (2, 1)

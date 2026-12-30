@@ -24,7 +24,7 @@ Public interface:
     ``build_messages``, ``catalogue``; ``ModelGate``, ``Clearance``,
     ``Refusal``, ``PromptPart``, ``SpendLedger``, ``SpendBook``, ``MemoryBook``, ``StoreBook``,
     ``Use``, ``month_bounds``, ``Usage``, ``MODELS``, ``CAPS_USD``, ``TOTAL_STOP_USD``; ``KnownNames``,
-    ``NamePrint``, ``PrintKind``, ``Printer``, ``prints_of``,
+    ``NamePrint``, ``PrintKind``, ``Printer``, ``prints_of``, ``names_a_service``,
     ``NameSource``, ``FixedNames``, ``StoreNames``, ``KeyedPrinter``, ``part_from``;
     ``NameKey``, ``HeldNames`` (the key in use now, swapped without a restart, G24);
     ``CloudAsk``, ``ClaudeDoor``, ``Answer``; ``HostedAsk``, ``Hosted``, ``LevelHosts``, ``DoorReply``,
@@ -77,6 +77,7 @@ from agentzaaheen.core.llm_gateway.cloud_check import (
     PrintKind,
     PromptPart,
     customer_details_in,
+    names_a_service,
     part_from,
     prints_of,
 )
@@ -162,6 +163,7 @@ __all__ = [
     "customer_details_in",
     "key_in_text",
     "month_bounds",
+    "names_a_service",
     "part_from",
     "prints_of",
     "remembered",

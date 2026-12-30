@@ -69,6 +69,7 @@ from agentzaaheen.core.policy import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.board_list import BoardKind
 from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook, FixStep, rules_hash
 from agentzaaheen.core.runner.board_fix import FixAsker, OwnVersion, persons_matter, read_outside
+from agentzaaheen.core.runner.tool_loop import NOTHING_READ
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
 from agentzaaheen.core.store import (
     AgentChain,
@@ -111,6 +112,9 @@ ANSWER_SHAPE = (
     "- Never ready: a result whose answers cite 0 web links while the task needed outside facts (a factual "
     "task), or one that mostly restates the previous step's result in other words. At most needs_changes, "
     "with a point saying why.\n"
+    "- Code says above each answer which tools it read. What an agent read with its own tools (the project's "
+    "code, numbers, checks, the team's findings) has no web link: never ask for one there; ask for the "
+    "number, name, file or date instead. An answer that read nothing is at most needs_changes.\n"
     "- Each answer says its kind and severity: point out one rated higher than its evidence shows (a risk, "
     "incident, P1 or P2 that rests on one weak source or none).\n"
     "You never send, publish, spend or change anything. Code, not you, decides what happens next: where the "
@@ -163,6 +167,7 @@ def _shaped(verdict: object, summary: object, points: object) -> Review | None:
 
 RESEARCH_TOOLS = frozenset({"tool:web.search", "tool:web.read"})  # the evidence a web-research run leaves
 NO_SOURCE_POINT = "It cites no web source although it used web research tools: check its claims before use."
+UNREAD_POINT = "It used none of its tools, so nothing in it was checked: read them, then answer."
 RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
 
 
@@ -175,7 +180,9 @@ def capped(review: Review, steps: int, findings: Sequence[Finding]) -> Review:
     if review.verdict is not ReviewVerdict.READY or not findings or any(_web_links(f) for f in findings):
         return review
     read = {e.metric_id for f in findings for e in f.evidence if (e.metric_id or "").startswith("tool:")}
-    if read & RESEARCH_TOOLS:
+    if any(f"({NOTHING_READ})" in f.body for f in findings):  # code's own note: it had tools and used none
+        point = UNREAD_POINT
+    elif read & RESEARCH_TOOLS:
         point = NO_SOURCE_POINT
     elif steps > 1 and not read:  # a chain's later step: the one before it exists
         point = RESTATED_POINT
@@ -207,11 +214,21 @@ def _web_links(finding: Finding) -> int:
     return sum(1 for e in finding.evidence if e.url is not None)
 
 
+def _tools_read(finding: Finding) -> str:
+    """The tools that answered the finding's run, as code recorded them."""
+    named = [
+        e.metric_id.removeprefix("tool:")
+        for e in finding.evidence
+        if (e.metric_id or "").startswith("tool:") and e.metric_id
+    ]
+    return ", ".join(dict.fromkeys(named)) or "none"
+
+
 def reviewed_parts(chain: AgentChain, findings: Sequence[Finding]) -> list[PromptPart]:
     """What is reviewed: the owner's task, then the last step's answers fenced as untrusted, capped."""
     answers = [
         f"### Answer {n}: {f.title} ({f.kind.value}, {f.severity.value}; it cites {_web_links(f)} web "
-        f"link{'s' if _web_links(f) != 1 else ''})\n{f.body.strip()}"
+        f"link{'s' if _web_links(f) != 1 else ''}; tools it read: {_tools_read(f)})\n{f.body.strip()}"
         for n, f in enumerate(findings, start=1)
     ]
     steps = len(chain.steps)

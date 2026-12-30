@@ -38,6 +38,25 @@ from agentzaaheen.core.sdk import DataClass, Finding, Payment, Refund, Subscript
 MAX_CHECKED_CHARS = 2_000_000  # far above any prompt we send; anything longer is refused unread
 MIN_NAME_CHARS = 3  # shorter "names" ("Al", "Jo") would refuse ordinary words
 MAX_NAME_WORDS = 6
+# Services a business builds on, never a customer's one-word name. Their people write to us too, so "Supabase"
+# had become a customer's name (30 Dec 2026) and every result naming the database was kept from the Board.
+# Only names that are no person's (so not "Claude"), in lower case. Used only when a name is learned from an
+# email's sender: a name the owner typed, or Paddle or Stripe gave, is a customer's whatever it is.
+SERVICE_NAMES = frozenset({
+    "airtable", "amazon", "anthropic", "apple", "asana", "atlassian", "aws", "azure", "bitbucket",
+    "bitwarden", "brevo", "calendly", "canva", "clickhouse", "clickup", "cloudflare", "cloudinary",
+    "contentful", "datadog", "digitalocean", "discord", "docker", "dropbox", "elevenlabs", "expo",
+    "facebook", "fastly", "figma", "firebase", "framer", "gemini", "github", "gitlab", "gmail",
+    "godaddy", "google", "grafana", "groq", "healthchecks", "heroku", "hetzner", "hotmail", "hubspot",
+    "hubstaff", "huggingface", "instagram", "intercom", "jira", "kubernetes", "linkedin", "mailchimp",
+    "mailgun", "meta", "microsoft", "mistral", "mixpanel", "mongodb", "namecheap", "neon", "netlify",
+    "notion", "npm", "nvidia", "okta", "openai", "openrouter", "outlook", "ovh", "ovhcloud", "paddle",
+    "paypal", "perplexity", "pinecone", "postgres", "posthog", "postman", "postmark", "pypi",
+    "quickbooks", "railway", "redis", "replicate", "resend", "revenuecat", "salesforce", "sendgrid",
+    "sentry", "shopify", "slack", "snowflake", "stripe", "supabase", "tavily", "telegram", "tiktok",
+    "trello", "twilio", "twitter", "typeform", "upstash", "uptimerobot", "vercel", "webflow", "whatsapp",
+    "wordpress", "xero", "youtube", "zapier", "zendesk", "zoho", "zoom",
+})  # fmt: skip
 
 
 class Found(StrEnum):
@@ -86,6 +105,12 @@ class NamePrint:
 
     kind: PrintKind
     print: bytes
+
+
+def names_a_service(name: str) -> bool:
+    """Whether ``name`` is just one well-known service's name (:data:`SERVICE_NAMES`), so no customer's."""
+    words = _words(name)
+    return len(words) == 1 and words[0] in SERVICE_NAMES
 
 
 def prints_of(names: Iterable[str], printer: Printer) -> set[NamePrint]:

@@ -2,9 +2,10 @@
 
 ## Each run
 1. Read every finding the team wrote since the last summary with findings.read ({} for the last day, {"days": 3} after a weekend)
-2. Drop duplicates; question anything without evidence
+2. Drop duplicates; look at what each finding rests on, and list one that rests on nothing under "Unconfirmed", never as fact
 3. Write the summary: at most ten lines, the most urgent first
-4. List the decisions the owner needs to make, each with a recommendation
+4. Say for each line who found it and what it rests on
+5. List the decisions the owner needs to make, each with a recommendation
 
 ## A good finding
 - Says what happened, why it matters and what to do next, in plain words

@@ -8,6 +8,11 @@ A role's **seat** on the board comes from its frozen job card (``ROLE.md``):
 - heads and the Project Lead also sit in ``board``;
 - a role that runs on Claude (its card's "Model" row, ADR-033) is never given a
   customer-side message: customer-side threads stay with local-model roles;
+- any other role reads the customer-side messages of people and of the roles that
+  work with customers (so support can ask it for help), but not another role's
+  **retelling** (30 Dec 2026): what a run posts after reading one is customer-side
+  too, so one such note used to mark every later agent's work, day after day, and
+  the Board could read none of it;
 - a role that works with customers' words (Customer Support, Reviews &
   Feedback, or any card whose "Model" row speaks of customers) marks what it
   posts customer-side, and so does every answer in that thread (the database).
@@ -61,6 +66,8 @@ HEADS: Mapping[str, Department] = {
 }
 BOARD_SEATS = frozenset({*HEADS, "project-lead"})
 CUSTOMER_ROLES = frozenset({"customer-support", "reviews-feedback"})
+# Whose customer-side messages any local-model role may read: they ask the team for help with a customer.
+FIRST_HAND_ROLES = CUSTOMER_ROLES | {"support-triage"}
 
 # The head's name as job cards write it in "Reports to"; the first one named is the department.
 _HEAD_NAMES: tuple[tuple[re.Pattern[str], Department], ...] = (
@@ -85,6 +92,7 @@ class BoardSeat:
     team: BoardChannel | None  # its department's channel, if it has one
     reads_customer_side: bool
     posts_customer_side: bool
+    reads_retold: bool = False  # customer-side words another ordinary role passed on (customer roles only)
 
     def may_post(self, channel: BoardChannel) -> bool:
         """Whether it may post in ``channel``: only where it reads, and customer words never in ``board``."""
@@ -131,4 +139,5 @@ def seat_for(role_id: str, pack: Mapping[str, str]) -> BoardSeat:
         team,
         reads_customer_side=not on_claude,
         posts_customer_side=with_customers,
+        reads_retold=with_customers,
     )

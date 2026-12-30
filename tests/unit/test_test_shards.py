@@ -52,7 +52,7 @@ def test_databases_only_while_there_is_memory(monkeypatch: pytest.MonkeyPatch) -
     codes = {"agentzaaheen-dev-db-2": dev_db.EXIT_OK, "agentzaaheen-dev-db-3": dev_db.EXIT_LOW_MEMORY}
     monkeypatch.setattr(dev_db, "admin_url", lambda name=dev_db.NAME, port=dev_db.PORT: f"{name}:{port}")
     monkeypatch.setattr(dev_db, "up", lambda name, port: codes[name])
-    assert test_shards.start_databases(3) == ["agentzaaheen-dev-db-2:55440"]
+    assert test_shards.start_databases(3) == [f"agentzaaheen-dev-db-2:{dev_db.PORT + 1}"]
 
 
 def test_no_room_for_databases_falls_back_to_the_usual_one(monkeypatch: pytest.MonkeyPatch) -> None:

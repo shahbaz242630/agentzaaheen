@@ -20,6 +20,7 @@ from agentzaaheen.core.runner.tool_loop import (
     unchecked_strong,
     unlinked,
 )
+from tests.unit.test_agent_quality import _spec
 from tests.unit.test_tool_loop_shape import TOOLS
 
 A, B, C = "https://a.example/page", "https://b.example/x", "https://c.example/y"
@@ -172,7 +173,7 @@ def test_cited_numbers_line_up_before_strong_is_checked() -> None:
 
 
 def test_the_prompt_says_the_rules() -> None:
-    system = messages_for({"ROLE.md": "Research."}, (), "Find news.")[0]["content"]
+    system = messages_for({"ROLE.md": "Research."}, (_spec("web.read"),), "Find news.")[0]["content"]
     assert "[1] is the first link on the sources line" in system
     assert "Never write a link in the answer text" in system
     assert "Rate a claim strong only if a page you opened with web.read confirms it" in system

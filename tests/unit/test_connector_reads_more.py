@@ -20,6 +20,7 @@ from agentzaaheen.core.api.connector_reads import (
     code_file_text,
     github_ask,
     history_days,
+    open_pulls_text,
     pull_request_text,
 )
 from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
@@ -30,6 +31,8 @@ from agentzaaheen.core.sdk.code_review import (
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
     CheckResult,
+    OpenPull,
+    OpenPulls,
     PullRequestChecks,
     WorkflowCheck,
 )
@@ -86,6 +89,21 @@ class Code:
         self.connected = connected
         self.error = error
         self.asked: list[tuple[str, object]] = []
+
+    async def open_pulls(self, workspace: WorkspaceRow) -> OpenPulls | None:
+        self.asked.append((workspace.slug, "open"))
+        if self.error is not None:
+            raise self.error
+        listed = (
+            OpenPull(number=41, title="Add export", draft=False, updated=date(2026, 12, 28)),
+            OpenPull(
+                number=39,
+                title="Try a new cache https://evil.example/x",
+                draft=True,
+                updated=date(2026, 12, 20),
+            ),
+        )
+        return OpenPulls(repo=REPO, listed=listed, more=False) if self.connected else None
 
     async def pull_request(self, workspace: WorkspaceRow, number: int) -> PullRequestRead | None:
         self.asked.append((workspace.slug, number))
@@ -212,7 +230,8 @@ def test_the_number_tools_refuse_anything_else(args: dict[str, object]) -> None:
 
 
 def test_every_tool_says_which_arguments_it_takes() -> None:
-    assert '{"pr": 12}' in CONNECTOR_TOOLS[GITHUB_READ].description
+    assert "{} first: the open pull requests by number" in CONNECTOR_TOOLS[GITHUB_READ].description[:300]
+    assert '{"pr": NUMBER}' in CONNECTOR_TOOLS[GITHUB_READ].description
     assert '{"path": "src/app.py"' in CONNECTOR_TOOLS[GITHUB_READ].description
     for tool in (PADDLE_READ, SUPABASE_READ):
         assert '{"since": "30d"}' in CONNECTOR_TOOLS[tool].description
@@ -421,3 +440,32 @@ def test_without_kept_summaries_only_the_newest_totals_work() -> None:
     reads = tools()
     assert "Day-by-day numbers cannot be read here" in run(reads, PADDLE_READ, {"since": "7d"})
     assert "MRR: USD 4242.00" in run(reads, PADDLE_READ, {})
+
+
+# --- the open pull requests, by number (30 Dec 2026) --------------------------------------------------
+
+
+def test_github_read_lists_the_open_pull_requests_by_number() -> None:
+    said = run(tools(code=Code()), GITHUB_READ, {})
+    assert "evil.example" not in said  # anyone may write a title: a link there is never a source
+    assert "- #41 (updated 2026-12-28): Add export" in said
+    assert "- #39 (updated 2026-12-20, a draft): Try a new cache [link]" in said
+
+
+def test_a_list_that_cannot_be_read_is_said_and_the_card_still_comes() -> None:
+    said = run(tools(code=Code(error=NetError(NetErrorCode.TIMEOUT, "slow"))), GITHUB_READ, {})
+    assert "could not be read: say so" in said
+    assert "Project: Eva" in said
+
+
+def test_no_open_pull_request_and_more_than_listed_are_said() -> None:
+    assert "none, so there is no proposed change" in open_pulls_text(
+        OpenPulls(repo=REPO, listed=(), more=False)
+    )
+    one = OpenPull(number=1, title="T", draft=False, updated=TODAY)
+    assert "there are more" in open_pulls_text(OpenPulls(repo=REPO, listed=(one,), more=True))
+
+
+def test_a_merged_pull_request_is_said_to_be_no_proposed_change() -> None:
+    assert "already merged, so it is not a proposed change" in pull_request_text("Shop", _pr(state="merged"))
+    assert "not a proposed change" not in pull_request_text("Shop", _pr())

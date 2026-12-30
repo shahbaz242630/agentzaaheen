@@ -18,6 +18,7 @@ from agentzaaheen.core.sdk.code_review import (
     MAX_CHECK_NAME,
     MAX_CHECKS,
     MAX_CODE_CHARS,
+    MAX_OPEN_PULLS,
     MAX_PATCH_CHARS,
     MAX_PATCHES_CHARS,
     MAX_PR_FILES,
@@ -78,6 +79,7 @@ class World:
 
     def __init__(self) -> None:
         self.pr: dict[str, Any] = _pr()
+        self.open: list[Any] = [_pr(updated_at="2026-12-28T10:00:00Z", title="Add\na page\x07")]
         self.files: list[Any] = [_file("src/pay.py"), _file(".env", "+SECRET=x"), _file("logo.png", None)]
         self.contents: dict[str, dict[str, Any]] = {
             "src/pay.py": {"type": "file", "size": 20, "encoding": "base64", "content": _b64("def pay():\n")},
@@ -87,9 +89,11 @@ class World:
         self.jobs: dict[int, list[Any]] = {}
         self.seen: list[str] = []
 
-    def serve(self, request: httpx.Request) -> httpx.Response:
+    def serve(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911  # one per address
         self.seen.append(f"{request.url.path}?{request.url.query.decode()}")
         path = request.url.path
+        if path == f"/repos/{REPO}/pulls":
+            return httpx.Response(200, json=self.open)
         if path == f"/repos/{REPO}/pulls/7":
             return httpx.Response(200, json=self.pr)
         if path == f"/repos/{REPO}/pulls/7/files":
@@ -407,3 +411,36 @@ def test_a_check_no_machine_was_free_for_is_not_called_failed() -> None:
         "Broken": "failed",
         "Unreadable": "failed",
     }
+
+
+# --- the open pull requests (30 Dec 2026) ---
+
+
+def _open(world: World) -> Any:
+    async def go() -> Any:
+        async with _client(world.serve) as http:
+            return await GitHubCode(http, REPO).open_pulls()
+
+    return asyncio.run(go())
+
+
+def test_the_open_pull_requests_are_listed_by_number_on_one_line_each() -> None:
+    world = World()
+    found = _open(world)
+    assert [(p.number, p.title, p.draft, p.updated.isoformat()) for p in found.listed] == [
+        (7, "Add a page", False, "2026-12-28")
+    ]
+    assert not found.more
+    assert "state=open" in world.seen[0]
+    assert "sort=updated" in world.seen[0]
+
+
+def test_more_open_ones_than_listed_is_said_and_an_odd_list_is_refused() -> None:
+    world = World()
+    world.open = world.open * (MAX_OPEN_PULLS + 1)
+    found = _open(world)
+    assert (len(found.listed), found.more) == (MAX_OPEN_PULLS, True)
+    world.open = [{"number": "7"}]
+    with pytest.raises(SourceError) as failed:
+        _open(world)
+    assert failed.value.code is SourceErrorCode.BAD_RESPONSE
