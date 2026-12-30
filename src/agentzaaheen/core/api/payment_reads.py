@@ -214,6 +214,13 @@ class PaymentReads:
             )
         return "\n".join((*lines, *_unchecked(found)))
 
+    async def connected(self, workspace: WorkspaceRow) -> bool | None:
+        """Whether the workspace has a payment service connected; ``None``: that could not be checked."""
+        states = {found.state for found in await self._standings(workspace)}
+        if states - {"none", "unchecked"}:
+            return True
+        return None if "unchecked" in states else False
+
     async def _standings(self, workspace: WorkspaceRow) -> list[Standing]:
         """How each payment service stands in ``workspace``, in the list's order."""
         detail = self._portfolio().project(workspace.slug)

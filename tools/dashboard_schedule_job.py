@@ -7,6 +7,8 @@ how it starts, is the job's own: agent chains
 (:mod:`tools.dashboard_chain_schedules`) and single agents
 (:mod:`tools.dashboard_agent_schedules`). Both claim the day before they start
 anything, so two loops or a restart never start the same thing twice on a day.
+Everything due in one check starts by its time of day, whichever project it is
+in: after a stop the evening goes on in its own order.
 
 A workspace whose schedules cannot be read is logged and the others still go
 on; nothing ends the job but the dashboard stopping.
@@ -18,7 +20,8 @@ import asyncio
 import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -29,6 +32,14 @@ CHECK_EVERY_S = 60.0
 
 Clock = Callable[[], datetime]
 Zone = Callable[[], Awaitable[ZoneInfo]]
+
+
+@dataclass(frozen=True)
+class Due:
+    """One thing whose time has come; ``start`` claims its day and starts it (whether it did)."""
+
+    at: time
+    start: Callable[[], Awaitable[bool]]
 
 
 class Workspaces(Protocol):
@@ -60,8 +71,8 @@ class ScheduleJob(ABC):
         self._task: asyncio.Task[None] | None = None
 
     @abstractmethod
-    async def _workspace(self, workspace: WorkspaceRow, zone: ZoneInfo) -> int:
-        """Start what is due in this workspace; how many started."""
+    async def _due(self, workspace: WorkspaceRow, zone: ZoneInfo) -> Sequence[Due]:
+        """What is due in this workspace now."""
 
     @abstractmethod
     def _unread(self, workspace: WorkspaceRow, code: str) -> None:
@@ -94,11 +105,17 @@ class ScheduleJob(ABC):
     async def tick(self) -> int:
         """One check of every active workspace; how many started on their schedule."""
         zone = await self._zone()
-        started = 0
+        due: list[tuple[WorkspaceRow, Due]] = []
         for workspace in self._directory.all():
             try:
-                started += await self._workspace(workspace, zone)
+                due += [(workspace, one) for one in await self._due(workspace, zone)]
             except StoreError as exc:  # this workspace waits for the next check; the others go on
+                self._unread(workspace, exc.code.value)
+        started = 0
+        for workspace, one in sorted(due, key=lambda found: found[1].at):
+            try:
+                started += int(await one.start())
+            except StoreError as exc:  # not claimed: it is still due at the next check
                 self._unread(workspace, exc.code.value)
         return started
 

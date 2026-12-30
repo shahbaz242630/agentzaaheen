@@ -8,6 +8,7 @@ tenant sees none of it.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -16,7 +17,7 @@ import pytest
 
 from agentzaaheen.core.policy import AgentControl, AgentVerdict
 from agentzaaheen.core.registry.roles import load_roles
-from agentzaaheen.core.store import AgentTask, AgentTasks, StoreError, TaskState
+from agentzaaheen.core.store import AgentTask, AgentTasks, StoreError, TaskState, Waiting
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_policy_agents import ME
 from tests.unit.test_registry_roles import pack
@@ -55,7 +56,7 @@ def test_tasks_are_taken_oldest_first_ended_once_and_seen_once(test_db: ScratchD
             await shop.add(_task(2, agent, NOW + timedelta(seconds=1)))
             await shop.add(_task(1, agent))
             assert await shop.waiting(agent) == 2
-            assert await shop.queued_agents() == [agent]
+            assert await shop.queued_agents() == {agent: NOW}
             first = await shop.claim(agent, NOW + timedelta(minutes=1))
             assert first is not None
             assert (first.task_id, first.state, first.started_at) == (
@@ -138,5 +139,28 @@ def test_a_task_only_moves_forward_and_keeps_its_words(test_db: ScratchDb, tmp_p
             assert await other.fetchval("SELECT count(*) FROM agentzaaheen.agent_tasks") == 0
         finally:
             await other.close()
+
+    run(body())
+
+
+def test_a_persons_task_is_taken_before_older_ones_that_started_by_themselves(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    async def body() -> None:
+        agent = await _agent(test_db.app_url, tmp_path)
+        by_itself = f"system:agent-schedule-{agent}"
+        async with open_db(test_db.app_url) as db:
+            shop = AgentTasks(db.scoped(TENANT, SHOP))
+            await shop.add(replace(_task(1, agent), asked_by=by_itself))
+            await shop.add(replace(_task(2, agent, NOW + timedelta(seconds=1)), asked_by=by_itself))
+            await shop.add(_task(3, agent, NOW + timedelta(seconds=3)))
+            why = [Waiting.PERSON, Waiting.SCHEDULE, Waiting.SCHEDULE]
+            assert await shop.queued(agent) == why
+            assert await AgentTasks(db.scoped(TENANT, CAFE)).queued(agent) == []  # behind the wall
+            persons = await shop.claim(agent, NOW + timedelta(minutes=1), persons=True)
+            assert await shop.claim(agent, NOW + timedelta(minutes=1), persons=True) is None
+            taken = [persons, *[await shop.claim(agent, NOW + timedelta(minutes=1)) for _ in range(2)]]
+            assert [t.task_id.int for t in taken if t is not None] == [3, 1, 2]
+            assert await shop.queued(agent) == []
 
     run(body())

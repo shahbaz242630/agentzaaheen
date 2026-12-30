@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import date
+from functools import partial
 from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -28,7 +29,7 @@ from agentzaaheen.core.runner import WorkBoard
 from agentzaaheen.core.scheduler.chain_schedule import due_day
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import AgentSchedule, StoreError, WorkspaceRow
-from tools.dashboard_schedule_job import CHECK_EVERY_S, Clock, ScheduleJob, Workspaces, Zone
+from tools.dashboard_schedule_job import CHECK_EVERY_S, Clock, Due, ScheduleJob, Workspaces, Zone
 
 
 class ScheduledAgents(Protocol):
@@ -74,26 +75,31 @@ class AgentScheduleJob(ScheduleJob):
         self._starter = starter
         self._log = get_logger("agentzaaheen.agents")
 
-    async def _workspace(self, workspace: WorkspaceRow, zone: ZoneInfo) -> int:
+    async def _due(self, workspace: WorkspaceRow, zone: ZoneInfo) -> list[Due]:
         schedules = await self._schedules(workspace.workspace_id)
-        started = 0
+        due = []
         for one in await schedules.scheduled():
             today = due_day(
                 self._clock(), zone, at=one.schedule_time, days=one.schedule_days, last=one.last_scheduled_on
             )
-            if today is None:
-                continue
-            # The day is claimed before the task is queued: whoever loses the claim starts nothing.
-            claimed = await schedules.claim_day(one.agent_id, today)
-            if claimed is None:
-                continue
-            try:
-                asked = await self._starter.start_scheduled(workspace, claimed, await self._note_board())
-            except StoreError as exc:
-                say(self._log, "agent_schedule_failed", workspace=workspace.slug, code=exc.code.value)
-                continue
-            started += int(asked.verdict == STARTED)
-        return started
+            if today is not None:
+                start = partial(self._start_one, workspace, schedules, one.agent_id, today)
+                due.append(Due(one.schedule_time, start))
+        return due
+
+    async def _start_one(
+        self, workspace: WorkspaceRow, schedules: ScheduledAgents, agent_id: UUID, today: date
+    ) -> bool:
+        # The day is claimed before the task is queued: whoever loses the claim starts nothing.
+        claimed = await schedules.claim_day(agent_id, today)
+        if claimed is None:
+            return False
+        try:
+            asked = await self._starter.start_scheduled(workspace, claimed, await self._note_board())
+        except StoreError as exc:
+            say(self._log, "agent_schedule_failed", workspace=workspace.slug, code=exc.code.value)
+            return False
+        return asked.verdict == STARTED
 
     def _unread(self, workspace: WorkspaceRow, code: str) -> None:
         say(self._log, "agent_schedules_unread", workspace=workspace.slug, code=code)

@@ -172,7 +172,8 @@ def _setup_page(tx: Tx, desk_id: str) -> Json:
     shown = None if kept is None else {key: kept[key] for key in ("brief", "documents", "set_at")}
     return {
         "connected": True, "approved": shown, "may_approve": True, "may_board": True, "claude_key": True,
-        "zone": team.ZONE,
+        "zone": team.ZONE, "taken": [], "unserved": [], "latest_here": None,
+        "free": [f"{20 + n // 3}:{n % 3 * 20:02d}" for n in range(12)],
     }  # fmt: skip
 
 

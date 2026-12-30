@@ -56,6 +56,7 @@ from agentzaaheen.core.store.agent_tasks import (
     AgentTasks,
     ChainLink,
     TaskState,
+    Waiting,
 )
 from agentzaaheen.core.store.agents import (
     AgentChange,
@@ -366,6 +367,7 @@ __all__ = [
     "Timeline",
     "UserRow",
     "UserRows",
+    "Waiting",
     "WorkspaceLifecycle",
     "WorkspaceRow",
     "WorkspaceRows",

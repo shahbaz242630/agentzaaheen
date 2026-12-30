@@ -13,14 +13,16 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.project_setup import DashboardSetup, SetupIn, SetupOut
+from agentzaaheen.core.api.project_setup import Around, DashboardSetup, SetupIn, SetupOut, need_of
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Role
 from agentzaaheen.core.policy.agent_schedules import WantedSchedule
 from agentzaaheen.core.policy.chains import ChainSchedule
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.policy.project_setup import SetupVerdict, WantedAgent, WantedSetup
+from agentzaaheen.core.scheduler.start_times import Start
 from agentzaaheen.core.store import ProjectSetup, StoreError, StoreErrorCode, WorkspaceRow
-from tests.fixtures.principals import ADMIN, acting_as, as_owner
+from tests.fixtures.principals import ADMIN, MEMBER, VIEWER, acting_as, as_owner
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -48,7 +50,6 @@ WANTED = WantedSetup(
     2000,
     True,
 )
-EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
 
 
 class Control:
@@ -80,14 +81,29 @@ class Control:
         return self.verdict
 
 
-def desk(control: Control, woken: list[str] | None = None) -> DashboardSetup:
+EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
+OTHER = UUID(int=78)
+AROUND = Around(
+    {
+        EVA.workspace_id: (Start(time(20, 0), 127), Start(time(20, 30), 2)),
+        OTHER: (Start(time(20, 30), 1), Start(time(21, 0), 1)),
+    },
+    {"support": "mailbox"},
+)
+
+
+def desk(control: Control, woken: list[str] | None = None, around: Around | None = None) -> DashboardSetup:
     async def opened() -> Any:
         return control
 
     async def zone() -> ZoneInfo:
         return ZoneInfo("Asia/Dubai")
 
-    return DashboardSetup(opened, zone, None if woken is None else (lambda: woken.append("docs")))
+    async def beside(workspace: WorkspaceRow) -> Around:
+        return around or Around()
+
+    woke = None if woken is None else (lambda: woken.append("docs"))
+    return DashboardSetup(opened, zone, woke, None if around is None else beside)
 
 
 def client(control: Control | None, woken: list[str] | None = None) -> TestClient:
@@ -104,13 +120,19 @@ def test_approving_goes_through_whole_and_the_documents_are_read_at_once() -> No
     assert options.json() == {"options": {"for": "A shop."}}
     done = c.put(URL, json={"setup": SETUP, "credential": {"id": "x"}}, headers=OURS)
     assert done.status_code == 200
-    assert done.json() == {
+    shown = done.json()
+    free = shown.pop("free")
+    assert (free[:3], len(free)) == (["20:00", "20:20", "20:40"], 40)  # nothing else starts on this install
+    assert shown == {
         "connected": True,
         "approved": {"brief": "A shop.", "documents": ["README.md"], "set_at": "2026-12-18T09:00:00Z"},
         "may_approve": True,
         "may_board": True,
         "claude_key": True,
         "zone": "Asia/Dubai",
+        "taken": [],
+        "latest_here": None,
+        "unserved": [],
     }
     ((args, who),) = control.calls
     assert args[1:] == (WANTED, {"id": "x"})
@@ -166,3 +188,63 @@ def test_the_board_is_shown_as_the_owners_alone() -> None:
 
     shown = asyncio.run(body())
     assert (shown.may_approve, shown.may_board) == (True, False)
+
+
+def test_the_times_offered_are_clear_of_every_start_and_say_only_when() -> None:
+    shown = asyncio.run(desk(Control(), around=AROUND).view(EVA)).model_dump(mode="json")
+    assert shown["free"][:2] == ["21:20", "21:40"]
+    every = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    # Two starts at one time read as one: not how many there are, nor whose.
+    assert shown["taken"] == [
+        {"time": "20:00", "days": every},
+        {"time": "20:30", "days": ["monday", "tuesday"]},
+        {"time": "21:00", "days": ["monday"]},
+    ]
+    assert shown["latest_here"] == "20:30"  # its own latest, not the other project's
+    assert shown["unserved"] == [{"role_id": "support", "needs": "mailbox"}]
+
+
+@pytest.mark.parametrize(
+    ("rooms", "around", "times"),
+    [
+        ((EVA.workspace_id,), AROUND, 0),
+        ((EVA.workspace_id, OTHER), AROUND, 3),
+        ((EVA.workspace_id,), Around({EVA.workspace_id: AROUND.starts[EVA.workspace_id]}), 2),
+    ],
+)
+def test_taken_times_go_only_to_who_may_see_every_project_they_are_from(
+    rooms: tuple[UUID, ...], around: Around, times: int
+) -> None:
+    who = Principal(
+        role=Role.ADMIN, user_id=UUID(int=5), tenant_role=None,
+        workspace_roles=tuple((room, Role.ADMIN) for room in rooms),
+    ).in_workspace(EVA.workspace_id)  # fmt: skip
+    shown = asyncio.run(acting_as(who, desk(Control(), around=around).view(EVA)))
+    assert len(shown.taken) == times
+    assert shown.latest_here == "20:30"  # this project is theirs
+    assert shown.free[0] == ("21:20" if OTHER in around.starts else "20:50")  # still clear of all of them
+
+
+@pytest.mark.parametrize("who", [MEMBER, VIEWER])
+def test_who_cannot_approve_learns_nothing_of_other_projects_starts(who: Principal) -> None:
+    class Rules(Control):
+        def may(self, role: Role, *, board: bool) -> bool:
+            return role in {Role.OWNER, Role.ADMIN}
+
+    shown = asyncio.run(acting_as(who, desk(Rules(), around=AROUND).view(EVA)))
+    assert (shown.taken, shown.unserved, shown.free[:2]) == ((), (), ("20:00", "20:20"))
+
+
+@pytest.mark.parametrize(
+    ("tools", "need"),
+    [
+        ({"email.read", "email.draft", "folder.search"}, "mailbox"),
+        ({"revenue.read", "findings.read"}, "payments"),
+        ({"revenue.read", "supabase.read"}, None),  # it can work from the other one
+        ({"findings.read", "folder.search"}, None),
+        ({"web.search"}, None),
+        (set(), None),
+    ],
+)
+def test_what_a_role_cannot_work_without(tools: set[str], need: str | None) -> None:
+    assert need_of(frozenset(tools)) == need

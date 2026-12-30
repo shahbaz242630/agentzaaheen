@@ -242,7 +242,11 @@
   "may_approve": false,
   "may_board": false,
   "claude_key": false,
-  "zone": null
+  "zone": null,
+  "taken": [],
+  "latest_here": null,
+  "free": [],
+  "unserved": []
  },
  "W/profile": {
   "state": "not_connected",

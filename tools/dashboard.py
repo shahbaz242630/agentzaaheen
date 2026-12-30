@@ -1057,7 +1057,19 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None
     )
     # What a person approved for each project (0078): its agents' brief, and the documents read for it.
-    setups = LaptopSetups(switches, library, clock=clock) if switches is not None else None
+    # A new setup keeps clear of what already starts by itself in any project (S9: one local model for all).
+    setups = (
+        LaptopSetups(
+            switches,
+            library,
+            clock=clock,
+            workspaces=directory.all,
+            statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT),
+            payments=payment_reads.connected,
+        )
+        if switches is not None
+        else None
+    )
     asking = _asking(
         routes.chat,
         switches,
@@ -1271,7 +1283,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None,
         # A project set up with one approval: brief, documents, agents, schedules, cap, Board (0078)
         setups=DashboardSetup(
-            setups.control, partial(_settings_zone, summaries), docs.wake if docs is not None else None
+            setups.control,
+            partial(_settings_zone, summaries),
+            docs.wake if docs is not None else None,
+            setups.around,
         )
         if setups is not None and summaries is not None
         else None,

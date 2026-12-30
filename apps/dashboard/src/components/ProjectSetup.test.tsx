@@ -1,9 +1,9 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SetupOut } from "../api";
-import { ProjectSetup, ServicesFound, firstPlans, usualTask } from "./ProjectSetup";
+import type { SetupOut, Weekday } from "../api";
+import { ProjectSetup, ServicesFound, firstPlans, tooClose, usualTask } from "./ProjectSetup";
 
 const SETUP = "/api/workspaces/sage/setup";
 const OPEN: SetupOut = {
@@ -13,6 +13,10 @@ const OPEN: SetupOut = {
   may_board: true,
   claude_key: true,
   zone: "Asia/Dubai",
+  taken: [],
+  latest_here: null,
+  free: ["20:00", "20:20", "20:40", "21:00", "21:20"],
+  unserved: [],
 };
 const WRITER = { id: "writer", title: "Content Writer", mission: "Write one good article." };
 const RESEARCH = { id: "research", title: "Research", mission: "Find what matters." };
@@ -60,18 +64,49 @@ describe("when each agent works, before anyone changes it", () => {
   const picked = (id: string, starts?: "daily" | "last" | "asked") => ({ id, title: id, mission: "Work.", ...(starts && { starts }) });
 
   it("starts them one after another, the one that reads the others last, and waits for a task where the job does", () => {
-    const plans = firstPlans([picked("boss", "last"), picked("dev", "asked"), picked("writer", "daily"), picked("own-role")]);
+    const plans = firstPlans(
+      [picked("boss", "last"), picked("dev", "asked"), picked("writer", "daily"), picked("own-role")],
+      OPEN,
+    );
     expect(Object.entries(plans).map(([id, p]) => [id, p.byItself, p.time])).toEqual([
-      ["boss", true, "20:40"],
-      ["dev", false, "20:00"],
       ["writer", true, "20:00"],
       ["own-role", true, "20:20"],
+      ["boss", true, "20:40"],
+      ["dev", false, "21:00"], // its own free time, for when the person ticks it
     ]);
   });
 
-  it("never runs over into the next day", () => {
-    const plans = firstPlans(Array.from({ length: 30 }, (_, n) => picked(`a${String(n)}`)));
-    expect(plans.a29?.time).toBe("23:40");
+  it("keeps the order when the evening is full and earlier hours are used", () => {
+    const plans = firstPlans([picked("boss", "last"), picked("writer"), picked("dev")], {
+      ...OPEN,
+      free: ["23:40", "19:40", "19:20", "19:00"],
+    });
+    expect([plans.writer?.time, plans.dev?.time, plans.boss?.time]).toEqual(["19:20", "19:40", "23:40"]);
+  });
+
+  it("starts one that reads the others' work after the agents the project already has, if the day has a free time", () => {
+    const boss = [picked("boss", "last")];
+    const free = ["20:20", "22:20", "22:40", "19:40"];
+    expect(firstPlans(boss, { ...OPEN, free, latest_here: "22:00" }).boss?.time).toBe("22:20");
+    const two = firstPlans([...boss, picked("writer")], { ...OPEN, free: ["20:20", "20:40", "22:20"], latest_here: "22:00" });
+    expect([two.writer?.time, two.boss?.time]).toEqual(["20:20", "22:20"]);
+    expect(firstPlans(boss, { ...OPEN, free: ["19:40", "19:20"], latest_here: "23:40" }).boss?.time).toBe("19:40");
+  });
+
+  it("does not start one that has nothing connected to work on, and gives its time to the others", () => {
+    const plans = firstPlans([picked("support"), picked("writer")], {
+      ...OPEN,
+      unserved: [{ role_id: "support", needs: "mailbox" }],
+    });
+    expect([plans.support?.byItself, plans.writer?.byItself, plans.writer?.time]).toEqual([false, true, "20:00"]);
+  });
+
+  it("knows two starts are close only when they share a day, also over midnight", () => {
+    const at = (time: string, ...days: Weekday[]) => ({ time, days });
+    expect(tooClose(at("20:00", "monday"), at("20:19", "monday"))).toBe(true);
+    expect(tooClose(at("20:00", "monday"), at("20:20", "monday"))).toBe(false);
+    expect(tooClose(at("20:00", "monday"), at("20:00", "tuesday"))).toBe(false);
+    expect(tooClose(at("23:55", "sunday"), at("00:05", "monday"))).toBe(true);
   });
 });
 
@@ -106,6 +141,38 @@ describe("setting a project up with one approval", () => {
         board: true,
       },
     });
+  });
+
+  it("says why these times, and when a chosen one is close to something else, without blocking", async () => {
+    const fetch = serve({
+      [`GET ${SETUP}`]: [200, { ...OPEN, taken: [{ time: "20:00", days: EVERY_DAY }], free: ["20:20", "20:40", "21:00"] }],
+      [`PUT ${SETUP}`]: [200, OPEN],
+    });
+    const onApproved = show();
+    expect(await screen.findByText(/keep clear of what already starts by itself on this install/)).toBeInTheDocument();
+    expect(screen.queryByText(/The evening is full/)).not.toBeInTheDocument();
+    const writer = screen.getByRole("group", { name: "Content Writer" });
+    const time = within(writer).getByLabelText("Time (Asia/Dubai)");
+    expect(time).toHaveValue("20:20");
+    expect(screen.queryByText(/Close to something else/)).not.toBeInTheDocument();
+    fireEvent.change(time, { target: { value: "20:10" } });
+    expect(within(writer).getByText(/other work already starts at 20:00\. You can keep this time.* 20:20 is free\./)).toBeInTheDocument();
+    fireEvent.change(time, { target: { value: "20:45" } });
+    expect(within(writer).getByText(/Research starts at 20:40/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    await waitFor(() => {
+      expect(onApproved).toHaveBeenCalled();
+    });
+    expect(sent(fetch)).toMatchObject({ setup: { agents: [{ schedule: { time: "20:45" } }, { schedule: { time: "20:40" } }] } });
+  });
+
+  it("says when the evening is full, and what an agent has nothing to work on without", async () => {
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, free: ["19:40", "19:20"], unserved: [{ role_id: "research", needs: "mailbox" }] }] });
+    show();
+    expect(await screen.findByText(/The evening is full, so some start earlier/)).toBeInTheDocument();
+    const research = screen.getByRole("group", { name: "Research" });
+    expect(within(research).getByRole("checkbox", { name: "Starts by itself" })).not.toBeChecked();
+    expect(within(research).getByText(/No mailbox is connected to this project/)).toBeInTheDocument();
   });
 
   it("starts from what was approved before, and offers the scout's newer draft", async () => {

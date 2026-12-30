@@ -400,6 +400,13 @@ export const SetupOut = z.strictObject({
   may_board: z.boolean(), // the owner's alone
   claude_key: z.boolean(), // the Board works with one
   zone: z.string().nullable(),
+  // When something already starts by itself on this install (times only; empty for someone who may not see every
+  // project), this project's own latest start, the free times to suggest (use from the front), and the roles with
+  // nothing connected here for them to work on.
+  taken: z.array(ChainSchedule),
+  latest_here: z.string().nullable(),
+  free: z.array(z.string()),
+  unserved: z.array(z.strictObject({ role_id: item, needs: z.enum(["mailbox", "payments"]) })),
 });
 export type SetupOut = z.infer<typeof SetupOut>;
 export interface ProjectSetupIn {

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -18,7 +19,7 @@ import pytest
 
 from agentzaaheen.core.policy import Channel
 from agentzaaheen.core.policy.agent_schedules import AgentScheduleControl, ScheduleVerdict, WantedSchedule
-from agentzaaheen.core.policy.agents import AgentControl
+from agentzaaheen.core.policy.agents import AgentControl, AgentVerdict
 from agentzaaheen.core.policy.board_approvals import BoardApprovals, BoardVerdict
 from agentzaaheen.core.policy.chains import ChainSchedule
 from agentzaaheen.core.policy.principal import Principal
@@ -30,11 +31,21 @@ from agentzaaheen.core.policy.project_setup import (
     setup_purpose,
 )
 from agentzaaheen.core.registry.roles import load_roles
-from agentzaaheen.core.store import AgentSchedules, AuditRows, Database, ProjectSetup, ProjectSetups
+from agentzaaheen.core.scheduler.start_times import Start
+from agentzaaheen.core.store import (
+    AgentSchedules,
+    AuditRows,
+    Database,
+    ProjectSetup,
+    ProjectSetups,
+    WorkspaceRow,
+)
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_agent_chains import CAFE, ROLES, SHOP, TENANT, Clock, Hello, signed
 from tests.unit.test_registry_roles import pack
+from tools import dashboard_setup
+from tools.dashboard_setup import LaptopSetups
 
 DUBAI = ZoneInfo("Asia/Dubai")
 FIRST, SECOND = ROLES[0], ROLES[1]
@@ -124,6 +135,40 @@ def test_one_signature_sets_everything_up_and_only_in_that_project(
             setups = [r.reason_code for r in rows if r.action == "project.setup"]
             assert setups.count(SetupVerdict.DONE.value) == 2
             assert WANTED.brief not in str(rows)
+
+    run(body())
+
+
+def test_the_next_project_is_offered_times_clear_of_the_first_ones(
+    test_db: ScratchDb, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dashboard_setup, "LAPTOP_TENANT", TENANT)
+    shop, cafe = WorkspaceRow(SHOP, "shop", "Shop"), WorkspaceRow(CAFE, "cafe", "Cafe")
+
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            desk = Desk(db, tmp_path)
+
+            class Switches:
+                async def database(self) -> Database:
+                    return db
+
+            switches: Any = Switches()
+            setups = LaptopSetups(
+                switches, load_roles(tmp_path), clock=desk.clock, workspaces=lambda: [shop, cafe]
+            )
+            assert (await setups.around(cafe)).starts == {}
+            assert await desk.approve(WANTED) is SetupVerdict.DONE
+            assert (await setups.around(cafe)).starts == {SHOP: [Start(time(20, 0), 127)]}
+            # Its agent switched off starts nothing, so its time is free again.
+            agent = await desk.agents.agent_of(SHOP, FIRST)
+            assert agent is not None
+            off = await desk.agents.set_agent(
+                SHOP, agent, enabled=False, cap_minor=2000, principal=OWNER,
+                channel=Channel.DASHBOARD, step_up_at=None,
+            )  # fmt: skip
+            assert off is AgentVerdict.DONE
+            assert (await setups.around(cafe)).starts == {}
 
     run(body())
 

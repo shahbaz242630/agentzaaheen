@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import date
+from functools import partial
 from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -36,7 +37,7 @@ from agentzaaheen.core.runner.chains import ChainCode, RunStarted
 from agentzaaheen.core.scheduler.chain_schedule import due_day
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import AgentChain, WorkspaceRow
-from tools.dashboard_schedule_job import CHECK_EVERY_S, Clock, ScheduleJob, Workspaces, Zone
+from tools.dashboard_schedule_job import CHECK_EVERY_S, Clock, Due, ScheduleJob, Workspaces, Zone
 
 
 class ScheduledChains(Protocol):
@@ -82,20 +83,26 @@ class ChainSchedules(ScheduleJob):
         self._starter = starter
         self._log = get_logger("agentzaaheen.chains")
 
-    async def _workspace(self, workspace: WorkspaceRow, zone: ZoneInfo) -> int:
+    async def _due(self, workspace: WorkspaceRow, zone: ZoneInfo) -> list[Due]:
         chains = await self._chains(workspace.workspace_id)
-        started = 0
+        due = []
         for chain in await chains.scheduled():
             if chain.schedule_time is None or chain.schedule_days is None:  # pragma: no cover  # listed: both
                 continue
             at, days, last = chain.schedule_time, chain.schedule_days, chain.last_scheduled_on
             today = due_day(self._clock(), zone, at=at, days=days, last=last)
-            # The day is claimed before the run starts: whoever loses the claim starts nothing.
-            if today is None or not await chains.claim_day(chain.chain_id, today):
-                continue
-            run = await self._starter.start_scheduled(workspace, chain, await self._note_board())
-            started += int(run.code == ChainCode.STARTED)
-        return started
+            if today is not None:
+                due.append(Due(at, partial(self._start_one, workspace, chains, chain, today)))
+        return due
+
+    async def _start_one(
+        self, workspace: WorkspaceRow, chains: ScheduledChains, chain: AgentChain, today: date
+    ) -> bool:
+        # The day is claimed before the run starts: whoever loses the claim starts nothing.
+        if not await chains.claim_day(chain.chain_id, today):
+            return False
+        run = await self._starter.start_scheduled(workspace, chain, await self._note_board())
+        return run.code == ChainCode.STARTED
 
     def _unread(self, workspace: WorkspaceRow, code: str) -> None:
         say(self._log, "chain_schedules_unread", workspace=workspace.slug, code=code)

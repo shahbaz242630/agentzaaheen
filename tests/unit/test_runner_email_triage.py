@@ -172,7 +172,25 @@ def test_list_mail_is_l0_without_asking_the_model_and_tells_nobody() -> None:
     bulk = dict(store.saved)[offer.id]
     assert (bulk.mail_class, bulk.category, bulk.model) == (MailClass.L0, "loop", RULES_ONLY)
     assert [ref for ref, _, _ in model.seen] == [store.items[0].id]  # only the person's email was asked
-    assert phone.sent == []  # list mail is never severe: no alert
+    assert phone.sent == []  # list mail from an honest sender is never severe: no alert
+
+
+def test_list_mail_whose_sender_check_failed_is_severe_and_tells_the_owner_once() -> None:
+    trick = waiting("This month: news for makers.", list_id="<news.other.example>", dmarc="fail")
+    store, model, phone = _Store([waiting(), trick]), _Model(verdict("L0", "loop")), _Phone()
+    assert run(job(store, model, phone).round(row(), "shop")) == 2
+    first, found = store.saved[0]
+    assert (first, found.mail_class, found.category) == (trick.id, MailClass.L4, "spoofing")
+    assert [message for _, message in phone.sent] == ["Severe email waiting in Shop: sender not verified"]
+
+
+@pytest.mark.parametrize("check", ["spf", "dkim"])
+def test_proven_list_mail_with_an_spf_or_dkim_fail_tells_nobody(check: str) -> None:
+    forwarded = waiting("This month: news.", list_id="<news.other.example>", **{check: "fail"})
+    store, model, phone = _Store([forwarded]), _Model(verdict("L4", "spoofing")), _Phone()
+    assert run(job(store, model, phone).round(row(), "shop")) == 1
+    assert [t.mail_class for _, t in store.saved] == [MailClass.L0]
+    assert (model.seen, phone.sent) == ([], [])
 
 
 def test_an_automated_payment_alert_stays_severe_and_a_plain_notice_is_l0() -> None:

@@ -151,6 +151,27 @@ def test_a_connection_with_no_card_is_never_called_not_connected(status: str, sa
     assert "Paddle" not in text
 
 
+@pytest.mark.parametrize(
+    ("cards", "statuses", "connected"),
+    [
+        ((), stand({"stripe": "live"}), True),
+        ((card("paddle"),), broken, True),  # its own numbers are there: no need to ask
+        ((), stand({"stripe": "disconnected", "github": "live"}), False),
+        ((), broken, None),
+    ],
+)
+def test_whether_the_project_has_a_payment_service(
+    cards: tuple[Card, ...], statuses: Statuses, connected: bool | None
+) -> None:
+    portfolio = Cards("eva", *cards)
+    reads = PaymentReads(
+        lambda: portfolio,  # type: ignore[arg-type,return-value]
+        lambda _: WORKSPACE,
+        statuses=statuses,
+    )
+    assert asyncio.run(reads.connected(WORKSPACE)) is connected
+
+
 def test_connections_that_could_not_be_checked_are_not_called_missing() -> None:
     for args in ({}, {"since": "7d"}):
         text = ask(statuses=broken, args=dict(args), kept=[])
