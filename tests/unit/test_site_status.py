@@ -1,4 +1,4 @@
-"""What a page marks as planned keeps that mark, however short; a status word in a sentence is no mark."""
+"""What a page certainly marks as planned keeps that mark; a working feature never gets one."""
 
 from __future__ import annotations
 
@@ -7,83 +7,67 @@ import time
 import pytest
 
 from agentzaaheen.core.sdk.repo_files import ReadingRoom
-from agentzaaheen.core.sdk.site_status import status_of
+from agentzaaheen.core.sdk.site_status import is_planned
 from agentzaaheen.core.sdk.site_words import planned_names, site_words
 
-DATA = """
-export const FEATURES = [
-  { id: "food", name: "Food tracker", blurb: "Know what is in the cupboard.", status: "Live", live: true },
-  { id: "lists", name: "Shared lists", blurb: "One list for the whole house.", status: "Soon", live: false },
-  { id: "scan", name: "Receipt scan", blurb: "Take a photo of the bill.", status: "Beta" },
-];
-"""
+LIST = "One list for the whole house."
 
 
 def lines(code: str) -> list[str]:
     return site_words(code).splitlines()
 
 
-def test_items_in_the_pages_data_keep_their_status_and_their_short_names() -> None:
-    assert lines(DATA) == [
-        "[live] Food tracker | Know what is in the cupboard.",
-        "[planned] Shared lists | One list for the whole house.",
-        "[beta] Receipt scan | Take a photo of the bill.",
+# ---- certain marks
+
+
+def test_an_item_in_the_pages_data_keeps_its_mark_and_its_short_name() -> None:
+    page = """export const FEATURES = [
+      { name: "Food tracker", status: "Live", live: true, body: "Know what is in the cupboard." },
+      { name: "Guest Follow-up", status: "Soon", live: false, body: "Every guest hears from us." },
+    ];"""
+    assert lines(page) == [
+        "Know what is in the cupboard.",
+        "[planned] Guest Follow-up | Every guest hears from us.",
     ]
-    assert planned_names(site_words(DATA)) == ("Shared lists",)
+    assert planned_names(site_words(page)) == ("Guest Follow-up",)
+    assert "[planned] Guest Follow-up" in ReadingRoom().take("web/app/page.tsx", page).text
 
 
 @pytest.mark.parametrize(
     "mark",
     [
-        "live: false", "isLive: false", '"live": false', "comingSoon: true",
-        "coming_soon: true", 'status: "soon"', "status: 'Coming soon'", 'status: "in-development"',
-        'badge: "Coming in March"', 'stage: "planned"', "status: Status.ComingSoon", "status: SOON",
-        'tags: ["Soon"]', 'availability: "waitlist"', "live: false, beta: true",
+        "live: false", "isLive: false", '"live": false', "released: false", "launched: false",
+        "comingSoon: true", "coming_soon: true", 'status: "soon"', "status: 'Coming soon'", "status: SOON",
+        'badge: "Coming in March"', 'stage: "planned"', 'status: "planned"', "status: Status.ComingSoon",
+        'tags: ["Soon"]', 'availability: "Not available yet"',
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("first", [True, False])
 def test_every_way_to_write_it_in_data_before_or_after_the_name(mark: str, first: bool) -> None:
-    named = 'title: "Shared lists", text: "One list for the whole house."'
+    named = f'title: "Shared lists", text: "{LIST}"'
     item = f"{mark}, {named}" if first else f"{named}, {mark}"
     page = f'const items = [{{ {item} }}, {{ title: "Food tracker", text: "Know what you have." }}];'
-    assert lines(page) == ["[planned] Shared lists | One list for the whole house.", "Know what you have."]
-
-
-@pytest.mark.parametrize("mark", ["live: true", "comingSoon: false", 'status: "available"', "soon: false"])
-def test_a_live_item_is_never_planned(mark: str) -> None:
-    assert planned_names(site_words(f'const a = {{ name: "Food tracker", {mark} }};')) == ()
-
-
-def test_a_mark_on_a_group_counts_for_what_is_in_it_unless_an_item_says_otherwise() -> None:
-    page = """const next = { heading: "Coming soon", items: [
-      { name: "Shared lists" }, { name: "Food tracker", live: true }] };"""
-    assert lines(page) == ["[planned] Shared lists", "[live] Food tracker"]
+    assert lines(page) == [f"[planned] Shared lists | {LIST}", "Know what you have."]
 
 
 @pytest.mark.parametrize(
     "card",
     [
-        "<div><h3>Shared lists</h3><Badge>Soon</Badge><p>One list for the whole house.</p></div>",
-        "<div><Badge>Soon</Badge><h3>Shared lists</h3><p>One list for the whole house.</p></div>",
-        "<div><h3>Shared lists</h3><p>One list for the whole house.</p><span>Coming soon</span></div>",
-        "<div><h3>Shared lists <span>Soon</span></h3><p>One list for the whole house.</p></div>",
-        "<div><div><h3>Shared lists</h3><span>soon</span></div><p>One list for the whole house.</p></div>",
-        "<div><h3>Shared lists (coming soon)</h3><p>One list for the whole house.</p></div>",
-        '<Card title="Shared lists" status="soon"><p>One list for the whole house.</p></Card>',
-        '<Card comingSoon title="Shared lists"><p>One list for the whole house.</p></Card>',
-        '<Card title="Shared lists" live={false}><p>One list for the whole house.</p></Card>',
+        f"<div><h3>Shared lists</h3><span>Coming soon</span><p>{LIST}</p></div>",
+        f"<div><Badge>Soon</Badge><h3>Shared lists</h3><p>{LIST}</p></div>",
+        f"<div><h3>Shared lists <span>Soon</span></h3><p>{LIST}</p></div>",
+        f"<div><div><h3>Shared lists</h3>{{' '}}<span>soon</span></div><p>{LIST}</p></div>",
+        f"<Card onClick={{() => go({{ a: 1 }})}}>"
+        f"<CardTitle>Shared lists</CardTitle><b>Soon</b><p>{LIST}</p></Card>",
     ],
 )
 def test_a_badge_speaks_for_its_own_card_only(card: str) -> None:
-    page = f"""export default function Home() {{ return <main><h1>A calm kitchen</h1><p>For busy homes.</p>
+    page = f"""export default function Home() {{ return <main><h1>Calm kitchen</h1><p>For busy homes.</p>
       <div className="grid"><div><h3>Food tracker</h3><p>Know what you have.</p></div>{card}
       <div><h3>Meal plans</h3><p>Plan a week at once.</p></div></div></main>; }}"""
-    found = lines(page)
-    marked = [line for line in found if line.startswith("[")]
-    assert len(marked) == 1
-    assert marked[0].startswith("[planned] Shared lists")
-    assert marked[0].endswith(" | One list for the whole house.")
-    assert {"Know what you have.", "Plan a week at once."} <= set(found)
+    assert lines(page) == [
+        "For busy homes.", "Know what you have.", f"[planned] Shared lists | {LIST}", "Plan a week at once.",
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -91,50 +75,76 @@ def test_a_badge_speaks_for_its_own_card_only(card: str) -> None:
     [
         "<ul><li>Food tracker</li><li>Shared lists <em>Soon</em></li><li>Meal plans</li></ul>",
         "<table><tr><td>Tracker</td><td>Live</td></tr><tr><td>Shared lists</td><td>Soon</td></tr></table>",
-        "<div><b>Food tracker</b><i>Live</i><b>Shared lists</b><i>Soon</i></div>",
-        "<div><i>Live</i><b>Food tracker</b><i>Soon</i><b>Shared lists</b></div>",
-        "<div><h3>Food tracker</h3><i>Live</i><h3>Shared lists</h3><i>Soon</i><h3>Meal plans</h3></div>",
-        "<section><h2>Food tracker</h2><p>Y</p><h2>Coming soon</h2><ul><li>Shared lists</li></ul></section>",
-        'const rows = [["Food tracker", "Live"], ["Shared lists", "Soon"]];',
     ],
 )
-def test_items_side_by_side_are_not_mixed_up(page: str) -> None:
+def test_a_short_name_alone_with_its_badge_is_an_item(page: str) -> None:
     assert planned_names(site_words(page)) == ("Shared lists",)
+
+
+# ---- a working feature is never called planned
 
 
 @pytest.mark.parametrize(
     "page",
     [
-        "<p>Write to us and we reply soon</p>",
+        # The page's own hero, and a badge that belongs to a link in it.
+        "<div><h1>Family Meal Planner</h1><p>Plan meals together.</p><a>App Store</a>"
+        "<span>Coming soon</span></div>",
+        "<div><h1>Family Meal Planner</h1><span>Coming soon</span></div>",
+        "<h1>Family Meal Planner <span>Soon</span></h1>",
+        "<header><b>Family Meal Planner</b><i>Soon</i></header>",
+        "<div><h2>Meal Planner</h2><p>Plan meals together.</p><a>App Store</a><span>Coming soon</span></div>",
+        "<div><h2>Meal Planner</h2><p>Plan meals together.</p><span>Coming soon</span></div>",
+        "<div><a>App Store</a><span>Coming soon</span></div>",
+        'const HERO: Hero = { title: "Family Meal Planner", badge: "Coming soon" };',
+        # Sample data, categories and features that are named with such words.
+        'const demo = [{ title: "Fix it", status: "in progress" }, { title: "Paint", status: "todo" }];',
+        "<div><h3>Task board</h3><Badge>Todo</Badge><p>See what is left.</p></div>",
+        "<div><h3>Code review</h3><Badge>Development</Badge><p>Find faults early.</p></div>",
+        "<div><h3>Your visits</h3><Badge>Upcoming</Badge><p>Know who comes next.</p></div>",
+        'const a = [{ name: "Full tables", waitlist: true, body: "Guests queue from their phone." }];',
+        'const a = [{ name: "Reports", status: "preview" }, { name: "Plans", stage: "later" }];',
+        'const mugs = [{ name: "Blue mug", available: false, body: "A mug for tea." }];',
+        '<Toast live={false} title="Saved lists"><p>Your list is saved.</p></Toast>',
+        # A heading that is only a status does not say where its part of the page ends.
+        "<main><section><h2>Coming soon</h2></section>"
+        "<section><h2>Works today</h2><p>Track bills.</p></section></main>",
+        "<main><h2>Coming soon</h2><p>More to come here.</p><section><h2>Today</h2><h3>Invoice tracking</h3>"
+        "</section></main>",
+        # More than one item the badge can belong to.
+        "<div><h3>Food tracker</h3><i>Live</i><h3>Shared lists</h3><i>Soon</i></div>",
+        "<div><h2>Our tools</h2><p>Shared lists</p><span>Soon</span></div>",
+        "<div><h2>Our tools</h2><span>Soon</span><p>Shared lists</p></div>",
+        "<div><b>Food tracker</b><i>Soon</i><b>Shared lists</b></div>",
+        # Decided by the running page.
+        "<div>{all.map((i) => <div><h3>{i.name}</h3>{i.live ? null : <b>Soon</b>}</div>)}<h3>Food</h3></div>",
+        "<div><h3>{name}</h3><b>Soon</b><i>Food tracker</i></div>",
+        'const a = [{ name: "Food tracker", badge: isNew ? "Soon" : "Live" }];',
+        'const a = [{ name: "Food tracker", live: true, badge: "Soon" }];',
+        # Ordinary words.
         "<p>We always reply <b>soon</b></p>",
-        "<p>There is live music on Friday</p>",
-        "<p>Our planned route is on the map</p>",
+        "<li>We always reply <b>soon</b></li>",
         "<div><h3>Live music</h3><p>Every Friday in the bar.</p></div>",
-        '<nav><a href="/live">Live</a><a href="/food">Food tracker</a></nav>',
-        'const a = { title: "Live music", text: "We hope to see you soon." };',
+        'const a = { title: "Live music", status: "We hope to see you soon." };',
         'const filters = ["All", "Live", "Soon", "Beta"];',
-        'const T = { a: "One thing here", b: "x", c: "x", d: "x", e: "x", f: "x", g: "x", h: "x",'
+        'const T = { name: "One thing here", b: "x", c: "x", d: "x", e: "x", f: "x", g: "x", h: "x",'
         ' badge: "Coming soon" };',
-        "<div>{items.map((i) => <div><h3>{i.name}</h3>{i.live ? null : <span>Soon</span>}</div>)}"
-        "<p>Know what you have.</p></div>",
     ],
-)
-def test_ordinary_words_are_not_marks(page: str) -> None:
+)  # fmt: skip
+def test_an_uncertain_mark_is_no_mark(page: str) -> None:
     assert "[planned]" not in site_words(page)
-    assert "[beta]" not in site_words(page)
 
 
-def test_only_a_whole_text_is_a_status() -> None:
-    assert status_of("Coming in early 2031!", expected=False) == "planned"
-    assert status_of("Planned", expected=False) is None  # a word that needs its place
-    assert status_of("Planned", expected=True) == "planned"
-    assert status_of("Available in 40 countries", expected=True) is None
-    assert status_of("soon " * 50, expected=True) is None
+def test_an_uncertain_badge_stays_beside_its_nearest_text() -> None:
+    page = "<div><h1>Meal Planner</h1><p>Plan your meals.</p><a>App Store</a><i>Soon</i></div>"
+    assert lines(page) == ["Plan your meals.", "App Store | Soon"]
 
 
-def test_the_scout_reads_the_marks() -> None:
-    kept = ReadingRoom().take("web/app/page.tsx", DATA)
-    assert "[planned] Shared lists" in kept.text
+def test_only_a_whole_text_says_it() -> None:
+    assert is_planned("Coming in early 2031!")
+    assert is_planned("(coming soon)")
+    assert not is_planned("Available in 40 countries")
+    assert not is_planned("soon " * 50)
 
 
 @pytest.mark.parametrize(
@@ -143,24 +153,12 @@ def test_the_scout_reads_the_marks() -> None:
         "/*", "<!--", "<style", "<style>", "<script>", '\\"', "`", "import a from ", "<meta ", "<a ", "<a>",
         "</a>", "<a></b>", "{", "}", "[", "{]", "<b>Soon</b>", "<div><b>Soon</b>", '{status:"soon",', "a:",
         " ", "soon ", "(", " - ", "<h2>Soon</h2><p>Shared lists</p>", "<h3>Shared lists</h3><b>Soon</b>",
-        "<p>Shared lists (soon)</p>", "<i>Soon</i><b>Shared lists</b>", "live:false,",
+        "<p>Shared lists (soon)</p>", "<i>Soon</i><b>Shared lists</b>", "live:false,", "<a {", '<a "',
+        "<a '{", "{name:'A b',live:false},", "/", "<a/", "{a:", "class={`", "<x {{",
     ],
 )  # fmt: skip
 def test_hostile_code_is_read_in_a_short_time(piece: str) -> None:
     for start in ("", "<div>"):
         began = time.perf_counter()
-        site_words((start + piece * 100_000)[:100_000])
-        assert time.perf_counter() - began < 10  # about a second; a pattern that reads again takes minutes
-
-
-def test_a_name_with_a_hyphen_stays_a_name() -> None:
-    item = 'name: "Guest Follow-up", status: "Soon", live: false, body: "Every guest hears from us."'
-    page = f"const items = [{{ {item} }}]"
-    assert site_words(page) == "[planned] Guest Follow-up | Every guest hears from us."
-    assert planned_names(site_words(page)) == ("Guest Follow-up",)
-
-
-def test_sold_out_is_not_planned() -> None:
-    assert "[planned]" not in site_words(
-        'const mugs = [{ name: "Blue mug", available: false, body: "A mug for tea." }]'
-    )
+        site_words((start + piece * 200_000)[:200_000])
+        assert time.perf_counter() - began < 5  # about a second; a pattern that reads again takes minutes
