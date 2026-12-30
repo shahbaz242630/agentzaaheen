@@ -672,12 +672,22 @@ LIST_HEADERS: list[dict[str, Any]] = [{"list_id": "<news.other.example>"}, {"pre
 
 
 @pytest.mark.parametrize("headers", LIST_HEADERS)
-@pytest.mark.parametrize("check", ["spf", "dkim", "dmarc"])
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"dmarc": "fail"},
+        {"spf": "fail", "dmarc": "fail"},
+        {"spf": "fail", "dmarc": "none"},
+        {"dkim": "fail", "dmarc": "none"},
+        {"spf": "fail", "dmarc": "unknown"},
+        {"dkim": "fail", "dmarc": "unknown"},
+    ],
+)
 @pytest.mark.parametrize("outcome", ALL_OUTCOMES)
 def test_list_mail_whose_sender_check_failed_reaches_a_person(
-    headers: dict[str, Any], check: str, outcome: ModelOutcome
+    headers: dict[str, Any], checks: dict[str, Any], outcome: ModelOutcome
 ) -> None:
-    failed: dict[str, Any] = {**headers, check: "fail"}
+    failed: dict[str, Any] = {**headers, **checks}
     rules = rule_verdict(replace(PLAIN, **failed))
     assert (rules.list_mail, rules.no_reply_needed) == (True, False)
     triage = final_class(rules, model("L0", "loop"), outcome=outcome, label="m")
@@ -696,6 +706,33 @@ def test_list_mail_with_no_failed_check_stays_l0(headers: dict[str, Any], result
     assert rules.no_reply_needed
     triage = final_class(rules, None, outcome=ModelOutcome.NO_MODEL, label="m")
     assert (triage.mail_class, triage.category) == (MailClass.L0, "loop")
+
+
+@pytest.mark.parametrize("headers", LIST_HEADERS)
+@pytest.mark.parametrize("check", ["spf", "dkim"])
+@pytest.mark.parametrize("outcome", ALL_OUTCOMES)
+def test_proven_list_mail_stays_l0_when_spf_or_dkim_alone_failed(
+    headers: dict[str, Any], check: str, outcome: ModelOutcome
+) -> None:
+    # Honest forwarding: one check breaks on the way, the other still proves the sender (DMARC pass).
+    failed: dict[str, Any] = {**headers, check: "fail"}
+    rules = rule_verdict(replace(PLAIN, **failed))
+    assert (rules.sender_proven, rules.no_reply_needed) == (True, True)
+    triage = final_class(rules, model("L4", "spoofing"), outcome=outcome, label="m")
+    assert (triage.mail_class, triage.category) == (MailClass.L0, "loop")
+    assert "severe.auth_failed" in triage.rule_ids  # what fired is still kept
+
+
+@pytest.mark.parametrize("check", ["spf", "dkim"])
+@pytest.mark.parametrize(
+    "changes", [{}, {"auto_submitted": "auto-generated"}, {"sender": "noreply@example.com"}]
+)
+def test_a_dmarc_pass_excuses_a_failed_check_on_list_mail_only(changes: dict[str, Any], check: str) -> None:
+    failed: dict[str, Any] = {**changes, check: "fail"}
+    rules = rule_verdict(replace(PLAIN, **failed))
+    assert (rules.sender_proven, rules.no_reply_needed) == (True, False)
+    triage = final_class(rules, model("L0", "loop"), outcome=ModelOutcome.ANSWERED, label="m")
+    assert (triage.mail_class, triage.category) == (MailClass.L4, "spoofing")
 
 
 @pytest.mark.parametrize("changes", [{"auto_submitted": "auto-generated"}, {"sender": "noreply@example.com"}])
@@ -726,6 +763,11 @@ def test_a_vip_on_a_list_is_l3_when_proven_and_severe_when_its_check_failed() ->
         rules = rule_verdict(replace(on_a_list, dmarc=dmarc), vip)
         triage = final_class(rules, model("L2"), outcome=ModelOutcome.ANSWERED, label="m", settings=vip)
         assert triage.mail_class is expected
+    # A proven VIP on a list is read as if they wrote to us directly: an SPF fail is severe in both.
+    for facts in (replace(on_a_list, spf="fail"), replace(PLAIN, spf="fail")):
+        rules = rule_verdict(facts, vip)
+        triage = final_class(rules, model("L2"), outcome=ModelOutcome.ANSWERED, label="m", settings=vip)
+        assert triage.mail_class is MailClass.L4
 
 
 def test_the_test_sets_list_mail_goes_where_the_set_says() -> None:

@@ -25,7 +25,10 @@ Neither applies to mail whose **sender check failed** (``severe.auth_failed``: S
 or DMARC said "fail"): list headers are the sender's own words, so a trick email dressed
 as a newsletter stays severe and reaches a person (30 Dec 2026). Only a "fail" counts: no
 result ("none", "unknown"), a "softfail" or an error proves nothing either way, and many
-ordinary newsletters have one, so they stay L0.
+ordinary newsletters have one, so they stay L0. So does **proven list mail** (below): with a
+DMARC pass one aligned check proved the sender, and an SPF or DKIM "fail" beside it is what
+honest forwarding looks like. This is for list mail only: automated mail and a person's mail
+with any "fail" stay severe.
 
 Nor do they apply to mail from a proven VIP, nor when text addressed to the AI was
 found (``severe.instructions``): that keeps the class it would have had, except on
@@ -211,8 +214,9 @@ PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
     "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com", "fastmail.com", "hey.com",
 })  # fmt: skip
 # Never made L0 by the two rules above: a proven VIP, a failed sender check, and text addressed to the
-# AI (except on list mail whose sender is proven: :attr:`RuleVerdict.sender_proven`).
-_KEEPS_CLASS: frozenset[str] = frozenset({"high.vip", "severe.auth_failed", "severe.instructions"})
+# AI. The last two do not hold back list mail whose sender is proven (:attr:`RuleVerdict.sender_proven`).
+_PROVEN_LIST_MAY: frozenset[str] = frozenset({"severe.auth_failed", "severe.instructions"})
+_KEEPS_CLASS: frozenset[str] = frozenset({"high.vip"}) | _PROVEN_LIST_MAY
 # The list's own id in a List-Id header: ``"Team" <team.example.com>`` gives ``team.example.com``.
 _LIST_HOST = re.compile(r"<([^<>\s]+)>")
 # A web link (http, https or www), and what is left of one in "<...>" as plain-text bodies write them.
@@ -393,12 +397,12 @@ class RuleVerdict:
     def no_reply_needed(self) -> bool:
         """L0 whatever the model says: list mail, or automated mail with no severe rule fired.
 
-        Never for a proven VIP, nor when the sender check failed, nor when text addressed to the AI
-        was found (unless it is list mail whose sender is proven: :attr:`sender_proven`).
+        Never for a proven VIP; nor when a sender check failed or text addressed to the AI was found,
+        unless it is list mail whose sender is proven (:attr:`sender_proven`).
         """
         keeps = set(self.rule_ids) & _KEEPS_CLASS
         if self.list_mail and self.sender_proven:
-            keeps.discard("severe.instructions")
+            keeps -= _PROVEN_LIST_MAY
         if keeps:
             return False
         return self.list_mail or (self.automated and self.mail_class is not MailClass.L4)
