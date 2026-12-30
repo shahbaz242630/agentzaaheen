@@ -327,3 +327,14 @@ def test_a_scheduled_run_that_declines_is_asked_once_to_choose_its_own_work(
     (body,) = _bodies(test_db, library, model, scheduled=True)
     assert model.seen[1][-1]["content"] == CHOOSE_TOPIC
     assert "All services are operational." in body
+
+
+def test_a_tool_that_was_called_and_failed_is_not_said_to_be_never_used(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    says = FINE.replace("All services are operational.", "mcp.example.send only proposed a message.")
+    model = ScriptedModel([SEND, says])  # its one call becomes a proposal: called, though it read nothing
+    (body,) = _bodies(test_db, library, model, scheduled=True)
+    assert len(model.seen) == 2
+    assert NOTHING_READ not in body
+    assert "did not call it" not in body

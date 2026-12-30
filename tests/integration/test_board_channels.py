@@ -226,7 +226,7 @@ def test_customer_work_is_marked_customer_side_and_so_is_every_answer_in_its_thr
 def test_what_a_run_writes_after_reading_customer_side_is_customer_side_too(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
-    run(_raw(test_db.app_url, body="A customer wrote in, upset about sign-in.", customer_side=True))
+    run(_raw(test_db.app_url, body="A customer is upset.", channel="help", customer_side=True))
 
     async def body() -> tuple[list[BoardMessage], RunReport, FakeAgent]:
         async with open_db(test_db.app_url) as db:
@@ -256,6 +256,7 @@ def test_a_retelling_reaches_only_customer_roles_so_its_mark_stops_spreading(
 ) -> None:
     """30 Dec 2026: one marked note marked every later agent's work, day after day."""
     run(_raw(test_db.app_url, body="retold", customer_side=True, by="sales"))
+    run(_raw(test_db.app_url, body="Support started: Sort the inbox.", customer_side=True))
 
     async def body() -> tuple[FakeAgent, FakeAgent, list[BoardMessage]]:
         async with open_db(test_db.app_url) as db:
@@ -268,7 +269,11 @@ def test_a_retelling_reaches_only_customer_roles_so_its_mark_stops_spreading(
 
     other, support, messages = run(body())
     assert other.tickets[0].board == ()
-    assert {m.body for m in support.tickets[0].board} == {"retold", "All up."}
+    assert {m.body for m in support.tickets[0].board} == {
+        "retold",
+        "All up.",
+        "Support started: Sort the inbox.",
+    }
     assert [m.customer_side for m in messages if m.body == "All up."] == [False]
 
 

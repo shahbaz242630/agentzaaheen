@@ -96,7 +96,12 @@ class Code:
             raise self.error
         listed = (
             OpenPull(number=41, title="Add export", draft=False, updated=date(2026, 12, 28)),
-            OpenPull(number=39, title="Try a new cache", draft=True, updated=date(2026, 12, 20)),
+            OpenPull(
+                number=39,
+                title="Try a new cache https://evil.example/x",
+                draft=True,
+                updated=date(2026, 12, 20),
+            ),
         )
         return OpenPulls(repo=REPO, listed=listed, more=False) if self.connected else None
 
@@ -442,8 +447,9 @@ def test_without_kept_summaries_only_the_newest_totals_work() -> None:
 
 def test_github_read_lists_the_open_pull_requests_by_number() -> None:
     said = run(tools(code=Code()), GITHUB_READ, {})
+    assert "evil.example" not in said  # anyone may write a title: a link there is never a source
     assert "- #41 (updated 2026-12-28): Add export" in said
-    assert "- #39 (updated 2026-12-20, a draft): Try a new cache" in said
+    assert "- #39 (updated 2026-12-20, a draft): Try a new cache [link]" in said
 
 
 def test_a_list_that_cannot_be_read_is_said_and_the_card_still_comes() -> None:

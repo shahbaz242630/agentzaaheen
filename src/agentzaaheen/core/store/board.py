@@ -189,7 +189,8 @@ _EMAIL_REPORTS = (
 _READABLE = (
     _COLUMNS
     + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side"
-    + " OR ($6 AND ($7::text[] IS NULL OR author LIKE 'user:%' OR role = ANY($7::text[]))))"
+    + " OR ($6 AND ($7::text[] IS NULL OR author LIKE 'user:%'"
+    + " OR (role = ANY($7::text[]) AND (channel <> 'project' OR kind = 'request')))))"
     + " AND author <> 'system:email-report' ORDER BY seq DESC LIMIT $4"
 )
 
@@ -418,7 +419,8 @@ class Board:
     ) -> list[BoardMessage]:
         """The newest messages of ``channels``, newest first; customer-side ones only if ``customer_side``.
 
-        ``told_by``: of the customer-side ones, only people's and these roles' (``None``: anyone's).
+        ``told_by``: of the customer-side ones, only people's and what these roles ask the team (not their
+        "started" and "finished" notes in the project's channel); ``None``: anyone's.
         """
         _check_limit(limit)
         require_aware(now)

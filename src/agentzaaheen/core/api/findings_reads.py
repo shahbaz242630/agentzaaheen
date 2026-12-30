@@ -108,7 +108,9 @@ def rests_on(finding: TeamFinding) -> str:
     if not finding.tools and not finding.links:
         return "rests on: nothing it read (its run used no tool), so treat it as unconfirmed"
     tools = ", ".join(finding.tools) or "no tool"
-    links = f"; links: {' , '.join(finding.links[:MAX_LINKS])}" if finding.links else ""
+    # Without "https://", so the reader never cites a page only its colleague opened as its own source.
+    pages = [link.removeprefix("https://")[:MAX_LINE_CHARS] for link in finding.links[:MAX_LINKS]]
+    links = f"; pages: {' , '.join(pages)}" if pages else ""
     return f"rests on: {tools}{links}"
 
 
@@ -170,7 +172,7 @@ class FindingsReads:
         # The workspace is the run's own (from the job's saved record), never a tool argument.
         rows = TeamFindings(db.scoped(self._tenant, workspace.workspace_id))
         found = await rows.since(since, role=role, limit=MAX_SHOWN + 1)
-        held_back = await rows.held_back(since)
+        held_back = await rows.held_back(since, role=role)
         say(self._log, "findings_tool_read", tool=FINDINGS_READ, project=workspace.slug, count=len(found))
         return findings_text(found, since=since, days=days, role=role, held_back=held_back)
 

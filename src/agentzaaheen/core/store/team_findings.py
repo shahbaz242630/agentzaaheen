@@ -4,7 +4,8 @@ Each finding comes with the role of the agent whose run wrote it (``None`` when
 no agent's run wrote it, or that agent was removed). Only what a summary needs
 is read: when, which role, kind, severity, status, title, the body and what it
 rests on (the tools that answered its run and its links, written by code). A
-finding that may hold customer details (``customer-pii``) is never read here,
+finding that may hold customer details (``customer-pii``, or its run was shown
+customers' words on the message board) is never read here, only counted,
 and the handle's workspace wall keeps every other workspace's findings out.
 """
 
@@ -23,21 +24,28 @@ _MAX_ROLE = 64
 
 _RECENT = """
 SELECT f.created_at, f.kind, f.severity, f.status, f.title, f.body, f.evidence, a.role_id
+"""
+_FROM = """
 FROM agentzaaheen.findings f
 LEFT JOIN agentzaaheen.runs r
     ON r.tenant_id = f.tenant_id AND r.project_id = f.project_id AND r.id = f.run_id
 LEFT JOIN agentzaaheen.agents a
     ON a.tenant_id = f.tenant_id AND a.project_id = f.project_id AND a.agent_id::text = r.agent
-WHERE f.tenant_id = $1 AND f.project_id = $2 AND f.created_at >= $3 AND f.data_class <> 'customer-pii'
-    AND ($4::text IS NULL OR a.role_id = $4)
+WHERE f.tenant_id = $1 AND f.project_id = $2 AND f.created_at >= $3
+    AND ($4::text IS NULL OR a.role_id = $4) AND
+"""
+# It may hold customer words: marked so, or its run was shown some (its board notes are customer side then).
+_CUSTOMER_SIDE = """(f.data_class = 'customer-pii' OR EXISTS (
+    SELECT 1 FROM agentzaaheen.board_messages m
+    WHERE m.tenant_id = f.tenant_id AND m.project_id = f.project_id AND m.run_id = f.run_id
+        AND m.customer_side))"""
+_NEWEST_FIRST = """
 ORDER BY f.created_at DESC, f.id
 LIMIT $5
 """
 
-_HELD_BACK = """
-SELECT count(*) FROM agentzaaheen.findings
-WHERE tenant_id = $1 AND project_id = $2 AND created_at >= $3 AND data_class = 'customer-pii'
-"""
+_SHOWN = f"{_RECENT}{_FROM}NOT {_CUSTOMER_SIDE}{_NEWEST_FIRST}"
+_HELD_BACK = f"SELECT count(*){_FROM}{_CUSTOMER_SIDE}"
 
 
 @dataclass(frozen=True)
@@ -81,7 +89,7 @@ class TeamFindings:
         if role is not None and (len(role) > _MAX_ROLE or _ROLE.fullmatch(role) is None):
             raise ValueError("a role is named by its id, like head-of-operations")
         async with self._scope.connection() as conn:
-            rows = await conn.fetch(_RECENT, *self._key, since, role, limit)
+            rows = await conn.fetch(_SHOWN, *self._key, since, role, limit)
         found = []
         for row in rows:
             tools, links = _rests_on(row["evidence"])
@@ -100,8 +108,8 @@ class TeamFindings:
             )
         return found
 
-    async def held_back(self, since: datetime) -> int:
-        """How many findings since ``since`` are not shown here because they may hold customer details."""
+    async def held_back(self, since: datetime, *, role: str | None = None) -> int:
+        """How many findings (only ``role``'s if named) are not shown because they may hold customer words."""
         require_aware(since)
         async with self._scope.connection() as conn:
-            return int(await conn.fetchval(_HELD_BACK, *self._key, since))
+            return int(await conn.fetchval(_HELD_BACK, *self._key, since, role))

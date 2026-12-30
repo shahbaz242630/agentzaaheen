@@ -15,8 +15,7 @@ class. Four nets, in order, and any one refuses the whole call:
    ("Grace", "Mark") matches only when written like a name, with a capital
    (or in a script with no capitals, such as Arabic), so "a 7-day grace
    period" is not refused; "Grace periods..." at the start of a sentence
-   still is, on the safe side. A well-known service's name (:data:`SERVICE_NAMES`) is no customer's
-   one-word name. Without a name list, no cloud call may go.
+   still is, on the safe side. Without a name list, no cloud call may go.
 3. **The second net:** things that look like a customer's details (an email,
    a phone number, a card number, a payment provider's customer or
    subscription ID), so a part tagged wrongly is still caught.
@@ -41,7 +40,8 @@ MIN_NAME_CHARS = 3  # shorter "names" ("Al", "Jo") would refuse ordinary words
 MAX_NAME_WORDS = 6
 # Services a business builds on, never a customer's one-word name. Their people write to us too, so "Supabase"
 # had become a customer's name (30 Dec 2026) and every result naming the database was kept from the Board.
-# Only names that are no person's (so not "Claude"), in lower case; a full name is still matched.
+# Only names that are no person's (so not "Claude"), in lower case. Used only when a name is learned from an
+# email's sender: a name the owner typed, or Paddle or Stripe gave, is a customer's whatever it is.
 SERVICE_NAMES = frozenset({
     "airtable", "amazon", "anthropic", "apple", "asana", "atlassian", "aws", "azure", "bitbucket",
     "bitwarden", "brevo", "calendly", "canva", "clickhouse", "clickup", "cloudflare", "cloudinary",
@@ -185,7 +185,7 @@ class KnownNames:
                 for n in range(2, min(MAX_NAME_WORDS, len(words) - i) + 1)
             ):
                 return Found.KNOWN_NAME
-            if written_as_name and word not in SERVICE_NAMES and printed in self._single:
+            if written_as_name and printed in self._single:
                 return Found.KNOWN_SINGLE_NAME
         return None
 

@@ -76,7 +76,7 @@ class Rows:
             raise Rows.error
         return Rows.found[:limit]
 
-    async def held_back(self, _since: datetime) -> int:
+    async def held_back(self, _since: datetime, *, role: str | None = None) -> int:
         return 0
 
 
@@ -201,7 +201,7 @@ def test_a_finding_says_what_it_rests_on_and_the_newest_of_a_role_says_more() ->
     newest = _finding(0, tools=("github.read",), links=("https://a.example/1",))
     older = _finding(5)
     said = findings_text([newest, older], since=NOW, days=1, role=None, held_back=2)
-    assert "rests on: github.read; links: https://a.example/1" in said
+    assert "rests on: github.read; pages: a.example/1" in said
     assert "rests on: nothing it read" in said
     assert said.count("Second line.") == 1  # only the newest one's body goes past its first line
     assert "2 more not shown to you, because they may hold customer details" in said

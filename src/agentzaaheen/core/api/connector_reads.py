@@ -47,6 +47,7 @@ through a search or an address. Log lines name the tool and the project only.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -90,6 +91,7 @@ PADDLE_READ = "paddle.read"
 SUPABASE_READ = "supabase.read"
 NOT_FOUND = 404
 MAX_PATH_CHARS = 400
+_LINK = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 SINCE = {"7d": 7, "30d": 30}
 AFTER = (
     "Our own numbers and code; after this, web tools are closed for the rest of the run, so use them first."
@@ -265,7 +267,9 @@ def open_pulls_text(found: OpenPulls) -> str:
     lines = [f"{head}{', there are more' if found.more else ''}); read one with its number:"]
     for pull in found.listed:
         draft = ", a draft" if pull.draft else ""
-        lines.append(f"- #{pull.number} (updated {pull.updated.isoformat()}{draft}): {pull.title}")
+        # Anyone may name a pull request on a public repository: a link in a title is never a source.
+        title = _LINK.sub("[link]", pull.title)
+        lines.append(f"- #{pull.number} (updated {pull.updated.isoformat()}{draft}): {title}")
     return "\n".join(lines)
 
 

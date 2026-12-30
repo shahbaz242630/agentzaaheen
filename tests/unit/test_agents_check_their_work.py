@@ -53,10 +53,10 @@ def test_a_result_that_names_our_database_service_is_not_customer_data() -> None
         trust=Trust.UNTRUSTED,
         data_class=DataClass.INTERNAL,
     )
-    checked = check_findings([draft], _names("Supabase", "Farida"))
-    assert checked.kept[0].data_class is DataClass.INTERNAL
-    named = draft.model_copy(update={"body": "Farida wrote about Supabase."})
-    assert check_findings([named], _names("Supabase", "Farida")).kept[0].data_class is DataClass.CUSTOMER_PII
+    learned = [name for name in ("Supabase", "Farida") if not names_a_service(name)]  # as the mailbox does
+    assert check_findings([draft], _names(*learned)).kept[0].data_class is DataClass.INTERNAL
+    # A name the owner typed, or a payment service gave, is a customer's whatever it is.
+    assert check_findings([draft], _names("Supabase")).kept[0].data_class is DataClass.CUSTOMER_PII
 
 
 def test_only_a_services_own_one_word_name_is_left_out() -> None:
@@ -131,6 +131,7 @@ def test_a_tool_named_but_never_called_is_noticed_and_a_longer_name_is_not() -> 
     said = "No failures (uptime.read, my.certs.read)."
     assert named_uncalled(said, tools, []) == ("uptime.read",)
     assert named_uncalled(said, tools, ["uptime.read"]) == ()
+    assert named_uncalled(said, tools, ["findings.read"]) == ()  # it says what a colleague's finding rests on
 
 
 # --- 5: what the reviewer is told ---

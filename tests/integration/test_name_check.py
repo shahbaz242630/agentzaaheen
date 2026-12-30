@@ -127,6 +127,7 @@ def test_typed_and_senders_names_leave_only_counts_in_the_audit_log(
             assert verdict is NameCheckVerdict.DONE
             assert counted.names == 2
             assert await check.seen(shop.workspace_id, [made_up(7)]) == 2
+            assert await check.seen(shop.workspace_id, ["Supabase"]) == 0  # a service is no customer
             audit = AuditRows(db.scoped(TENANT))
             typed = await audit.newest(shop.workspace_id, TYPED)
             email = await audit.newest(shop.workspace_id, EMAIL_NAMES)

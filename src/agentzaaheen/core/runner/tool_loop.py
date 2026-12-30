@@ -227,7 +227,7 @@ _ARGS = re.compile(r"^\s*args\s*[:=]\s*(.*)\Z", re.IGNORECASE | re.MULTILINE | r
 _COMPACT = re.compile(r"\A\s*([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)\s*[:=]\s*(\{.*\})\s*\Z", re.DOTALL)
 # The call written like code, on the name line or alone: github.read({"pr": 13}), github.read {"pr": 13}.
 _CODE_CALL = re.compile(
-    r"\A\s*([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)\s*(?:\(\s*(\{.*\})?\s*\)|(\{.*\}))\s*\Z", re.DOTALL
+    r"\A\s*([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)\s*+(?:\(\s*+(\{.*\})?\s*+\)|(\{.*\}))\s*\Z", re.DOTALL
 )
 _TITLE = re.compile(r"^\s*title\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 # The links may also stand one a line under "sources:" ("- https://...", "[1] https://...", "2. https://..."),
@@ -1068,11 +1068,13 @@ def not_called_note(names: Sequence[str]) -> str:
     return f"It names {', '.join(names)}, but did not call it in this run: do not rely on that part."
 
 
-def named_uncalled(text: str, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> tuple[str, ...]:
-    """The run's own tools ``text`` names though none of them answered in this run."""
+def named_uncalled(text: str, tools: Mapping[str, ToolSpec], called: Sequence[str]) -> tuple[str, ...]:
+    """The run's own tools ``text`` names though it never called them (a summary of findings may)."""
+    if FINDINGS_READ in called:  # it says what each finding rests on, by the tool's name
+        return ()
     return tuple(
         name for name in sorted(tools)
-        if name not in read and re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", text)
+        if name not in called and re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", text)
     )  # fmt: skip
 
 
@@ -1273,7 +1275,8 @@ class ToolLoopWork:
             project=self.project,
             scheduled=self.only_new,
         )
-        seen, calls = "", 0
+        seen = ""
+        called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
         covers: list[DayCover] = []  # which days each day-by-day answer had numbers for
@@ -1288,7 +1291,7 @@ class ToolLoopWork:
             shape = StepShape(
                 specs,
                 seen,
-                calls_left=MAX_CALLS - calls,
+                calls_left=MAX_CALLS - len(called),
                 board=ticket.board,
                 seat=ticket.seat,
                 handed_customer_side=self.customer_side_input,
@@ -1306,7 +1309,9 @@ class ToolLoopWork:
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
                 more = (
-                    self._ask_more(step, specs, read, prices, asked, about=about) if calls < MAX_CALLS else ""
+                    self._ask_more(step, specs, read, prices, asked, about=about, called=called)
+                    if len(called) < MAX_CALLS
+                    else ""
                 )
                 if more:
                     kept = step
@@ -1317,12 +1322,12 @@ class ToolLoopWork:
                     continue
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
-                    covers=covers,
+                    covers=covers, called=called,
                 )  # fmt: skip
-            calls += 1
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
+            called.append(step.tool)
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
@@ -1355,6 +1360,7 @@ class ToolLoopWork:
         asked: set[str],
         *,
         about: Sequence[str],
+        called: Sequence[str],
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
@@ -1363,8 +1369,8 @@ class ToolLoopWork:
             asked.add("topic")
             return CHOOSE_TOPIC
         said = "\n".join(a.body for a in step.findings)
-        idle = bool(tools) and not read and (self.only_new or self.untrusted_input)
-        uncalled = named_uncalled(said, tools, read)
+        idle = bool(tools) and not called and (self.only_new or self.untrusted_input)
+        uncalled = named_uncalled(said, tools, called)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         numbers = number_sources.faults([a.body for a in step.findings], read)
         reasons = (
@@ -1413,6 +1419,7 @@ class ToolLoopWork:
         prices: SourcePrices,
         about: Sequence[str] = (),
         covers: Sequence[DayCover] = (),
+        called: Sequence[str] = (),
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1443,11 +1450,11 @@ class ToolLoopWork:
                 replace(a, notes=(*a.notes, *number_sources.notes(number_sources.faults([a.body], read))))
                 for a in answers
             )
-            if tools and not read:
+            if tools and not called:
                 answers = tuple(replace(a, notes=(*a.notes, NOTHING_READ)) for a in answers)
             answers = tuple(
                 replace(a, notes=(*a.notes, not_called_note(names)))
-                if (names := named_uncalled(a.body, tools, read))
+                if (names := named_uncalled(a.body, tools, called))
                 else a
                 for a in answers
             )
