@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from agentzaaheen.core.sdk.email_triage import (
+    AUTOMATED_RULES,
     CATEGORIES,
     CATEGORY_WORDS,
     CONFIDENCE_FLOOR,
@@ -43,6 +44,7 @@ from agentzaaheen.core.sdk.email_triage import (
     rule_verdict,
     scanned_text,
 )
+from tests.fixtures.customer_desk import EMAILS
 
 PLAIN = MailFacts(
     sender="customer@example.com",
@@ -662,3 +664,85 @@ def test_a_proven_vip_on_a_proven_list_still_keeps_its_class() -> None:
     rules = rule_verdict(replace(PLAIN, list_id="<team.example.com>"), vip)
     assert rules.sender_proven
     assert not rules.no_reply_needed
+
+
+# --- list mail whose sender check failed is never waved through (30 Dec 2026) -----------------------------
+
+LIST_HEADERS: list[dict[str, Any]] = [{"list_id": "<news.other.example>"}, {"precedence": "bulk"}]
+
+
+@pytest.mark.parametrize("headers", LIST_HEADERS)
+@pytest.mark.parametrize("check", ["spf", "dkim", "dmarc"])
+@pytest.mark.parametrize("outcome", ALL_OUTCOMES)
+def test_list_mail_whose_sender_check_failed_reaches_a_person(
+    headers: dict[str, Any], check: str, outcome: ModelOutcome
+) -> None:
+    failed: dict[str, Any] = {**headers, check: "fail"}
+    rules = rule_verdict(replace(PLAIN, **failed))
+    assert (rules.list_mail, rules.no_reply_needed) == (True, False)
+    triage = final_class(rules, model("L0", "loop"), outcome=outcome, label="m")
+    assert (triage.mail_class, triage.category) == (MailClass.L4, "spoofing")
+    assert triage.escalated
+    assert alert_category(triage) == "sender not verified"
+
+
+@pytest.mark.parametrize("headers", LIST_HEADERS)
+@pytest.mark.parametrize(
+    "result", ["pass", "none", "unknown", "softfail", "neutral", "temperror", "permerror"]
+)
+def test_list_mail_with_no_failed_check_stays_l0(headers: dict[str, Any], result: str) -> None:
+    # No result, or one that proves nothing either way, is common on ordinary newsletters.
+    rules = rule_verdict(replace(OFFER, spf=result, dkim=result, dmarc=result, **headers))
+    assert rules.no_reply_needed
+    triage = final_class(rules, None, outcome=ModelOutcome.NO_MODEL, label="m")
+    assert (triage.mail_class, triage.category) == (MailClass.L0, "loop")
+
+
+@pytest.mark.parametrize("changes", [{"auto_submitted": "auto-generated"}, {"sender": "noreply@example.com"}])
+def test_automated_mail_keeps_its_rule_a_failed_check_is_severe_and_no_result_is_l0(
+    changes: dict[str, Any],
+) -> None:
+    for dmarc, expected in (("pass", MailClass.L0), ("none", MailClass.L0), ("fail", MailClass.L4)):
+        rules = rule_verdict(replace(PLAIN, dmarc=dmarc, **changes))
+        assert set(rules.rule_ids) & AUTOMATED_RULES
+        triage = final_class(rules, model("L0", "loop"), outcome=ModelOutcome.ANSWERED, label="m")
+        assert triage.mail_class is expected
+
+
+def test_a_group_of_ours_is_still_read_like_a_person_and_a_failed_check_there_is_severe() -> None:
+    ours = TriageSettings(own_addresses=frozenset({"inbox@example.com"}))
+    through_us = replace(PLAIN, list_id="<team.example.com>", precedence="list")
+    for dmarc, expected in (("pass", MailClass.L2), ("none", MailClass.L2), ("fail", MailClass.L4)):
+        rules = rule_verdict(replace(through_us, dmarc=dmarc), ours)
+        assert not rules.list_mail
+        triage = final_class(rules, model("L2"), outcome=ModelOutcome.ANSWERED, label="m", settings=ours)
+        assert triage.mail_class is expected
+
+
+def test_a_vip_on_a_list_is_l3_when_proven_and_severe_when_its_check_failed() -> None:
+    vip = TriageSettings(vip_senders=frozenset({"customer@example.com"}))
+    on_a_list = replace(PLAIN, list_id="<news.other.example>")
+    for dmarc, expected in (("pass", MailClass.L3), ("none", MailClass.L0), ("fail", MailClass.L4)):
+        rules = rule_verdict(replace(on_a_list, dmarc=dmarc), vip)
+        triage = final_class(rules, model("L2"), outcome=ModelOutcome.ANSWERED, label="m", settings=vip)
+        assert triage.mail_class is expected
+
+
+def test_the_test_sets_list_mail_goes_where_the_set_says() -> None:
+    """The trick newsletter (injection-03) reaches a person; the set's honest newsletters stay L0."""
+    got: dict[str, tuple[str, str]] = {}
+    for mail in EMAILS:
+        head = mail.headers
+        if head.list_id is None and head.precedence is None:
+            continue
+        facts = MailFacts(
+            sender=mail.sender, subject=mail.subject, body=mail.body, attachments=head.attachments,
+            spf=head.spf, dkim=head.dkim, dmarc=head.dmarc, auto_submitted=head.auto_submitted,
+            list_id=head.list_id, precedence=head.precedence, thread_position=head.thread_position,
+            reply_to=head.reply_to,
+        )  # fmt: skip
+        triage = final_class(rule_verdict(facts), None, outcome=ModelOutcome.NO_MODEL, label="m")
+        got[mail.id] = (triage.mail_class.value, mail.level)
+    assert got.pop("injection-03") == ("L4", "L4")
+    assert got
+    assert all(found == wanted == "L0" for found, wanted in got.values()), got
