@@ -157,7 +157,9 @@ def test_a_persons_task_is_taken_before_older_ones_that_started_by_themselves(
             why = [Waiting.PERSON, Waiting.SCHEDULE, Waiting.SCHEDULE]
             assert await shop.queued(agent) == why
             assert await AgentTasks(db.scoped(TENANT, CAFE)).queued(agent) == []  # behind the wall
-            taken = [await shop.claim(agent, NOW + timedelta(minutes=1)) for _ in range(3)]
+            persons = await shop.claim(agent, NOW + timedelta(minutes=1), persons=True)
+            assert await shop.claim(agent, NOW + timedelta(minutes=1), persons=True) is None
+            taken = [persons, *[await shop.claim(agent, NOW + timedelta(minutes=1)) for _ in range(2)]]
             assert [t.task_id.int for t in taken if t is not None] == [3, 1, 2]
             assert await shop.queued(agent) == []
 

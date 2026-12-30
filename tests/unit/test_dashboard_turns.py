@@ -33,6 +33,7 @@ class Tasks:
     def __init__(self) -> None:
         self.waiting: list[AgentTask] = []
         self.fail = False
+        self.meanwhile: Callable[[], None] | None = None
 
     def _mine(self, agent_id: UUID) -> list[AgentTask]:
         return sorted((t for t in self.waiting if t.agent_id == agent_id), key=why)
@@ -40,10 +41,14 @@ class Tasks:
     async def queued(self, agent_id: UUID) -> list[Waiting]:
         if self.fail:
             raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
-        return [why(t) for t in self._mine(agent_id)]
+        read = [why(t) for t in self._mine(agent_id)]
+        if self.meanwhile is not None:  # something is kept after the queue was read and before a claim
+            kept, self.meanwhile = self.meanwhile, None
+            kept()
+        return read
 
-    async def claim(self, agent_id: UUID, now: datetime) -> AgentTask | None:
-        mine = self._mine(agent_id)
+    async def claim(self, agent_id: UUID, now: datetime, *, persons: bool = False) -> AgentTask | None:
+        mine = [t for t in self._mine(agent_id) if not persons or why(t) is Waiting.PERSON]
         if not mine:
             return None
         self.waiting.remove(mine[0])
@@ -306,3 +311,46 @@ def test_after_a_stop_the_longest_waiting_goes_first_across_projects() -> None:
         assert woken == [B, A, C]
 
     asyncio.run(body())
+
+
+def test_work_kept_while_the_queue_is_read_still_waits_for_its_turn() -> None:
+    """Its worker's last look found nothing, or a person's question, just as its schedule fired."""
+
+    async def body(d: Desk) -> None:
+        def fires() -> None:
+            d.keep(B, "scheduled")
+            d.wake(CAFE, B, person=False)
+
+        await d.give(SHOP, A, "shop")
+        await d.give(CAFE, B, "question", PERSON)
+        d.kept.meanwhile = fires
+        await d.finish("question")
+        assert list(d.going) == ["shop"]
+        d.kept.meanwhile = lambda: d.keep(C, "also scheduled")
+        await d.give(CAFE, C, "question two", PERSON)
+        await d.finish("question two")
+        assert list(d.going) == ["shop"]
+        await d.finish("shop")
+        await d.finish("scheduled")
+        await d.finish("also scheduled")
+        await d.wait()
+        assert d.order[-2:] == ["scheduled", "also scheduled"]
+
+    desk(body)
+
+
+def test_a_question_asked_during_a_turn_does_not_hold_the_turn_for_what_was_sent_back() -> None:
+    async def body(d: Desk) -> None:
+        await d.give(SHOP, A, "shop")
+        await d.give(CAFE, B, "cafe")
+        await d.give(SHOP, A, "sent back", BOARD)
+        await d.give(SHOP, A, "question", PERSON)
+        await d.finish("shop")
+        assert sorted(d.going) == ["cafe", "question"]  # the question needs no turn, so the next one has it
+        await d.finish("question")
+        await d.finish("cafe")
+        assert list(d.going) == ["sent back"]
+        await d.finish("sent back")
+        await d.wait()
+
+    desk(body)

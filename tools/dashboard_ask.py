@@ -311,13 +311,18 @@ class LaptopAsk:
             while True:
                 self._again.discard(agent_id)
                 queued = await tasks.queued(agent_id)  # in the order the store hands them out
-                if all(why is Waiting.PERSON for why in queued):
-                    self._turns.leave(agent_id)
-                    worked = await self._next(workspace, tasks, agent_id)
-                elif queued[0] is Waiting.PERSON:
-                    self._turns.expect(agent_id, workspace.workspace_id)
-                    self._turns.away(agent_id)
-                    worked = await self._next(workspace, tasks, agent_id)
+                if not queued:
+                    if agent_id in self._again:
+                        continue  # one was kept while the queue was read
+                    break
+                if queued[0] is Waiting.PERSON:
+                    if all(why is Waiting.PERSON for why in queued) and agent_id not in self._again:
+                        self._turns.leave(agent_id)
+                    else:
+                        self._turns.expect(agent_id, workspace.workspace_id)
+                        self._turns.away(agent_id)
+                    # Only a person's: one that started by itself and was kept just now needs a turn.
+                    await self._next(workspace, tasks, agent_id, persons=True)
                 else:
                     reader = queued[0] is Waiting.SCHEDULE and await self._reads_others(workspace, agent_id)
                     if not await self._turns.take(
@@ -330,13 +335,12 @@ class LaptopAsk:
                         continue  # a task was kept meanwhile, maybe a person's
                     try:
                         worked = await self._next(workspace, tasks, agent_id)
-                        # What the Board sent back is the same piece of work: it is done in the same turn.
-                        while worked and Waiting.SENT_BACK in await tasks.queued(agent_id):
+                        # What the Board sent back is the same piece of work: it is done in the same turn,
+                        # unless a person asked something meanwhile. That goes first, and holds up nobody.
+                        while worked and (await tasks.queued(agent_id))[:1] == [Waiting.SENT_BACK]:
                             worked = await self._next(workspace, tasks, agent_id)
                     finally:
                         self._turns.give_back(agent_id)
-                if not worked and agent_id not in self._again:  # else one was kept while the queue was read
-                    break
         except StoreError as exc:
             say(self._log, "agent_ask_failed", workspace=workspace.slug, role="asked", code=exc.code.value)
         finally:
@@ -348,9 +352,11 @@ class LaptopAsk:
         role = self._library.get(await self._role_of(workspace, agent_id))
         return role is not None and role.starts == "last"
 
-    async def _next(self, workspace: WorkspaceRow, tasks: AgentTasks, agent_id: UUID) -> bool:
-        """Take the agent's next task and work it; ``False`` when none waits."""
-        task = await tasks.claim(agent_id, self._clock())
+    async def _next(
+        self, workspace: WorkspaceRow, tasks: AgentTasks, agent_id: UUID, *, persons: bool = False
+    ) -> bool:
+        """Take the agent's next task (``persons``: only one a person waits for) and work it, if one waits."""
+        task = await tasks.claim(agent_id, self._clock(), persons=persons)
         if task is None:
             return False
         await self._work(workspace, tasks, task)

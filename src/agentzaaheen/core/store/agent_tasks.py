@@ -122,6 +122,7 @@ UPDATE agentzaaheen.agent_tasks SET state = 'running', started_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = (
     SELECT t.task_id FROM agentzaaheen.agent_tasks AS t
     WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.agent_id = $3 AND t.state = 'queued'
+        AND (NOT $5::boolean OR {_WHY} = 0)
     ORDER BY {_NEXT_FIRST} LIMIT 1 FOR UPDATE OF t SKIP LOCKED
 )
 RETURNING {_COLUMNS}
@@ -349,14 +350,15 @@ class AgentTasks:
         async with self._scope.connection() as conn:
             return {row["chain_id"]: _task(row) for row in await conn.fetch(_CHAINS_LATEST, *self._key)}
 
-    async def claim(self, agent_id: UUID, now: datetime) -> AgentTask | None:
+    async def claim(self, agent_id: UUID, now: datetime, *, persons: bool = False) -> AgentTask | None:
         """Take the agent's next queued task and mark it running; ``None`` when none waits.
 
         The oldest one a person waits for, else one the Board sent back, else the oldest (:class:`Waiting`).
+        ``persons``: only one a person waits for.
         """
         require_aware(now)
         async with self._scope.write("an agent task started") as conn:
-            row = await conn.fetchrow(_CLAIM, *self._key, agent_id, now)
+            row = await conn.fetchrow(_CLAIM, *self._key, agent_id, now, persons)
         return None if row is None else _task(row)
 
     async def end(  # noqa: PLR0913  # how it ended is several separate fields
