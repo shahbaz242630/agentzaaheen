@@ -10,10 +10,10 @@ code (React, Vue, Svelte, plain HTML). Two steps, the same for every project:
   the product says to its customers.
 
 Which strings are sentences is told by simple rules, so a stray line of code may
-stay and a very short label may go. An item the page marks as live, in beta or
-only planned (:mod:`~agentzaaheen.core.sdk.site_status`) is one line that starts
-with that status, however short: ``[planned] Shared lists | One list for the
-whole house.`` What is kept is still untrusted text.
+stay and a very short label may go. An item the page certainly marks as not there
+yet (:mod:`~agentzaaheen.core.sdk.site_status`) is one line, its name first,
+however short: ``[planned] Shared lists | One list for the whole house.`` What
+is kept is still untrusted text.
 """
 
 from __future__ import annotations
@@ -24,13 +24,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 
 from agentzaaheen.core.sdk.site_status import (
-    LIVE,
-    MIN_WORDS,
-    PLANNED,
-    marked_items,
+    BETWEEN,
+    MARK,
+    is_planned,
     mostly_words,
     plain_words,
-    status_of,
+    site_items,
 )
 
 MAX_SITE_FILES = 3
@@ -63,9 +62,7 @@ _TEXT = re.compile(
     re.DOTALL,
 )
 _META = re.compile(r"<meta\b[^<>]*\bcontent=\"([^\"]{15,})\"", re.IGNORECASE)
-_MARK = re.compile(r"\[(planned|live)\] (.+)")
-_BETWEEN = " | "  # between the texts of one marked item
-_MAX_NAME_WORDS = 6  # a longer text beside a mark is a sentence about the item, not its name
+MIN_WORDS = 3
 
 
 def pick_site_files(paths: Sequence[str]) -> list[str]:
@@ -91,30 +88,20 @@ def site_words(text: str) -> str:
     body = _IMPORT.sub("", _without(text, _COMMENT, _COMMENT_ENDS))
     said = [html.unescape(m) for m in _META.findall(body)]
     body = _STYLE.sub("", _without(body, _CODE_BLOCK, _BLOCK_ENDS))
-    items = marked_items(body)
-    lines = [(item.at, f"[{item.status}] {_BETWEEN.join(dict.fromkeys(item.parts))}") for item in items]
-    marked = {part for item in items for part in item.parts}
+    items = site_items(body)
+    lines = [(i.at, (MARK if i.planned else "") + BETWEEN.join(dict.fromkeys(i.parts))) for i in items]
+    told = {part for item in items for part in item.parts}
     for match in _TEXT.finditer(body):
         words = plain_words(match.group(match.lastindex or 0))
-        if words in marked or status_of(words, expected=False):  # said in its item's line; or only the mark
-            continue
-        if mostly_words(words, MIN_WORDS):
+        if words not in told and not is_planned(words) and mostly_words(words, MIN_WORDS):
             lines.append((match.start(), words))
     return "\n".join(dict.fromkeys([*said, *(line for _, line in sorted(lines, key=lambda at: at[0]))]))
 
 
 def planned_names(words: str) -> tuple[str, ...]:
-    """The names of the items :func:`site_words` marked as planned, unless the page also has them live."""
-    names: dict[str, list[str]] = {PLANNED: [], LIVE: []}
-    for line in words.splitlines():
-        mark = _MARK.fullmatch(line)
-        if mark:
-            names[mark.group(1)] += [
-                part
-                for part in mark.group(2).split(_BETWEEN)
-                if len(part.split()) <= _MAX_NAME_WORDS and not part.endswith((".", "!", "?"))
-            ]
-    return tuple(name for name in dict.fromkeys(names[PLANNED]) if name not in names[LIVE])
+    """The names of the items :func:`site_words` marked as planned."""
+    marked = (line.removeprefix(MARK) for line in words.splitlines() if line.startswith(MARK))
+    return tuple(dict.fromkeys(line.split(BETWEEN)[0] for line in marked))
 
 
 def _without(text: str, opening: re.Pattern[str], ends: Mapping[str, str]) -> str:

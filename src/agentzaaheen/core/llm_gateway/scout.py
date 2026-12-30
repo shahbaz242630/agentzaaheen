@@ -33,8 +33,8 @@ does, and apart from that what is only planned), which its agents will read
 once a person has approved the setup: until then it is a draft from untrusted
 files. Code cleans and caps it, drops one that holds anything like a key, and
 adds what code itself found (languages, services). A thing the website's code
-marks as planned, or the model itself calls planned, is never left under "What
-it does" (:func:`_live_and_planned`): an agent would offer it to customers.
+marks as planned is never left under "What it does"
+(:func:`_live_and_planned`): an agent would offer it to customers.
 Which documents tell about the product is code's own choice
 (:func:`~agentzaaheen.core.sdk.pick_documents`), never the model's.
 
@@ -183,10 +183,10 @@ for, if it says so, and what it says it is NOT. "does" holds four to six things 
 most important first.
 Never write that the product does something it does not do yet: its agents would promise it to customers.
 In the website's words, a line that starts with [planned] is an item the page shows as not available
-yet, [beta] one that is still being tried out and [live] one that works today; " | " stands between the
-texts of one item. Documents say the same with words such as soon, coming soon, planned, roadmap,
-waitlist or in development. Leave such things out of "summary", "problem", "what", "who" and "does",
-and name each one in "planned", in a few words. If nothing is planned, write [].
+yet, its name first; " | " stands between texts that are next to each other. Documents say the same with
+words such as soon, coming soon, planned or on the roadmap. Leave such things out of "summary",
+"problem", "what", "who" and "does", and name each one in "planned", in a few words. If nothing is
+planned, write [].
 Describe the product, never the code, and leave out ("") anything the repository does not say.
 Keep the whole answer short."""
 
@@ -451,23 +451,20 @@ def _live_and_planned(
 ) -> tuple[list[str], list[str], int]:
     """What the product does, what is only planned, and how many points code took out of the first.
 
-    The model may still list a planned thing as one the product does. A point that names a thing the
-    website marks as planned, or that the model itself gave as planned, is taken out; the website's
-    name for it is listed as planned instead.
+    A point that names a thing the website certainly marks as planned is taken out, and that thing is
+    listed as planned. The model's own word is not enough for that: what it gave as both stays a thing
+    the product does, for a working thing called planned is the worse mistake.
     """
-    coming = [_text(p, MAX_PLANNED_POINT) for p in _strings(planned)]
-    names = [*coming, *marked]
-    live: list[str] = []
-    moved = 0
-    for point in _strings(does)[:MAX_BRIEF_POINTS]:
-        named = [name for name in names if _names(name, point)]
-        if not named:
-            live.append(_text(point, MAX_BRIEF_POINT))
-            continue
-        moved += 1
-        coming += [_text(name, MAX_PLANNED_POINT) for name in named if name in marked]
-    unique = {" ".join(_plain_words(p)): p for p in reversed(coming)}
-    return live, list(reversed(unique.values()))[:MAX_PLANNED], moved
+    points = _strings(does)[:MAX_BRIEF_POINTS]
+    live = [p for p in points if not any(_names(name, p) for name in marked)]
+    coming = [p for p in _strings(planned) if not any(_names(p, point) for point in live)]
+    coming += [name for name in marked if any(_names(name, p) for p in points)]
+    unique = {" ".join(_plain_words(p)): _text(p, MAX_PLANNED_POINT) for p in reversed(coming)}
+    return (
+        [_text(p, MAX_BRIEF_POINT) for p in live],
+        list(reversed(unique.values()))[:MAX_PLANNED],
+        len(points) - len(live),
+    )
 
 
 def _strings(given: object) -> list[str]:
