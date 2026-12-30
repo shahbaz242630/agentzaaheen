@@ -54,7 +54,8 @@ _BY_PLACE = {
 }
 _MAX_LABEL = 40  # characters of the longest status label
 _FLAGS = {
-    **dict.fromkeys(("live", "available", "released", "launched", "shipped"), (LIVE, PLANNED)),
+    **dict.fromkeys(("live", "released", "launched", "shipped"), (LIVE, PLANNED)),
+    "available": (LIVE, None),  # false may only mean sold out
     **dict.fromkeys(
         ("comingsoon", "soon", "planned", "upcoming", "waitlist", "indevelopment", "unreleased"),
         (PLANNED, None),
@@ -87,8 +88,9 @@ _COLON = re.compile(r"\s*+:(?!:)\s*+")
 _EQUALS = re.compile(r"\s*+=\s*+(?:\{\s*+)?")
 _VALUE = re.compile(r"(?P<flag>true|false)\b|(?:[A-Za-z_$][\w$]*+\.)?(?P<name>[A-Za-z_]\w*+)(?![\w.(\[])")
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|[_-]")
+# A word with a hyphen counts when it starts with a capital ("Follow-up"): "items-center" is styling.
 _PLAIN_WORD = re.compile(
-    r"[^\W\d_]+(?:['\u2019][^\W\d_]+)?[,.;:!?)]*|\(?[^\W\d_]+\)?|&|[-\u2013\u2014]|[£$€]?\d[\d,.%]*"
+    r"[A-Z][a-z]*+(?:-[A-Za-z]++)+[,.;:!?)]*|[^\W\d_]+(?:['\u2019][^\W\d_]+)?[,.;:!?)]*|\(?[^\W\d_]+\)?|&|[-\u2013\u2014]|[£$€]?\d[\d,.%]*"
 )
 _CODE_MARK = re.compile(r"=>|&&|\|\||===|[{};]\s*$|\bconst\b|\breturn\b|\$\{")
 _MOSTLY = 0.75  # of a string's parts that must be plain words, or it is styling or code

@@ -35,7 +35,7 @@ def test_items_in_the_pages_data_keep_their_status_and_their_short_names() -> No
 @pytest.mark.parametrize(
     "mark",
     [
-        "live: false", "isLive: false", '"live": false', "available: false", "comingSoon: true",
+        "live: false", "isLive: false", '"live": false', "comingSoon: true",
         "coming_soon: true", 'status: "soon"', "status: 'Coming soon'", 'status: "in-development"',
         'badge: "Coming in March"', 'stage: "planned"', "status: Status.ComingSoon", "status: SOON",
         'tags: ["Soon"]', 'availability: "waitlist"', "live: false, beta: true",
@@ -151,3 +151,16 @@ def test_hostile_code_is_read_in_a_short_time(piece: str) -> None:
         began = time.perf_counter()
         site_words((start + piece * 100_000)[:100_000])
         assert time.perf_counter() - began < 10  # about a second; a pattern that reads again takes minutes
+
+
+def test_a_name_with_a_hyphen_stays_a_name() -> None:
+    item = 'name: "Guest Follow-up", status: "Soon", live: false, body: "Every guest hears from us."'
+    page = f"const items = [{{ {item} }}]"
+    assert site_words(page) == "[planned] Guest Follow-up | Every guest hears from us."
+    assert planned_names(site_words(page)) == ("Guest Follow-up",)
+
+
+def test_sold_out_is_not_planned() -> None:
+    assert "[planned]" not in site_words(
+        'const mugs = [{ name: "Blue mug", available: false, body: "A mug for tea." }]'
+    )
