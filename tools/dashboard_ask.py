@@ -55,7 +55,6 @@ import contextlib
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from enum import StrEnum
-from functools import partial
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -326,7 +325,7 @@ class LaptopAsk:
                         workspace.workspace_id,
                         front=queued[0] is Waiting.SENT_BACK,
                         reader=reader,
-                        on_wait=partial(say, self._log, "agent_waits_its_turn", workspace=workspace.slug),
+                        on_wait=lambda: say(self._log, "agent_waits_its_turn", workspace=workspace.slug),
                     ):
                         continue  # a task was kept meanwhile, maybe a person's
                     try:
