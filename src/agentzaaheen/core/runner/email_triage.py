@@ -301,8 +301,8 @@ class TriageJob:
     ) -> Triage | None:
         """The email's class, or ``None`` when it waits for the next round (never one the rules made L4).
 
-        List mail, and automated mail no severe rule fired on, is L0 whatever the model says, so the
-        model is not asked about it.
+        List mail (unless a sender check failed and DMARC did not pass), and automated mail no severe
+        rule fired on, is L0 whatever the model says, so the model is not asked about it.
         """
         if self._classifier is None or rules.no_reply_needed:
             return final_class(

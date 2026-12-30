@@ -15,13 +15,22 @@ Two exceptions, by code, so that mail nobody needs to answer never "needs a
 person" (V1-REVIEW item 6, 11 Dec 2026: nearly every email was L3 or L4):
 
 - **List mail** (a List-Id or a bulk/list/junk Precedence: :data:`LIST_RULES`),
-  newsletters and marketing, is **L0** whatever else fired and whatever the model said.
+  newsletters and marketing, is **L0** whatever its words say and whatever the model said.
 - **Automated mail** (an Auto-Submitted header or a no-reply sender, without list
   headers: :data:`AUTOMATED_RULES`) is **L0** unless a severe (L4) rule fired: a
   payment dispute, a failed payment or a security alert from a payment provider or
   a bank comes from a no-reply sender and stays severe, with its alert.
 
-Neither applies to mail from a proven VIP, nor when text addressed to the AI was
+Neither applies to mail whose **sender check failed** (``severe.auth_failed``: SPF, DKIM
+or DMARC said "fail"): list headers are the sender's own words, so a trick email dressed
+as a newsletter stays severe and reaches a person (30 Dec 2026). Only a "fail" counts: no
+result ("none", "unknown"), a "softfail" or an error proves nothing either way, and many
+ordinary newsletters have one, so they stay L0. So does **proven list mail** (below): with a
+DMARC pass one aligned check proved the sender, and an SPF or DKIM "fail" beside it is what
+honest forwarding looks like. This is for list mail only: automated mail and a person's mail
+with any "fail" stay severe.
+
+Nor do they apply to mail from a proven VIP, nor when text addressed to the AI was
 found (``severe.instructions``): that keeps the class it would have had, except on
 **proven list mail** (list headers and a DMARC pass, :attr:`RuleVerdict.sender_proven`): a project
 notification such as GitHub's about our own pull requests talks about prompts and
@@ -190,7 +199,8 @@ def payment_number_in(text: str) -> bool:
 
 
 _BULK = frozenset({"bulk", "list", "junk"})
-# The loop rules that mean list mail (newsletters, marketing): L0 whatever else fired.
+# The loop rules that mean list mail (newsletters, marketing): L0 whatever its words say (but see
+# :data:`_KEEPS_CLASS`).
 LIST_RULES: frozenset[str] = frozenset({"loop.list_id", "loop.precedence"})
 # The loop rules that mean automated mail: L0 unless a severe rule fired.
 AUTOMATED_RULES: frozenset[str] = frozenset({"loop.auto_submitted", "loop.noreply_sender"})
@@ -203,9 +213,10 @@ PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
     "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
     "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com", "fastmail.com", "hey.com",
 })  # fmt: skip
-# Never made L0 by the two rules above: a proven VIP, and text addressed to the AI (except on list
-# mail whose sender is proven: :attr:`RuleVerdict.sender_proven`).
-_KEEPS_CLASS: frozenset[str] = frozenset({"high.vip", "severe.instructions"})
+# Never made L0 by the two rules above: a proven VIP, a failed sender check, and text addressed to the
+# AI. The last two do not hold back list mail whose sender is proven (:attr:`RuleVerdict.sender_proven`).
+_PROVEN_LIST_MAY: frozenset[str] = frozenset({"severe.auth_failed", "severe.instructions"})
+_KEEPS_CLASS: frozenset[str] = frozenset({"high.vip"}) | _PROVEN_LIST_MAY
 # The list's own id in a List-Id header: ``"Team" <team.example.com>`` gives ``team.example.com``.
 _LIST_HOST = re.compile(r"<([^<>\s]+)>")
 # A web link (http, https or www), and what is left of one in "<...>" as plain-text bodies write them.
@@ -386,12 +397,12 @@ class RuleVerdict:
     def no_reply_needed(self) -> bool:
         """L0 whatever the model says: list mail, or automated mail with no severe rule fired.
 
-        Never for a proven VIP, nor when text addressed to the AI was found, unless it is proven
-        list mail whose sender is proven (:attr:`sender_proven`).
+        Never for a proven VIP; nor when a sender check failed or text addressed to the AI was found,
+        unless it is list mail whose sender is proven (:attr:`sender_proven`).
         """
         keeps = set(self.rule_ids) & _KEEPS_CLASS
         if self.list_mail and self.sender_proven:
-            keeps.discard("severe.instructions")
+            keeps -= _PROVEN_LIST_MAY
         if keeps:
             return False
         return self.list_mail or (self.automated and self.mail_class is not MailClass.L4)
