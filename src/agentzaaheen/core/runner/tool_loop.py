@@ -459,6 +459,22 @@ def source_numbers(listed: str, links: Sequence[str], text: str) -> dict[int, st
     return dict(enumerate(links, start=1))
 
 
+def without_stray(text: str, points_at: Mapping[int, str]) -> tuple[str, int]:
+    """``text`` without the source numbers that point at no listed link, and how many were taken out."""
+    stray = 0
+
+    def kept(found: re.Match[str]) -> str:
+        nonlocal stray
+        numbers = marker_numbers(found)
+        good = [n for n in numbers if n in points_at]
+        stray += len(numbers) - len(good)
+        return (
+            found.group(0) if len(good) == len(numbers) else f"[{', '.join(map(str, good))}]" if good else ""
+        )
+
+    return MARKER.sub(kept, text), stray
+
+
 def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     """(body renumbered, the sources some claim cites, notes) for an answer whose numbers all exist.
 
@@ -789,12 +805,14 @@ class StepShape:
         if not sources and not _URL.search(self._seen):
             text, unlinked_marks = _UNMARK.subn("", text)
         points_at = source_numbers(listed, links, text)
-        if any(n not in points_at for m in MARKER.finditer(text) for n in marker_numbers(m)):
+        text, astray = without_stray(text, points_at)
+        if astray and self._tries <= MAX_RETRIES:  # on the last try the numbers go, not the whole answer
             raise ShapeRefusal(
                 "loop.bad_marker",
                 f"each [n] must be the number of a link on your sources line ([1] is the first); "
                 f"you listed {len(links)}. Fix the numbers or the sources line.{self._links_shown()}",
             )
+        unlinked_marks += astray
         wrong = self._prices.misplaced(text, points_at)
         self._wrong += [(f"finding {number}: " if number else "") + hint(w) for w in wrong]
         # From the model's own numbers to each link's place among the sources (every link once).

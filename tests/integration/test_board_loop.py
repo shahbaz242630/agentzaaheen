@@ -480,7 +480,7 @@ def test_a_scheduled_result_is_sent_back_done_again_and_told_well_done(
 def test_after_both_fixes_the_board_finishes_it_and_outside_text_stays_marked(
     test_db: ScratchDb, library: RoleLibrary, tools: bool
 ) -> None:
-    turn = [SEARCH, answer()] if tools else [answer(sources="none")]
+    turn = [SEARCH, answer()] if tools else [answer(sources="none")] * 2  # read nothing: asked once more
 
     async def use(r: Rig) -> None:
         asking, _ = await _asking(r, ScriptedModel(turn * 3), Claude(NEEDS, NEEDS, NEEDS, own=[OWN]))

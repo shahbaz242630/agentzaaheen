@@ -20,9 +20,11 @@ from agentzaaheen.core.runner.chain_review import (
     reviewed_parts,
 )
 from agentzaaheen.core.runner.leak import check_findings
+from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import (
     CHOOSE_TOPIC,
     NOTHING_READ,
+    Answer,
     Call,
     StepShape,
     messages_for,
@@ -97,6 +99,19 @@ def test_a_tool_it_does_not_have_is_still_refused_however_it_is_written() -> Non
     shape = StepShape({"github.read": _spec("github.read")}, "", calls_left=3)
     with pytest.raises(Exception, match=r"loop\.unknown_tool"):
         shape.check('```tool\nname: github.write({"pr": 41})\n```')
+
+
+def test_on_the_last_try_a_stray_source_number_goes_and_the_answer_stays() -> None:
+    page = "https://a.example/one"
+    shape = StepShape({"web.read": _spec("web.read")}, page, calls_left=0)
+    said = f"```answer\ntitle: T\nsources: {page}\nTrue [1]. Also [1, 7]. Guess [9].\n```"
+    for _ in range(2):
+        with pytest.raises(ShapeRefusal, match=r"loop\.bad_marker"):
+            shape.check(said)
+    kept = shape.check(said)
+    assert isinstance(kept, Answer)
+    assert kept.body == "True [1]. Also [1]. Guess ."
+    assert "2 source number(s) with no listed link were taken out." in kept.notes
 
 
 # --- 3: whose project, and no topic ---

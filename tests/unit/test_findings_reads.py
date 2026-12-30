@@ -145,12 +145,14 @@ def test_anything_else_is_refused_in_plain_words(args: dict[str, object], why: s
 
 def test_a_finding_shows_when_who_what_and_its_first_line_without_source_numbers() -> None:
     assert finding_text(_finding()) == (
-        "- 2026-12-21 09:00 UTC | analytics | info P3 | open | Signups rose 0\n"
-        "  rests on: nothing it read (its run used no tool), so treat it as unconfirmed\n"
+        "- 2026-12-21 09:00 UTC | analytics | info P3 | open | UNCONFIRMED: Signups rose 0\n"
+        "  rests on: nothing (its run read nothing), so never report it as fact: say it is unconfirmed\n"
         "  Up a fifth this week."
     )
     bare = finding_text(_finding(role=None, body="")).splitlines()[0]
-    assert bare == "- 2026-12-21 09:00 UTC | no role (not an agent's run) | info P3 | open | Signups rose 0"
+    assert bare == (
+        "- 2026-12-21 09:00 UTC | no role (not an agent's run) | info P3 | open | UNCONFIRMED: Signups rose 0"
+    )
     long = finding_text(_finding(body="x" * 500))
     assert long.endswith("…")
     assert len(long.splitlines()[2].strip()) == MAX_LINE_CHARS
@@ -202,6 +204,6 @@ def test_a_finding_says_what_it_rests_on_and_the_newest_of_a_role_says_more() ->
     older = _finding(5)
     said = findings_text([newest, older], since=NOW, days=1, role=None, held_back=2)
     assert "rests on: github.read; pages: a.example/1" in said
-    assert "rests on: nothing it read" in said
+    assert "rests on: nothing (" in said
     assert said.count("Second line.") == 1  # only the newest one's body goes past its first line
     assert "2 more not shown to you, because they may hold customer details" in said

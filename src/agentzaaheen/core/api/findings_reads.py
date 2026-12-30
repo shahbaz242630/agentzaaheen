@@ -106,7 +106,7 @@ def _words(text: str) -> str:
 def rests_on(finding: TeamFinding) -> str:
     """What code recorded behind a finding: the tools that answered its run and its first links."""
     if not finding.tools and not finding.links:
-        return "rests on: nothing it read (its run used no tool), so treat it as unconfirmed"
+        return "rests on: nothing (its run read nothing), so never report it as fact: say it is unconfirmed"
     tools = ", ".join(finding.tools) or "no tool"
     # Without "https://", so the reader never cites a page only its colleague opened as its own source.
     pages = [link.removeprefix("https://")[:MAX_LINE_CHARS] for link in finding.links[:MAX_LINKS]]
@@ -117,9 +117,10 @@ def rests_on(finding: TeamFinding) -> str:
 def finding_text(finding: TeamFinding, *, newest: bool = False) -> str:
     """One finding as a run reads it: a head line, what it rests on, then its first line (or more)."""
     role = finding.role or "no role (not an agent's run)"
+    unproven = "" if finding.tools or finding.links else "UNCONFIRMED: "
     head = (
         f"- {time_text(finding.created_at)} | {role} | {finding.kind} {finding.severity} | "
-        f"{finding.status} | {_line(finding.title)}"
+        f"{finding.status} | {unproven}{_line(finding.title)}"
     )
     said = _words(finding.body) if newest else _line(finding.body)
     return "\n  ".join(part for part in (head, rests_on(finding), said) if part)
