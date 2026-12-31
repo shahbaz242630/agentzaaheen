@@ -1261,6 +1261,18 @@ export const ScoutReport = z.strictObject({
   notes: z.array(z.string()),
   // The draft brief and the product documents code picked; empty in advice saved before 23 Dec 2026.
   brief: z.string().max(2500),
+  // What each claim in the brief was read from; empty in advice saved before January 2027. Not shown yet.
+  claims: z
+    .array(
+      z.strictObject({
+        part: z.enum(["what", "problem", "who", "does", "planned"]),
+        text: z.string().max(170),
+        file: repoPath,
+        quote: z.string().max(100),
+      }),
+    )
+    .max(19)
+    .optional(),
   documents: z.array(repoPath).max(12),
 });
 export type ScoutReport = z.infer<typeof ScoutReport>;

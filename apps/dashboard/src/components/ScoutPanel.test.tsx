@@ -78,6 +78,7 @@ const DONE: ScoutView = {
     suggested_providers: [{ name: "Plausible", files: ["src/analytics.ts"] }],
     notes: ["1 cited file(s) do not exist in the repository and were removed."],
     brief: "What it is: Sage helps people plan meals.",
+    claims: [{ part: "what", text: "Sage helps people plan meals.", file: "README.md", quote: "helps people plan meals" }],
     documents: ["README.md", "docs/pricing.md"],
   },
 };

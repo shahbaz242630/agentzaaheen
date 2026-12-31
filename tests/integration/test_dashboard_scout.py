@@ -61,7 +61,7 @@ LIBRARY = RoleLibrary(
 )
 GOOD = json.dumps(
     {
-        "summary": "A shop.",
+        "brief": {"what": [{"quote": "Shop", "text": "A shop."}]},
         "roles": [
             {"role": "monitoring", "sign": "code", "reason": "It has CI."},
             {"role": "marketing", "sign": "used", "reason": "README says so."},

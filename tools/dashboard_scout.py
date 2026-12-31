@@ -14,7 +14,9 @@ the morning briefing reads. Inside it:
    starts, never kept while the run waits its turn;
 2. **thinking**: the model's answer, through the runner's checked model: code
    checks it (``core.llm_gateway.scout``); a refused answer goes back with the
-   reason, at most twice; then the run "needs a look";
+   reason, at most twice; then the run "needs a look". An answer with claims
+   that have no source, or that go against what code found, goes back once
+   (:class:`ScoutShape`); what is still wrong after that is left out;
 3. the checked advice is saved.
 
 Runs take turns (one model answer at a time on a CPU). A failure at any stage
@@ -44,11 +46,12 @@ from agentzaaheen.core.llm_gateway.scout import (
     REFUSAL_TELLS,
     SCOUT_TEMPERATURE,
     SCOUT_TOKENS,
+    ReadAnswer,
     RoleBrief,
     ScoutError,
     ScoutReport,
     answer_schema,
-    check_answer,
+    read_answer,
     scout_messages,
 )
 from agentzaaheen.core.policy import (
@@ -83,6 +86,8 @@ CRASHED = "scout.crashed"
 NOT_CONNECTED: Final = "scout.github_not_connected"
 # The workspace's GitHub connection now reads another repository than the one the run was started for.
 REPO_CHANGED: Final = "scout.repo_changed"
+# An answer sent back once for its claims. It never ends a run; the log says why there was a second try
+FAULTY_CLAIMS: Final = "scout.faulty_claims"
 # Reading and up to three answers on a server's CPU: the first takes 10 to 15 minutes, a retry less, as the
 # model still holds the prompt (F11: retries).
 SCOUT_BUDGET = Budget(steps=1 + MAX_RETRIES, tokens=(1 + MAX_RETRIES) * SCOUT_TOKENS, seconds=2700)
@@ -275,25 +280,57 @@ _ASKED: dict[ScoutVerdict, Asked] = {
 }
 
 
-class _ScoutShape:
-    """The scout's answer shape: the checked report, or a refusal the model is told about."""
+class ScoutShape:
+    """The scout's answer shape for one run: the checked report, or a refusal the model is told about.
+
+    An answer with faulty claims is sent back once, with each fault named. It is kept: when the next
+    answer is unusable, or has a source for less of the brief, the first one stands (without its faulty
+    claims). So asking again never makes a run worse. ``read`` holds every usable answer, for the
+    repeatability check (``tools.scout_repeat``).
+    """
 
     def __init__(self, bundle: RepoBundle, profile: RepoProfile | None, roles: tuple[RoleBrief, ...]) -> None:
         self._bundle = bundle
         self._profile = profile
-        self._roles = roles
+        self.roles = roles
+        self._tries = 0
+        self.read: list[ReadAnswer] = []
 
     @property
     def schema(self) -> Mapping[str, object]:
         """The answer's JSON Schema, for a model server that can be held to it."""
-        return answer_schema(self._roles, self._bundle.paths)
+        return answer_schema(self.roles, self._bundle.paths)
 
     def check(self, answer: str) -> ScoutReport:
-        """The report, checked by code; a :class:`ShapeRefusal` with our own words if it is unusable."""
+        """The report, checked by code; a :class:`ShapeRefusal` that says what to correct."""
+        self._tries += 1
         try:
-            return check_answer(answer, self._bundle, self._profile, self._roles)
+            found = read_answer(answer, self._bundle, self._profile, self.roles)
         except ScoutError as exc:
+            if self.read:
+                return self.read[0].report
             raise ShapeRefusal(exc.code, REFUSAL_TELLS.get(exc.code, "it did not pass the checks.")) from None
+        self.read.append(found)
+        if found.tell is not None and len(self.read) == 1 and self._tries <= MAX_RETRIES:
+            raise ShapeRefusal(FAULTY_CLAIMS, found.tell)
+        return max(reversed(self.read), key=lambda r: r.worth).report  # the newest of equals
+
+
+async def ask_scout(
+    model: CheckedModel, bundle: RepoBundle, profile: RepoProfile | None, shape: ScoutShape
+) -> ScoutReport:
+    """The model's checked advice on one repository: the same call for a real run and for a dry one."""
+    try:
+        return await model.answer(
+            scout_messages(bundle, profile, shape.roles),
+            shape,
+            max_tokens=SCOUT_TOKENS,
+            temperature=SCOUT_TEMPERATURE,
+        )
+    except SourceError:
+        if shape.read:  # the model went away while it was asked again: its first answer is usable
+            return shape.read[0].report
+        raise
 
 
 class _ScoutWork:
@@ -326,12 +363,7 @@ class _ScoutWork:
             await self._control.stage(self._workspace, self._run_id, "thinking", branch=bundle.branch)
             roles = self._scout.roles
             with self._scout.thinking(self._run_id, ticket.model):
-                report = await ticket.model.answer(
-                    scout_messages(bundle, profile, roles),
-                    _ScoutShape(bundle, profile, roles),
-                    max_tokens=SCOUT_TOKENS,
-                    temperature=SCOUT_TEMPERATURE,
-                )
+                report = await ask_scout(ticket.model, bundle, profile, ScoutShape(bundle, profile, roles))
             self.stage = "checking"
             await self._control.stage(self._workspace, self._run_id, "checking")
             await self._control.finish(self._workspace, self._run_id, report.model_dump(mode="json"))

@@ -1,6 +1,6 @@
 """Whether a sentence says that a planned thing already works.
 
-A project plans "Guest Follow-up"; the model writes "it handles invoices, lead
+A project plans "Guest Follow-up"; the model writes "it handles invoices, guest
 follow-ups and more". Agents that read that would promise it to customers. Code
 knows the planned names, so it can tell, whatever the project:
 
@@ -27,7 +27,7 @@ _TOKEN = re.compile(r"\w+(?:['\u2019]\w+)*|&|[,;:()\u2013\u2014]|[.!?]+(?=\s|$)"
 _WORD = re.compile(r"\w")
 _ARTICLES = frozenset({"a", "an", "the"})
 _LEAST_ANY_ORDER = 3  # words a name needs to be looked for in another order
-_EXTRA_WORDS = 2  # that may stand between them ("follows up all your leads")
+_EXTRA_WORDS = 2  # that may stand between them ("follows up all your guests")
 
 _LATER = frozenset(
     {
