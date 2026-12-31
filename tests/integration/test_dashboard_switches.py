@@ -50,6 +50,7 @@ from agentzaaheen.core.store import (
     NamePrints,
     StoreError,
     StoreErrorCode,
+    WorkspaceRow,
 )
 from tests import sample_install
 from tests.fixtures.name_prints import PRINTER
@@ -936,6 +937,10 @@ def test_the_chain_reviews_open_behind_the_workspaces_wall(laptop_url: SecretStr
     assert run(body()) == (0, 0)
 
 
+async def _no_documents(_workspace: WorkspaceRow) -> None:
+    """Neither an approved setup nor a listed document."""
+
+
 def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url: SecretStr) -> None:
     """The real wiring: every workspace gets its sheet, and a key that cannot be opened is said."""
     eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
@@ -954,7 +959,7 @@ def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url
             job = dashboard._fact_sheets(
                 switches, SimpleNamespace(schedule=on_time), registry=dashboard.load_plugins([]),  # type: ignore[arg-type]  # only its schedule is asked
                 portfolio=SamplePortfolio(NOW), directory=LAPTOP, off=frozenset(), clock=lambda: NOW,
-                code=ProjectCode(GitHubKeys(), switches.repos_in_use), documents=None,
+                code=ProjectCode(GitHubKeys(), switches.repos_in_use), documents=_no_documents,
             )  # fmt: skip
             assert job is not None
             assert await job.tick() == len(LAPTOP.all())
@@ -970,6 +975,8 @@ def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url
     sheets = run(body())
     states = {slug: sheet.get("changes.main") for slug, sheet in sheets.items()}
     assert {slug for slug, fact in states.items() if fact and fact.state is FactState.UNKNOWN} == {"eva"}
+    drafts = sheets["eva"].get("open.waiting.email-drafts-of-agents-wait-for-a-person")
+    assert drafts is not None
     waiting = sheets["eva"].get("open.waiting.proposals-of-agents-wait-for-a-person-s-approval")
     assert waiting is not None
     assert waiting.says == "0 proposals of agents wait for a person's approval."
@@ -982,5 +989,5 @@ def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url
 def test_without_a_database_there_are_no_fact_sheets() -> None:
     assert dashboard._fact_sheets(
         None, None, registry=dashboard.load_plugins([]), portfolio=SamplePortfolio(NOW), directory=LAPTOP,
-        off=frozenset(), clock=lambda: NOW, code=ProjectCode(GitHubKeys(), dict), documents=None,  # type: ignore[arg-type]  # never asked
+        off=frozenset(), clock=lambda: NOW, code=ProjectCode(GitHubKeys(), dict), documents=_no_documents,  # type: ignore[arg-type]  # never asked
     ) is None  # fmt: skip

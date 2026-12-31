@@ -1,31 +1,40 @@
 """The job that makes every project's fact sheet, and the one place it is handed out from (31 Dec 2026).
 
 While the dashboard runs, :class:`LaptopFactSheets` looks every few minutes at each active workspace and
-makes its sheet of the day again when the last one is :data:`EVERY` old (:data:`RETRY` when the code
-could not be read). Plain code: no model is asked. The first look waits :data:`SETTLE` after a start,
-while the connected services are read for the first time. How old a sheet is comes from the database, so
-a restart reads nothing twice.
+makes a new sheet when the last one is :data:`EVERY` old (:data:`RETRY` when the code could not be read).
+Plain code: no model is asked. The first look waits :data:`SETTLE` after a start, while the connected
+services are read for the first time. How old a sheet is comes from the database, so a restart reads
+nothing twice.
 
-:meth:`LaptopFactSheets.for_run` hands the day's sheet to a run or to the Board: it is made first if
-there is none, and from then on it never changes that day (migration 0081). So whatever time the first
-agent starts, it finds a sheet, and all of a night read the same one.
+**Handing out.** :meth:`LaptopFactSheets.for_run` is asked before an agent works:
+
+- for an agent that starts on its schedule, the first one of a night fixes the sheet, and everyone within
+  :data:`NIGHT` is given the same one;
+- for an agent a person asks (``asked=True``), the newest sheet. It never fixes the night's.
+
+A sheet that was handed out never changes (migration 0081), so the Board can ask for exactly it by its id.
+What the next sheet's changes count from is the last sheet a **night's** agents were given: days on which
+no agent worked, or the code could not be read, are not lost.
+
+**A newer sheet is not always a better one.** One that only knows less than a recent one, and brings no
+news, does not replace it (``knows_less``).
+
+**Failures.** One source that cannot be read is a fact on the sheet ("not known", with why). Projects are
+made side by side, each with its own time limit, so one slow vendor holds nobody up. One that crashes is
+tried again after a growing wait; its last sheet is handed out for :data:`TOO_OLD` at most. A database
+that cannot be read means no new sheet.
 
 **Nothing reads a sheet yet.** How it is to be connected:
 
-- *An agent:* ``sheet = await for_run(workspace)`` once, before its run; the prompt gets
-  ``role_view(sheet, role_id, tools=tools_of(card), card=card, now=now).text``, with ``card`` the frozen
-  ROLE.md; the task keeps ``sheet.day``. ``None`` is told as "today's facts could not be collected".
-- *The Board:* ``sheet = await on(workspace, day)`` with that same day, never ``for_run`` (a new day may
-  have begun), then ``board_view(sheet, now=<when the agent started>).text``.
+- *An agent:* ``sheet = await for_run(workspace)`` (``asked=True`` for a person's task) once, before its
+  run; the prompt gets ``role_view(sheet, role_id, tools=tools_of(card), card=card, now=now).text``, with
+  ``card`` the frozen ROLE.md; the task keeps ``sheet.id``. ``None`` is told as "today's facts could not
+  be collected". Unless the view is ``public``, the run has read internal facts and people's words, as
+  after an answer of ``github.read``: the gate must close its web tools.
+- *The Board:* ``sheet = await on(workspace, sheet_id)`` with that same id, never ``for_run``, then
+  ``board_view(sheet, now=<when the agent started>).text``.
 - *A claim that rests on a file:* :func:`~agentzaaheen.core.sdk.repo_changes.file_fact_id` of its path is
   the id of what happened to that file; a sheet that has it means "being checked".
-
-A view holds internal facts and people's words, so a run given one has read both, as after an answer of
-``github.read``: the gate must close the web tools for it.
-
-One source that cannot be read is a fact on the sheet ("not known", with why). A database that cannot be
-read means no new sheet: the last one stays, and it says when it was made. One project's failure never
-stops the others.
 """
 
 from __future__ import annotations
@@ -39,8 +48,8 @@ from pathlib import Path
 from uuid import UUID
 
 from agentzaaheen.core.api import Portfolio
-from agentzaaheen.core.api.fact_builder import Gathered, make_sheet
-from agentzaaheen.core.api.fact_changes import read_checkpoint
+from agentzaaheen.core.api.fact_builder import Gathered, knows_less, make_sheet
+from agentzaaheen.core.api.fact_changes import Checkpoint, read_checkpoint
 from agentzaaheen.core.api.fact_standing import Link, Service
 from agentzaaheen.core.llm_gateway.cloud_check import KnownNames, customer_details_in
 from agentzaaheen.core.llm_gateway.route import NameSource
@@ -51,14 +60,20 @@ from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.scheduler import Schedule
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.fact_sheet import FactSheet, FactState, read_sheet
-from agentzaaheen.core.store import SheetRow, StoreError, SummaryRow, WorkspaceRow
+from agentzaaheen.core.store import NewSheet, SheetRow, StoreError, SummaryRow, WorkspaceRow
 from tools.dashboard_schedule_job import Workspaces
-from tools.fact_sheet_code import Before, ProjectCode
+from tools.fact_sheet_code import Before, CodeRead, ProjectCode
 
 CHECK_EVERY_S = 300.0
 EVERY = timedelta(hours=1)
 RETRY = timedelta(minutes=15)  # when the code could not be read: sooner, and still only a few small calls
 SETTLE = timedelta(minutes=5)  # the first reads of every connected service finish within this
+NIGHT = timedelta(hours=10)  # all agents that start on their schedule within this work one night
+GOOD_FOR = timedelta(hours=2)  # how long a sheet that knows more is kept instead of a newer one
+TOO_OLD = timedelta(hours=26)  # a sheet older than this is not handed out, whatever went wrong since
+WAITS_FROM = timedelta(minutes=10)  # after a crash; twice as long each time
+WAITS_TO = timedelta(hours=6)
+AT_ONCE = 4  # projects made side by side
 DAYS_BACK = 31  # daily summaries looked through for a number's earlier value
 
 Clock = Callable[[], datetime]
@@ -78,7 +93,8 @@ class SheetSources:
     code: ProjectCode
     earlier: Earlier
     names: Callable[[], Awaitable[NameSource]]
-    documents: Documents | None = None  # the product documents a person approved
+    # The product documents of a project: approved by a person, else listed for it (``None``: neither).
+    documents: Documents | None = None
     waiting: Mapping[str, Counted] = field(default_factory=dict)  # by what waits, in our own words
 
 
@@ -122,38 +138,60 @@ class LaptopFactSheets:
         self._clock = clock
         self._schedule = schedule
         self._check_every_s = check_every_s
-        self._settle_s = settle_s
+        self._settled_at = clock() + timedelta(seconds=settle_s)
         self._locks: dict[UUID, asyncio.Lock] = {}
+        self._waits: dict[UUID, tuple[int, datetime]] = {}  # failures in a row, and when to try again
+        self._cleaned: dict[UUID, date] = {}
         self._task: asyncio.Task[None] | None = None
         self._log = get_logger("agentzaaheen.fact_sheets")
 
     # ---- what reads a sheet
 
-    async def for_run(self, workspace: WorkspaceRow) -> FactSheet | None:
-        """The sheet an agent's run, or the Board, works from now; the same one until the day ends.
+    async def for_run(self, workspace: WorkspaceRow, *, asked: bool = False) -> FactSheet | None:
+        """The sheet an agent works from now. ``asked``: a person gave the task, not the agent's schedule.
 
-        ``None`` when there is none and none could be made: then a reader must be told that the facts of
-        today are not known, never that there are none.
+        ``None`` when there is none and none could be made: then a reader must be told that the facts are
+        not known, never that there are none.
         """
         async with self._lock(workspace):
             try:
-                control, day = await self._control(), await self._day()
-                row = await control.on(workspace, day)
-                if row is None or (row.used_at is None and self._clock() - row.made_at >= EVERY):
-                    await self._tried(control, workspace, day, row)
-                used = await control.use(workspace, day, at=self._clock())
+                control = await self._control()
+                row = None if asked else await self._tonights(control, workspace)
+                if row is None:
+                    newest = await control.newest(workspace)
+                    if not self._fresh(newest):
+                        await self._settle()
+                        await self._tried(control, workspace, newest)
+                        newest = await control.newest(workspace)
+                    row = newest if newest and self._clock() - newest.made_at < TOO_OLD else None
+                if row is not None:
+                    row = await control.use(workspace, row.sheet_id, at=self._clock(), night=not asked)
             except StoreError as exc:
                 say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
                 return None
-        sheet = None if used is None else read_sheet(used.sheet)
+        sheet = None if row is None else read_sheet(row.sheet)
         if sheet is not None:
             say(self._log, "fact_sheet_used", workspace=workspace.slug, entries=len(sheet.facts))
         return sheet
 
-    async def on(self, workspace: WorkspaceRow, day: date) -> FactSheet | None:
-        """An earlier day's sheet, to compare with; ``None`` if there is none (any more)."""
-        row = await (await self._control()).on(workspace, day)
+    async def on(self, workspace: WorkspaceRow, sheet_id: UUID) -> FactSheet | None:
+        """Exactly the sheet an agent was given; ``None`` if it is not there or cannot be read."""
+        try:
+            row = await (await self._control()).get(workspace, sheet_id)
+        except StoreError as exc:
+            say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
+            return None
         return None if row is None else read_sheet(row.sheet)
+
+    async def _tonights(self, control: FactSheetControl, workspace: WorkspaceRow) -> SheetRow | None:
+        """The sheet this night's first agent was given, while the night lasts."""
+        row = await control.last_night(workspace)
+        if row is None or row.night_at is None or self._clock() - row.night_at >= NIGHT:
+            return None
+        return row if read_sheet(row.sheet) is not None else None
+
+    def _fresh(self, row: SheetRow | None) -> bool:
+        return row is not None and self._clock() - row.made_at < EVERY and read_sheet(row.sheet) is not None
 
     # ---- the job
 
@@ -170,82 +208,107 @@ class LaptopFactSheets:
             self._task = None
 
     async def _run(self) -> None:
-        await asyncio.sleep(self._settle_s)
+        await self._settle()
         while True:
             await self.tick()
             await asyncio.sleep(self._check_every_s)
 
+    async def _settle(self) -> None:
+        """Wait until the connected services had time to be read for the first time after a start."""
+        left = (self._settled_at - self._clock()).total_seconds()
+        if left > 0:
+            await asyncio.sleep(left)
+            self._settled_at = self._clock()
+
     async def tick(self) -> int:
-        """One look at every active workspace; how many sheets were made."""
-        made = 0
-        for workspace in self._directory.all():
-            try:
-                async with self._lock(workspace):
-                    control, day = await self._control(), await self._day()
-                    row = await control.on(workspace, day)
-                    if self._due(row):
-                        made += await self._tried(control, workspace, day, row)
-                        await self._forget(control, workspace, day, first=row is None)
-            except StoreError as exc:
-                say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
-            except Exception as exc:  # noqa: BLE001  # one odd project must never end the job
-                say(self._log, "fact_sheet_crashed", workspace=workspace.slug, kind=type(exc).__name__)
+        """One look at every active workspace, a few side by side; how many sheets were made."""
+        places = asyncio.Semaphore(AT_ONCE)
+
+        async def one(workspace: WorkspaceRow) -> bool:
+            async with places, self._lock(workspace):
+                return await self._looked(workspace)
+
+        return sum(await asyncio.gather(*(one(workspace) for workspace in self._directory.all())))
+
+    async def _looked(self, workspace: WorkspaceRow) -> bool:
+        """Make the workspace's next sheet if it is time; ``False``: it was not, or it did not work."""
+        _count, again_at = self._waits.get(workspace.workspace_id, (0, self._clock()))
+        if self._clock() < again_at:
+            return False
+        try:
+            control = await self._control()
+            newest = await control.newest(workspace)
+            made = self._due(newest) and await self._tried(control, workspace, newest)
+            await self._clean(control, workspace)
+        except StoreError as exc:
+            say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
+            self._wait_longer(workspace)
+            return False
+        except Exception as exc:  # noqa: BLE001  # one odd project must never end the job
+            say(self._log, "fact_sheet_crashed", workspace=workspace.slug, kind=type(exc).__name__)
+            self._wait_longer(workspace)
+            return False
         return made
 
+    def _wait_longer(self, workspace: WorkspaceRow) -> None:
+        count, _at = self._waits.get(workspace.workspace_id, (0, self._clock()))
+        wait = min(WAITS_FROM * 2 ** min(count, 10), WAITS_TO)
+        self._waits[workspace.workspace_id] = (count + 1, self._clock() + wait)
+
     def _due(self, row: SheetRow | None) -> bool:
-        if row is None:
+        sheet = None if row is None else read_sheet(row.sheet)
+        if row is None or sheet is None:
             return True
-        if row.used_at is not None:
-            return False
-        sheet = read_sheet(row.sheet)
-        main = None if sheet is None else sheet.get("changes.main")
+        main = sheet.get("changes.main")
         unread = row.checkpoint is None and main is not None and main.state is FactState.UNKNOWN
         return self._clock() - row.made_at >= (RETRY if unread else EVERY)
 
-    async def _forget(
-        self, control: FactSheetControl, workspace: WorkspaceRow, day: date, *, first: bool
-    ) -> None:
-        """Once a day, with the day's first sheet: the ones too old to keep go."""
-        gone = await control.forget(workspace, day) if first else 0
+    async def _clean(self, control: FactSheetControl, workspace: WorkspaceRow) -> None:
+        """Once a day: the sheets too old to keep go."""
+        today = self._clock().date()
+        if self._cleaned.get(workspace.workspace_id) == today:
+            return
+        gone = await control.forget(workspace, self._clock())
+        self._cleaned[workspace.workspace_id] = today
         if gone:
             say(self._log, "fact_sheets_removed", workspace=workspace.slug, count=gone)
 
     async def _tried(
-        self, control: FactSheetControl, workspace: WorkspaceRow, day: date, row: SheetRow | None
+        self, control: FactSheetControl, workspace: WorkspaceRow, newest: SheetRow | None
     ) -> bool:
         """:meth:`_made`; anything unexpected is said, and stops neither the others nor a reader."""
         try:
-            return await self._made(control, workspace, day, row)
+            made = await self._made(control, workspace, newest)
         except StoreError:
             raise
         except Exception as exc:  # noqa: BLE001  # a bug in one sheet: the last one stays
             say(self._log, "fact_sheet_crashed", workspace=workspace.slug, kind=type(exc).__name__)
+            self._wait_longer(workspace)
             return False
+        if made:
+            self._waits.pop(workspace.workspace_id, None)
+        else:
+            self._waits[workspace.workspace_id] = (0, self._clock() + RETRY)
+        return made
 
     async def _made(
-        self, control: FactSheetControl, workspace: WorkspaceRow, day: date, row: SheetRow | None
+        self, control: FactSheetControl, workspace: WorkspaceRow, newest: SheetRow | None
     ) -> bool:
-        """Make the day's sheet and save it; ``False`` if it could not be made or was used meanwhile."""
+        """Make a new sheet and save it; ``False`` if the one there is better and still good."""
         now = self._clock()
-        last = await control.checked_before(workspace, day)
-        before = Before(
-            base=None if last is None else read_checkpoint(last.checkpoint),
-            today=None if row is None else read_checkpoint(row.checkpoint),
-            sheet=None if row is None else read_sheet(row.sheet),
-        )
-        holds_customer = await self._customer_check(workspace)
+        before = _before(newest, await control.last_night(workspace))
+        holds_customer, listed = await self._customer_check(workspace)
         links = await self._read(workspace, self._from.links(workspace))
-        documents = None
-        if self._from.documents is not None:
-            documents = await self._read(workspace, self._from.documents(workspace))
         code = await self._from.code.read(
-            workspace, links, before, now=now, holds_customer=holds_customer, wanted=documents or ()
-        )
+            workspace, links, before, now=now, holds_customer=holds_customer,
+            wanted=await self._documents(workspace),
+        )  # fmt: skip
         detail = self._from.portfolio.project(workspace.slug)
         waiting = {
             what: await self._read(workspace, count(workspace.workspace_id))
             for what, count in self._from.waiting.items()
         }
+        day = await self._day()
         found = Gathered(
             project=workspace.slug,
             day=day,
@@ -257,34 +320,47 @@ class LaptopFactSheets:
             pulls=code.pulls,
             earlier=await self._read(workspace, self._from.earlier(workspace, day, DAYS_BACK)),
             waiting=waiting,
+            names_listed=listed,
         )
-        sheet = make_sheet(found, holds_customer)
-        kept = code.changes.checkpoint
-        saved = await control.save(
-            workspace,
-            day,
-            sheet.model_dump(mode="json"),
-            None if kept is None else kept.model_dump(mode="json"),
-            made_at=now,
-        )
+        sheet = await asyncio.to_thread(make_sheet, found, holds_customer)
+        recent = newest is not None and now - newest.made_at < GOOD_FOR
+        if recent and before.sheet is not None and knows_less(sheet, before.sheet):
+            say(self._log, "fact_sheet_kept", workspace=workspace.slug)
+            return False
+        await control.save(workspace, await asyncio.to_thread(_to_keep, sheet, code))
         unknown = sum(fact.state in {FactState.UNKNOWN, FactState.STALE} for fact in sheet.facts)
         say(self._log, "fact_sheet_made", workspace=workspace.slug, entries=len(sheet.facts), unread=unknown)
-        return saved
+        return True
 
-    async def _customer_check(self, workspace: WorkspaceRow) -> Callable[[str], bool]:
-        """Whether a text holds a customer's name or details. An unreadable name list holds back all."""
+    async def _documents(self, workspace: WorkspaceRow) -> tuple[str, ...] | None:
+        """The project's product documents; ``None``: which they are could not be read."""
+        if self._from.documents is None:
+            return ()
+        try:
+            return await self._from.documents(workspace) or ()
+        except StoreError as exc:
+            say(self._log, "fact_sheet_source_unread", workspace=workspace.slug, code=exc.code.value)
+            return None
+
+    async def _customer_check(self, workspace: WorkspaceRow) -> tuple[Callable[[str], bool], bool | None]:
+        """Whether a text holds a customer's name or details, and whether there is a list of names at all.
+
+        Without a list, or with one that cannot be read (``None``), no text can be cleared: as at the cloud
+        gate, everything people wrote is held back.
+        """
         names: KnownNames | None
         try:
             names = await (await self._from.names()).known_names()
         except StoreError as exc:
-            say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
-            return lambda _text: True
+            say(self._log, "fact_sheet_source_unread", workspace=workspace.slug, code=exc.code.value)
+            return (lambda _text: True), None
+        if names is None:
+            return (lambda _text: True), False
 
         def holds(text: str) -> bool:
-            named = names is not None and names.found_in(text)
-            return named or customer_details_in(text) is not None
+            return names.found_in(text) or customer_details_in(text) is not None
 
-        return holds
+        return holds, True
 
     async def _read[T](self, workspace: WorkspaceRow, call: Awaitable[T]) -> T | None:
         """What ``call`` gives, or ``None`` (said) when the database could not be read."""
@@ -301,6 +377,37 @@ class LaptopFactSheets:
     def _lock(self, workspace: WorkspaceRow) -> asyncio.Lock:
         """One sheet of a workspace is made at a time: the job and a run may ask together."""
         return self._locks.setdefault(workspace.workspace_id, asyncio.Lock())
+
+
+def _before(newest: SheetRow | None, night: SheetRow | None) -> Before:
+    """What the sheets made before say of where the next one starts."""
+    kept = [
+        *(() if night is None else (night.checkpoint, night.base)),
+        *(() if newest is None else (newest.base, newest.checkpoint)),
+    ]
+    read = [read_checkpoint(one) for one in kept if one is not None]
+    starts: list[Checkpoint] = [one for one in read if one is not None]
+    if newest is None:
+        return Before(tuple(starts), lost=len(starts) < len(read))
+    return Before(
+        tuple(starts),
+        lost=len(starts) < len(read),
+        sheet=read_sheet(newest.sheet),
+        base=read_checkpoint(newest.base),
+        reached=read_checkpoint(newest.checkpoint),
+    )
+
+
+def _to_keep(sheet: FactSheet, code: CodeRead) -> NewSheet:
+    base, reached = code.base, code.changes.checkpoint
+    return NewSheet(
+        sheet_id=sheet.id,
+        day=sheet.day,
+        made_at=sheet.made_at,
+        sheet=sheet.model_dump(mode="json"),
+        base=None if base is None else base.model_dump(mode="json"),
+        checkpoint=None if reached is None else reached.model_dump(mode="json"),
+    )
 
 
 __all__ = ["LaptopFactSheets", "SheetSources", "services_of"]

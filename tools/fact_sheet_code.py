@@ -11,6 +11,7 @@ branch moved since the last look.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,7 +30,7 @@ from agentzaaheen.core.api.fact_standing import Link
 from agentzaaheen.core.net import JsonClient
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.sdk.code_review import OpenPulls
-from agentzaaheen.core.sdk.fact_sheet import Fact, FactSheet, SheetReason
+from agentzaaheen.core.sdk.fact_sheet import Fact, FactSheet, SheetReason, quote_of
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 from agentzaaheen.plugins.connectors.github import GitHubChanges
 from tools.dashboard_adding import with_github
@@ -37,32 +38,52 @@ from tools.dashboard_github_keys import CONNECTOR, READABLE, GitHubKeys, GitHubR
 from tools.dashboard_profile import Repos
 
 UNREADABLE = "source.unavailable"
+TOO_SLOW = "net.timeout"
+READ_WITHIN_S = 120.0  # all of one project's reading: one slow answer after another must end some time
 STOPPED = "Reading was stopped: the key can now change things, so the owner must give a new read-only one."
 
 
 @dataclass(frozen=True)
 class Before:
-    """What is known from earlier: the last good check of an earlier day, and today's sheet so far."""
+    """What is known from the sheets made before.
 
-    base: Checkpoint | None = None
-    today: Checkpoint | None = None
+    ``starts``: where the changes may count from, the best first: the newest sheet a night's agents were
+    given, then the newest sheet of all. ``lost``: something was kept that no longer reads. ``sheet``,
+    ``base`` and ``reached``: the newest sheet, what it counted from and how far it went.
+    """
+
+    starts: tuple[Checkpoint, ...] = ()
+    lost: bool = False
     sheet: FactSheet | None = None
+    base: Checkpoint | None = None
+    reached: Checkpoint | None = None
 
     @property
-    def seen(self) -> tuple[Fact, ...]:
-        """Today's facts so far."""
-        return () if self.sheet is None else self.sheet.facts
+    def carried(self) -> Checkpoint | None:
+        """What the next sheet keeps counting from when nothing better is known."""
+        return self.base or self.reached
+
+    def start_in(self, repo: str) -> Checkpoint | None:
+        """Where the changes of ``repo`` count from."""
+        return next((one for one in self.starts if one.repo.lower() == repo.lower()), None)
+
+    def seen_in(self, repo: str) -> tuple[Fact, ...]:
+        """The newest sheet's facts, if they are about ``repo``: another repository's are no news here."""
+        about = self.reached or self.base
+        same = about is not None and about.repo.lower() == repo.lower()
+        return self.sheet.facts if self.sheet is not None and same else ()
 
 
 @dataclass(frozen=True)
 class CodeRead:
-    """The facts about what changed, what to compare with next time, and the open pull requests.
+    """The facts about what changed, what they count from, and the open pull requests.
 
     ``pulls``: a reason code when they could not be read; ``None``: no code is connected.
     """
 
     changes: Changes
     pulls: OpenPulls | str | None
+    base: Checkpoint | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +93,7 @@ class ProjectCode:
     keys: GitHubKeys
     saved: Repos
     transport: httpx.AsyncBaseTransport | None = None
+    within_s: float = READ_WITHIN_S
 
     async def read(  # noqa: PLR0913  # whose, how it is connected, what is known, when, what may be kept
         self,
@@ -81,41 +103,29 @@ class ProjectCode:
         *,
         now: datetime,
         holds_customer: Callable[[str], bool],
-        wanted: Sequence[str] = (),
+        wanted: Sequence[str] | None = (),
     ) -> CodeRead:
-        """What changed in the workspace's code, and its open pull requests. Never raises."""
-        since = None if before.base is None else before.base.checked_at
+        """What changed in the workspace's code, and its open pull requests. Never raises.
+
+        ``wanted``: the documents a person approved; ``None``: they could not be read.
+        """
         found = await self._key(workspace, links)
         if isinstance(found, Changes):
-            return CodeRead(found, None)
-        if isinstance(found, str):
+            return CodeRead(found, None, before.carried)
+        if isinstance(found, str):  # which repository it would be is not known either: no older facts
             why = STOPPED if found == SheetReason.STOPPED else ""
-            facts = changes_unread(found, since, seen=before.seen, why=why)
-            return CodeRead(Changes(facts, None), UNREADABLE)
-        repo = found.repo or ""
-
-        async def look(http: JsonClient) -> CodeRead:
-            source = GitHubChanges(http, repo)
-            pulls: OpenPulls | str
-            try:
-                pulls = await source.open_pulls()
-            except SourceError as exc:
-                pulls = exc.reason_code
-            try:
-                tip = await source.tip()
-            except SourceError as exc:
-                self._unread(workspace, exc.reason_code)
-                facts = changes_unread(exc.reason_code, since, seen=before.seen)
-                return CodeRead(Changes(facts, None), pulls)
-            today = before.today
-            if today is not None and today.repo.lower() == repo.lower() and today.commit == tip.commit:
-                return CodeRead(seen_again(before.seen, today, now), pulls)
-            changes = await what_changed(
-                source, repo, before.base, tip, now=now, holds_customer=holds_customer, wanted=wanted
-            )
-            return CodeRead(changes, pulls)
-
-        return await with_github(found.key, self.transport, look)
+            since = None if before.carried is None else before.carried.commits.checked_at
+            return CodeRead(Changes(changes_unread(found, since, why=why), None), UNREADABLE, before.carried)
+        look = _Look(found.repo or "", before, now, holds_customer, wanted)
+        try:
+            async with asyncio.timeout(self.within_s):
+                return await with_github(found.key, self.transport, look.look)
+        except SourceError as exc:
+            self._unread(workspace, exc.reason_code)
+            return look.unread(exc.reason_code)
+        except TimeoutError:
+            self._unread(workspace, TOO_SLOW)
+            return look.unread(TOO_SLOW)
 
     async def _key(
         self, workspace: WorkspaceRow, links: Mapping[str, Link] | None
@@ -148,3 +158,63 @@ class ProjectCode:
             source="GitHub",
             code=code,
         )
+
+
+class _Look:
+    """One look at one repository. What it learnt before a failure still counts."""
+
+    def __init__(
+        self,
+        repo: str,
+        before: Before,
+        now: datetime,
+        holds_customer: Callable[[str], bool],
+        wanted: Sequence[str] | None,
+    ) -> None:
+        self._repo = repo
+        self._before = before
+        self._now = now
+        self._holds_customer = holds_customer
+        self._wanted = wanted
+        self._base = before.start_in(repo)
+        self._pulls: OpenPulls | str = UNREADABLE
+
+    async def look(self, http: JsonClient) -> CodeRead:
+        """The open pull requests, then what changed. Raises ``SourceError`` if the tip cannot be read."""
+        source, before, base = GitHubChanges(http, self._repo), self._before, self._base
+        try:
+            self._pulls = await source.open_pulls()
+        except SourceError as exc:
+            self._pulls = exc.reason_code
+        tip = await source.tip()
+        reached = before.reached
+        same = reached is not None and base is not None and base == before.base
+        if reached is not None and same and reached.is_at(tip.commit) and self._same_documents(reached):
+            return CodeRead(seen_again(self._seen(), reached, self._now), self._pulls, base)
+        first = SheetReason.FIRST_CHECK
+        if before.starts:
+            first = SheetReason.OTHER_REPO
+        elif before.lost:
+            first = SheetReason.KEPT_UNREADABLE
+        changes = await what_changed(
+            source, self._repo, base, tip, now=self._now, holds_customer=self._holds_customer,
+            wanted=self._wanted, first=first,
+        )  # fmt: skip
+        return CodeRead(changes, self._pulls, base)
+
+    def _seen(self) -> list[Fact]:
+        """The newest sheet's facts about this repository, their quotes checked again: names are added."""
+        facts = []
+        for fact in self._before.seen_in(self._repo):
+            quotes = tuple(quote_of(q.kind, q.text, self._holds_customer) for q in fact.quotes)
+            facts.append(fact.model_copy(update={"quotes": quotes}))
+        return facts
+
+    def _same_documents(self, reached: Checkpoint) -> bool:
+        return self._wanted is not None and reached.wanted == tuple(self._wanted)
+
+    def unread(self, code: str) -> CodeRead:
+        """The newest commit could not be read, or not in time."""
+        since = None if self._base is None else self._base.commits.checked_at
+        facts = changes_unread(code, since, seen=self._seen())
+        return CodeRead(Changes(facts, None), self._pulls, self._base or self._before.carried)

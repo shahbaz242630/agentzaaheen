@@ -1,8 +1,10 @@
-"""Each workspace's fact sheets, one a day (migration 0081, 31 Dec 2026).
+"""Each workspace's fact sheets (migration 0081, 31 Dec 2026).
 
-A day's sheet is made again and again until it is first used; then it stays as it is, so every agent of
-a night and the Board read the same one. Sheets are kept for :data:`KEEP_DAYS` days; the newest with a
-checkpoint is kept however old it is, because the next check of the code starts from it.
+A workspace has at most one sheet that nobody was given yet: a newer one replaces it. Once handed out, a
+sheet stays exactly as it is under its own id, so the Board can read what an agent read. The sheets a
+night's agents were given are marked: the next one counts its changes from there.
+
+Sheets are kept :data:`KEEP_DAYS` days; the newest a night's agents were given is kept however old it is.
 """
 
 from __future__ import annotations
@@ -10,52 +12,74 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
-from agentzaaheen.core.store.db import Scoped, changed, require_aware
+from agentzaaheen.core.store.db import Scoped, changed, require_aware, written
 
 KEEP_DAYS = 90  # a quarter to compare with; the numbers of every day stay in the daily summaries
-MAX_LISTED = 100
 
-_COLUMNS = "day, made_at, used_at, sheet, checkpoint"
+_COLUMNS = "sheet_id, day, made_at, used_at, night_at, sheet, base, checkpoint"
 _PUT = """
-INSERT INTO agentzaaheen.fact_sheets AS f (tenant_id, project_id, day, made_at, sheet, checkpoint)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (tenant_id, project_id, day) DO UPDATE
-SET made_at = EXCLUDED.made_at, sheet = EXCLUDED.sheet, checkpoint = EXCLUDED.checkpoint
-WHERE f.used_at IS NULL
+INSERT INTO agentzaaheen.fact_sheets
+    (tenant_id, project_id, sheet_id, day, made_at, sheet, base, checkpoint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (tenant_id, project_id) WHERE used_at IS NULL DO UPDATE
+SET sheet_id = EXCLUDED.sheet_id, day = EXCLUDED.day, made_at = EXCLUDED.made_at, sheet = EXCLUDED.sheet,
+    base = EXCLUDED.base, checkpoint = EXCLUDED.checkpoint
 """
-_USE = """
-UPDATE agentzaaheen.fact_sheets SET used_at = greatest($4, made_at)
-WHERE tenant_id = $1 AND project_id = $2 AND day = $3 AND used_at IS NULL
-"""
-_ON = f"""
-SELECT {_COLUMNS} FROM agentzaaheen.fact_sheets WHERE tenant_id = $1 AND project_id = $2 AND day = $3
+_USE = f"""
+UPDATE agentzaaheen.fact_sheets
+SET used_at = coalesce(used_at, greatest($4, made_at)),
+    night_at = CASE WHEN $5 THEN coalesce(night_at, greatest($4, made_at, used_at)) ELSE night_at END
+WHERE tenant_id = $1 AND project_id = $2 AND sheet_id = $3
+    AND (used_at IS NULL OR ($5 AND night_at IS NULL))
+RETURNING {_COLUMNS}
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
-_CHECKED = f"""
+_GET = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.fact_sheets WHERE tenant_id = $1 AND project_id = $2 AND sheet_id = $3
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_NEWEST = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.fact_sheets WHERE tenant_id = $1 AND project_id = $2
+ORDER BY made_at DESC, sheet_id LIMIT 1
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_NIGHT = f"""
 SELECT {_COLUMNS} FROM agentzaaheen.fact_sheets
-WHERE tenant_id = $1 AND project_id = $2 AND day < $3 AND checkpoint IS NOT NULL
-ORDER BY day DESC LIMIT 1
+WHERE tenant_id = $1 AND project_id = $2 AND night_at IS NOT NULL ORDER BY night_at DESC, sheet_id LIMIT 1
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
-_DAYS = """
-SELECT day FROM agentzaaheen.fact_sheets WHERE tenant_id = $1 AND project_id = $2 ORDER BY day DESC LIMIT $3
-"""
 _FORGET = """
-DELETE FROM agentzaaheen.fact_sheets
-WHERE tenant_id = $1 AND project_id = $2 AND day < $3 AND day IS DISTINCT FROM (
-    SELECT max(day) FROM agentzaaheen.fact_sheets
-    WHERE tenant_id = $1 AND project_id = $2 AND checkpoint IS NOT NULL
-)
+DELETE FROM agentzaaheen.fact_sheets AS f
+WHERE f.tenant_id = $1 AND f.project_id = $2 AND f.used_at < $3 AND f.used_at < now() - interval '90 days'
+    AND f.sheet_id IS DISTINCT FROM (
+        SELECT n.sheet_id FROM agentzaaheen.fact_sheets AS n
+        WHERE n.tenant_id = $1 AND n.project_id = $2 AND n.night_at IS NOT NULL
+        ORDER BY n.night_at DESC, n.sheet_id LIMIT 1
+    )
 """
 
 
 @dataclass(frozen=True)
 class SheetRow:
-    """One day's sheet as saved; ``sheet`` and ``checkpoint`` are checked again when read."""
+    """One sheet as saved; ``sheet``, ``base`` and ``checkpoint`` are checked again when read."""
 
+    sheet_id: UUID
     day: date
     made_at: datetime
     used_at: datetime | None
+    night_at: datetime | None
     sheet: dict[str, Any]
+    base: dict[str, Any] | None
+    checkpoint: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class NewSheet:
+    """A sheet just made: what its changes count from, and how far they go."""
+
+    sheet_id: UUID
+    day: date
+    made_at: datetime
+    sheet: dict[str, Any]
+    base: dict[str, Any] | None
     checkpoint: dict[str, Any] | None
 
 
@@ -66,43 +90,45 @@ class FactSheetRows:
         self._scope = scope
         self._key = (scope.tenant_id, scope.require_workspace())
 
-    async def put(
-        self, day: date, sheet: dict[str, Any], checkpoint: dict[str, Any] | None, *, made_at: datetime
-    ) -> bool:
-        """Save the day's sheet, in place of one made earlier; ``False`` if that one was used already."""
-        require_aware(made_at)
+    async def put(self, new: NewSheet) -> None:
+        """Save a new sheet, in place of the one nobody was given yet."""
+        require_aware(new.made_at)
         async with self._scope.write("a fact sheet") as conn:
-            return changed(await conn.execute(_PUT, *self._key, day, made_at, sheet, checkpoint))
+            await conn.execute(
+                _PUT, *self._key, new.sheet_id, new.day, new.made_at, new.sheet, new.base, new.checkpoint
+            )
 
-    async def use(self, day: date, *, at: datetime) -> SheetRow | None:
-        """The day's sheet for a reader: from the first time on it stays as it is."""
+    async def use(self, sheet_id: UUID, *, at: datetime, night: bool) -> SheetRow | None:
+        """Hand the sheet out; from the first time on it stays as it is. ``night``: to a night's agents."""
         require_aware(at)
-        async with self._scope.write("a fact sheet's first use") as conn:
-            changed(await conn.execute(_USE, *self._key, day, at))
-            row = await conn.fetchrow(_ON, *self._key, day)
+        async with self._scope.write("a fact sheet handed out") as conn:
+            row = await conn.fetchrow(_USE, *self._key, sheet_id, at, night)
+            if not written(row):  # handed out like this before
+                row = await conn.fetchrow(_GET, *self._key, sheet_id)
         return None if row is None else SheetRow(**dict(row))
 
-    async def on(self, day: date) -> SheetRow | None:
-        """The sheet of ``day``, or ``None`` if there is none."""
+    async def get(self, sheet_id: UUID) -> SheetRow | None:
+        """One sheet by its id."""
         async with self._scope.connection() as conn:
-            row = await conn.fetchrow(_ON, *self._key, day)
+            row = await conn.fetchrow(_GET, *self._key, sheet_id)
         return None if row is None else SheetRow(**dict(row))
 
-    async def checked_before(self, day: date) -> SheetRow | None:
-        """The newest sheet before ``day`` made when the code could be read."""
+    async def newest(self) -> SheetRow | None:
+        """The sheet made last, handed out or not."""
         async with self._scope.connection() as conn:
-            row = await conn.fetchrow(_CHECKED, *self._key, day)
+            row = await conn.fetchrow(_NEWEST, *self._key)
         return None if row is None else SheetRow(**dict(row))
 
-    async def days(self) -> list[date]:
-        """Every day that has a sheet, newest first (at most :data:`MAX_LISTED`)."""
+    async def last_night(self) -> SheetRow | None:
+        """The sheet a night's agents were given last."""
         async with self._scope.connection() as conn:
-            rows = await conn.fetch(_DAYS, *self._key, MAX_LISTED)
-        return [row["day"] for row in rows]
+            row = await conn.fetchrow(_NIGHT, *self._key)
+        return None if row is None else SheetRow(**dict(row))
 
-    async def forget(self, today: date) -> int:
-        """Delete sheets older than :data:`KEEP_DAYS`, never the newest with a checkpoint; how many."""
+    async def forget(self, now: datetime) -> int:
+        """Delete sheets used more than :data:`KEEP_DAYS` days ago, never the newest of a night; how many."""
+        require_aware(now)
         async with self._scope.write("old fact sheets removed") as conn:
-            done = await conn.execute(_FORGET, *self._key, today - timedelta(days=KEEP_DAYS))
+            done = await conn.execute(_FORGET, *self._key, now - timedelta(days=KEEP_DAYS))
             changed(done)
         return int(done.rsplit(" ", 1)[-1])

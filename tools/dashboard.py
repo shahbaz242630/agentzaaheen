@@ -230,6 +230,7 @@ from tools.dashboard_knowledge import (
     LaptopKnowledge,
     company_settings,
     knowledge_settings,
+    wanted_documents,
 )
 from tools.dashboard_lessons import LessonRounds
 from tools.dashboard_mcp import McpDriftCheck
@@ -1209,7 +1210,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     fact_sheets = _fact_sheets(
         switches, summaries, registry=registry, portfolio=chosen, directory=directory, off=off,
         code=ProjectCode(github, _repos_of(switches, repos), transport), clock=clock,
-        documents=setups.documents if setups is not None else None,
+        documents=partial(
+            wanted_documents, listed=listed_docs, approved=setups.documents if setups is not None else None
+        ),
     )  # fmt: skip
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
@@ -2065,7 +2068,7 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
     off: frozenset[str],
     code: ProjectCode,
     clock: Clock,
-    documents: Approved | None,
+    documents: Approved,
 ) -> LaptopFactSheets | None:
     """Every project's fact sheet, if there is a database to keep them in (the summaries' schedule)."""
     if switches is None or summaries is None:
@@ -2075,8 +2078,10 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
         return FactSheetControl(await switches.database(), laptop_db.LAPTOP_TENANT)
 
     async def proposed(workspace_id: UUID) -> int:
-        listed = await (await switches.proposals()).listed(workspace_id)
-        return sum(1 for one in listed if one.status == "proposed")
+        return await (await control()).proposals_waiting(workspace_id)
+
+    async def drafted(workspace_id: UUID) -> int:
+        return await (await control()).email_drafts_waiting(workspace_id)
 
     return LaptopFactSheets(
         control=control,
@@ -2091,7 +2096,10 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
             earlier=_summary_history(switches),
             names=switches.name_source,
             documents=documents,
-            waiting={"proposals of agents wait for a person's approval": proposed},
+            waiting={
+                "proposals of agents wait for a person's approval": proposed,
+                "email drafts of agents wait for a person": drafted,
+            },
         ),
     )
 

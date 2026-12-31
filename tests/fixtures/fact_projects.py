@@ -10,8 +10,9 @@ The outside world is a pretend GitHub per project (each answers its own key only
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -39,7 +40,7 @@ from agentzaaheen.core.llm_gateway.cloud_check import KnownNames
 from agentzaaheen.core.llm_gateway.route import FixedNames, NameSource
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.scheduler import Schedule
-from agentzaaheen.core.store import StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
+from agentzaaheen.core.store import NewSheet, SheetRow, StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
 from tests.fixtures.pretend_github import PretendGitHub
 from tools.dashboard_fact_sheets import LaptopFactSheets, SheetSources
 from tools.dashboard_github_keys import GitHubKeys
@@ -107,6 +108,66 @@ class Vault:
         return list(EVERYONE)
 
 
+class Kept:
+    """An in-memory stand-in for ``FactSheetControl``; ``fail`` makes the database unreachable."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, list[SheetRow]] = {}  # by project, the oldest first
+        self.fail = False
+        self.writes = 0
+
+    def made(self) -> set[str]:
+        """The projects that have a sheet."""
+        return {slug for slug, rows in self.rows.items() if rows}
+
+    def _of(self, workspace: WorkspaceRow) -> list[SheetRow]:
+        if self.fail:
+            raise down()
+        return self.rows.setdefault(workspace.slug, [])
+
+    async def save(self, workspace: WorkspaceRow, new: NewSheet) -> None:
+        rows = self._of(workspace)
+        rows[:] = [row for row in rows if row.used_at is not None]
+        self.writes += 1
+        rows.append(
+            SheetRow(new.sheet_id, new.day, new.made_at, None, None, new.sheet, new.base, new.checkpoint)
+        )
+
+    async def use(
+        self, workspace: WorkspaceRow, sheet_id: UUID, *, at: datetime, night: bool
+    ) -> SheetRow | None:
+        rows = self._of(workspace)
+        for place, row in enumerate(rows):
+            if row.sheet_id == sheet_id:
+                night_at = row.night_at or (at if night else None)
+                rows[place] = replace(row, used_at=row.used_at or at, night_at=night_at)
+                return rows[place]
+        return None
+
+    async def get(self, workspace: WorkspaceRow, sheet_id: UUID) -> SheetRow | None:
+        return next((row for row in self._of(workspace) if row.sheet_id == sheet_id), None)
+
+    async def newest(self, workspace: WorkspaceRow) -> SheetRow | None:
+        return max(self._of(workspace), key=lambda row: row.made_at, default=None)
+
+    async def last_night(self, workspace: WorkspaceRow) -> SheetRow | None:
+        nights = [row for row in self._of(workspace) if row.night_at is not None]
+        return max(nights, key=lambda row: row.night_at or row.made_at, default=None)
+
+    async def forget(self, workspace: WorkspaceRow, now: datetime) -> int:
+        rows, last = self._of(workspace), await self.last_night(workspace)
+        old = [r for r in rows if r.used_at and r.used_at < now - timedelta(days=90) and r != last]
+        rows[:] = [row for row in rows if row not in old]
+        return len(old)
+
+
+class NoList:
+    """The name source of an owner who never set up the list of customers' names."""
+
+    async def known_names(self) -> KnownNames | None:
+        return None
+
+
 @dataclass
 class World:
     """The outside world of all four projects; tests change it and move the clock."""
@@ -115,7 +176,10 @@ class World:
     links_down: bool = False
     names_down: bool = False
     history_down: bool = False
-    customers: tuple[str, ...] = ()
+    customers: tuple[str, ...] | None = ()  # None: the owner never set up the list of names
+    approved: tuple[str, ...] | None = ("README.md",)  # None: no setup was approved
+    documents_down: bool = False
+    slow: str | None = None  # this project's GitHub never answers
     asked: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -132,9 +196,11 @@ class World:
 
     # ---- the outside world
 
-    def serve(self, request: httpx.Request) -> httpx.Response:
+    async def serve(self, request: httpx.Request) -> httpx.Response:
         """Each repository answers only its own project's key."""
         slug = request.headers["Authorization"].removeprefix("Bearer key-of-")
+        if slug == self.slow:
+            await asyncio.sleep(3600)
         self.asked.append(f"{slug} {request.url.path}")
         if not request.url.path.startswith(f"/repos/owner/{slug}"):
             return httpx.Response(404)
@@ -177,10 +243,14 @@ class World:
     async def names(self) -> NameSource:
         if self.names_down:
             raise down()
+        if self.customers is None:
+            return NoList()
         return FixedNames(KnownNames.of(self.customers, lambda text: text.encode()))
 
     async def documents(self, _workspace: WorkspaceRow) -> tuple[str, ...] | None:
-        return ("README.md",)
+        if self.documents_down:
+            raise down()
+        return self.approved
 
     async def proposals(self, workspace_id: UUID) -> int:
         if workspace_id == HARBOUR.workspace_id:
@@ -195,7 +265,7 @@ class World:
 
     # ---- the job
 
-    def job(self, control: object) -> LaptopFactSheets:
+    def job(self, control: object, *, settle_s: float = 0) -> LaptopFactSheets:
         """A new job over this world, as after a start of the dashboard. ``control`` keeps the sheets."""
 
         async def opened() -> object:
@@ -211,7 +281,7 @@ class World:
             directory=Directory(),
             clock=self.clock,
             schedule=self.schedule,
-            settle_s=0,
+            settle_s=settle_s,
             sources=SheetSources(
                 portfolio=self, services=SERVICES, links=self.links, code=code, earlier=self.earlier,
                 names=self.names, documents=self.documents,

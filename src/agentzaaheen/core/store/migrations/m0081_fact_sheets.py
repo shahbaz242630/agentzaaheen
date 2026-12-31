@@ -1,16 +1,20 @@
 """Migration 0081: a project's fact sheets (31 Dec 2026).
 
-Code collects each project's facts once, and every agent of the night and the Board that checks them
-read the same sheet. ``fact_sheets`` holds one per workspace per day, as checked JSON: made again during
-the day, it replaces itself, until it is first **used** (``used_at``). From then on nobody can change
-it, the app included (a trigger): whoever reads that day's sheet later sees what the first reader saw.
+Code collects each project's facts, and every agent of a night and the Board that checks them read the
+same sheet. ``fact_sheets`` holds a workspace's sheets as checked JSON, each under its own id. At most one
+is **unused**: it is replaced each time a newer one is made. Once a sheet is handed out (``used_at``) the
+app can neither change it nor delete it for 90 days: a trigger refuses, whoever asks. Only one thing may
+still be written on it, once: that a night's agents were given it too (``night_at``). Deleting the whole
+workspace for good (``erase_workspace``) removes them all, used or not.
 
-``checkpoint`` is what the next check of the code compares with; it is never shown to an agent. It is
-null on a day the code could not be read, so the next good check starts from the last one that is there.
+``base`` is what the sheet's changes count from and ``checkpoint`` how far they go; neither is ever shown
+to an agent. The next sheet counts from the checkpoint of the newest sheet a night's agents were given, so
+a change nobody was told of is not lost. Sheets hold titles people wrote, so they are not kept for good:
+the app deletes those used more than 90 days ago (``core.store.fact_sheets``), but never the newest of a
+night.
 
-Sheets hold titles people wrote, so they are not kept for good: the app deletes old ones (90 days,
-``core.store.fact_sheets``), but never the newest that has a checkpoint. A sheet is project-level, behind
-the same wall as the rest; ``erase_workspace`` removes them all (copied from 0080, one more table).
+A sheet is project-level, behind the same wall as the rest; ``erase_workspace`` is copied from 0080, with
+one more table.
 
 Never edit this file once merged: fix forward with a new migration.
 """
@@ -21,16 +25,24 @@ SQL = r"""
 CREATE TABLE agentzaaheen.fact_sheets (
     tenant_id  uuid NOT NULL,
     project_id uuid NOT NULL,
+    sheet_id   uuid NOT NULL,
     day        date NOT NULL,
     made_at    timestamptz NOT NULL,
     used_at    timestamptz CHECK (used_at >= made_at),
+    night_at   timestamptz CHECK (night_at >= used_at),
     sheet      jsonb NOT NULL CHECK (jsonb_typeof(sheet) = 'object' AND octet_length(sheet::text) <= 400000),
+    base       jsonb CHECK (jsonb_typeof(base) = 'object' AND octet_length(base::text) <= 1200000),
     checkpoint jsonb CHECK (
         jsonb_typeof(checkpoint) = 'object' AND octet_length(checkpoint::text) <= 1200000
     ),
-    PRIMARY KEY (tenant_id, project_id, day),
-    FOREIGN KEY (tenant_id, project_id) REFERENCES agentzaaheen.workspaces (tenant_id, workspace_id)
+    PRIMARY KEY (tenant_id, project_id, sheet_id),
+    FOREIGN KEY (tenant_id, project_id) REFERENCES agentzaaheen.workspaces (tenant_id, workspace_id),
+    CONSTRAINT fact_sheets_night_is_used CHECK (night_at IS NULL OR used_at IS NOT NULL)
 );
+-- A workspace has at most one sheet nobody was given yet: a newer one replaces it.
+CREATE UNIQUE INDEX fact_sheets_one_unused ON agentzaaheen.fact_sheets (tenant_id, project_id)
+    WHERE used_at IS NULL;
+CREATE INDEX fact_sheets_newest ON agentzaaheen.fact_sheets (tenant_id, project_id, made_at DESC);
 
 CREATE TRIGGER fact_sheets_workspace_open BEFORE INSERT OR UPDATE ON agentzaaheen.fact_sheets
     FOR EACH ROW EXECUTE FUNCTION agentzaaheen.workspace_is_open();
@@ -38,13 +50,25 @@ CREATE TRIGGER fact_sheets_workspace_open BEFORE INSERT OR UPDATE ON agentzaahee
 CREATE FUNCTION agentzaaheen.fact_sheet_used_stays() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
-    IF OLD.used_at IS NOT NULL THEN
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.used_at IS NULL OR (OLD.night_at IS NULL AND NEW.night_at IS NOT NULL
+            AND to_jsonb(NEW) - 'night_at' = to_jsonb(OLD) - 'night_at') THEN
+            RETURN NEW;
+        END IF;
         RAISE EXCEPTION 'a fact sheet that was used never changes' USING ERRCODE = 'check_violation';
     END IF;
-    RETURN NEW;
+    -- Kept 90 days from its use, unless its workspace is being deleted for good (erase_workspace marks
+    -- the workspace as deleted before it removes the rows).
+    IF OLD.used_at > now() - interval '90 days' AND NOT EXISTS (
+        SELECT 1 FROM agentzaaheen.workspaces w
+        WHERE w.tenant_id = OLD.tenant_id AND w.workspace_id = OLD.project_id AND w.state = 'deleted'
+    ) THEN
+        RAISE EXCEPTION 'a fact sheet that was used is kept for 90 days' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN OLD;
 END
 $$;
-CREATE TRIGGER fact_sheet_used_stays BEFORE UPDATE ON agentzaaheen.fact_sheets
+CREATE TRIGGER fact_sheet_used_stays BEFORE UPDATE OR DELETE ON agentzaaheen.fact_sheets
     FOR EACH ROW EXECUTE FUNCTION agentzaaheen.fact_sheet_used_stays();
 
 ALTER TABLE agentzaaheen.fact_sheets ENABLE ROW LEVEL SECURITY;
@@ -58,7 +82,8 @@ CREATE POLICY workspace_wall ON agentzaaheen.fact_sheets
 REVOKE ALL ON agentzaaheen.fact_sheets FROM PUBLIC;
 REVOKE ALL ON FUNCTION agentzaaheen.fact_sheet_used_stays() FROM PUBLIC;
 GRANT SELECT, INSERT, DELETE ON agentzaaheen.fact_sheets TO agentzaaheen_app;
-GRANT UPDATE (made_at, used_at, sheet, checkpoint) ON agentzaaheen.fact_sheets TO agentzaaheen_app;
+GRANT UPDATE (sheet_id, day, made_at, used_at, night_at, sheet, base, checkpoint)
+    ON agentzaaheen.fact_sheets TO agentzaaheen_app;
 
 -- Deleting for good: every workspace table, children before what they point at.
 CREATE OR REPLACE FUNCTION agentzaaheen.erase_workspace(

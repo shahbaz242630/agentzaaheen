@@ -227,7 +227,7 @@ class KnowledgeSync:
         meanings = RoundMeanings(self._meaning, self._allowed)
         for workspace in self._workspaces():
             try:
-                wanted = await _wanted(workspace, self._listed, self._approved)
+                wanted = await wanted_documents(workspace, self._listed, self._approved)
                 if wanted is None:
                     continue
                 read = await self._keys.for_workspace(
@@ -312,7 +312,7 @@ class KnowledgeSync:
                 await asyncio.wait_for(self._woken.wait(), self._every_s)
 
 
-async def _wanted(
+async def wanted_documents(
     workspace: WorkspaceRow, listed: Mapping[str, tuple[str, ...]], approved: Approved | None
 ) -> tuple[str, ...] | None:
     """The documents to read for a workspace: those approved in its setup, else the local list's."""
@@ -345,7 +345,7 @@ class LaptopKnowledge:
         """Up to 3 matching passages; none (logged) if the database can't be read: the chat still answers."""
         meaning, by = await _question_meaning(self._meaning, question)
         try:
-            documents = await _wanted(workspace, self._listed, self._approved)
+            documents = await wanted_documents(workspace, self._listed, self._approved)
             overview = documents[0] if documents and not documents[0].endswith("/") else None
             rows = await self._rows(workspace)
             return await rows.search(question, overview=overview, meaning=meaning, meant_by=by)

@@ -115,7 +115,7 @@ from agentzaaheen.core.store.custom_plugins import (
 )
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
-from agentzaaheen.core.store.fact_sheets import FactSheetRows, SheetRow
+from agentzaaheen.core.store.fact_sheets import FactSheetRows, NewSheet, SheetRow
 from agentzaaheen.core.store.folders import FolderRow, HostTie, IndexedFile, LeftLaptop, LeftRow, LocalFolders
 from agentzaaheen.core.store.invites import InviteRole, InviteRow, InviteRows, Joiner
 from agentzaaheen.core.store.knowledge import (
@@ -332,6 +332,7 @@ __all__ = [
     "NamePrints",
     "NewAgent",
     "NewPlugin",
+    "NewSheet",
     "NoNamesRow",
     "NoNamesRows",
     "Passage",

@@ -6,17 +6,17 @@ task's own saved record (a run), never from a request body or an agent's words, 
 saved and read behind that workspace's wall.
 
 A sheet's day starts at the owner's gathering time (05:00 unless the settings say otherwise), not at
-midnight: agents that start at 20:00 and at 01:00 work the same night and must read the same sheet.
+midnight, like the daily summary it stands beside: 01:00 still belongs to the evening before.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
-from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from agentzaaheen.core.store import Database, FactSheetRows, SheetRow, WorkspaceRow
+from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
+from agentzaaheen.core.store import Database, FactSheetRows, NewSheet, Records, SheetRow, WorkspaceRow
 
 
 def sheet_day(now: datetime, zone: ZoneInfo, starts: time) -> date:
@@ -38,34 +38,39 @@ class FactSheetControl:
         # The workspace comes from the server's own list, or a task's saved record: this is its door.
         return FactSheetRows(self._db.scoped(self._tenant, workspace.workspace_id))
 
-    async def save(
-        self,
-        workspace: WorkspaceRow,
-        day: date,
-        sheet: dict[str, Any],
-        checkpoint: dict[str, Any] | None,
-        *,
-        made_at: datetime,
-    ) -> bool:
-        """Save the day's sheet; ``False`` if it was used already, so it stays as it is."""
-        return await self._rows(workspace).put(day, sheet, checkpoint, made_at=made_at)
+    async def save(self, workspace: WorkspaceRow, new: NewSheet) -> None:
+        """Save a new sheet, in place of the one nobody was given yet."""
+        await self._rows(workspace).put(new)
 
-    async def use(self, workspace: WorkspaceRow, day: date, *, at: datetime) -> SheetRow | None:
-        """The day's sheet for a reader; it never changes again."""
-        return await self._rows(workspace).use(day, at=at)
+    async def use(
+        self, workspace: WorkspaceRow, sheet_id: UUID, *, at: datetime, night: bool
+    ) -> SheetRow | None:
+        """Hand a sheet out; it never changes again. ``night``: to a night's agents."""
+        return await self._rows(workspace).use(sheet_id, at=at, night=night)
 
-    async def on(self, workspace: WorkspaceRow, day: date) -> SheetRow | None:
-        """The day's sheet, only looked at."""
-        return await self._rows(workspace).on(day)
+    async def get(self, workspace: WorkspaceRow, sheet_id: UUID) -> SheetRow | None:
+        """One of the workspace's sheets by its id."""
+        return await self._rows(workspace).get(sheet_id)
 
-    async def checked_before(self, workspace: WorkspaceRow, day: date) -> SheetRow | None:
-        """The newest earlier sheet made when the code could be read."""
-        return await self._rows(workspace).checked_before(day)
+    async def newest(self, workspace: WorkspaceRow) -> SheetRow | None:
+        """The workspace's sheet made last."""
+        return await self._rows(workspace).newest()
 
-    async def days(self, workspace: WorkspaceRow) -> list[date]:
-        """Every day the workspace has a sheet for, newest first."""
-        return await self._rows(workspace).days()
+    async def last_night(self, workspace: WorkspaceRow) -> SheetRow | None:
+        """The sheet the workspace's agents of a night were given last."""
+        return await self._rows(workspace).last_night()
 
-    async def forget(self, workspace: WorkspaceRow, today: date) -> int:
+    async def forget(self, workspace: WorkspaceRow, now: datetime) -> int:
         """Delete the workspace's sheets that are too old to keep; how many."""
-        return await self._rows(workspace).forget(today)
+        return await self._rows(workspace).forget(now)
+
+    async def proposals_waiting(self, workspace_id: UUID) -> int:
+        """How many proposals of agents wait for a person, each one counted (email drafts apart)."""
+        return await self._records(workspace_id).count_waiting(not_kind=EMAIL_THREAD)
+
+    async def email_drafts_waiting(self, workspace_id: UUID) -> int:
+        """How many email drafts of agents wait for a person: a count only."""
+        return await self._records(workspace_id).count_proposed(EMAIL_THREAD)
+
+    def _records(self, workspace_id: UUID) -> Records:
+        return Records(self._db.scoped(self._tenant, workspace_id))

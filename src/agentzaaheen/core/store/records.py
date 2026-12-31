@@ -137,6 +137,12 @@ _COUNT_PROPOSED = """
 SELECT count(*) FROM agentzaaheen.actions
 WHERE tenant_id = $1 AND project_id = $2 AND status = 'proposed' AND target_kind = $3
 """
+# The same for every other kind, as the proposals page lists them (only what an agent's run proposed).
+_COUNT_WAITING = """
+SELECT count(*) FROM agentzaaheen.actions
+WHERE tenant_id = $1 AND project_id = $2 AND status = 'proposed' AND target_kind IS DISTINCT FROM $3
+    AND run_id IS NOT NULL
+"""
 # A decision moves one proposal only from the state it must be in: a second decision finds nothing to move.
 _APPROVE_ACTION = """
 UPDATE agentzaaheen.actions SET status = 'approved', approved_by = $4, approved_at = $5
@@ -398,6 +404,11 @@ class Records:
         """How many proposals with target kind ``kind`` are still waiting for a person."""
         async with self._scope.connection() as conn:
             return int(await conn.fetchval(_COUNT_PROPOSED, *self._key, kind) or 0)
+
+    async def count_waiting(self, *, not_kind: str) -> int:
+        """How many proposals of agents wait for a person, whatever their number, all kinds but one."""
+        async with self._scope.connection() as conn:
+            return int(await conn.fetchval(_COUNT_WAITING, *self._key, not_kind) or 0)
 
     async def approve_action(self, action_id: UUID, *, by: UUID, at: datetime) -> Action | None:
         """Proposed -> approved, only if it is still proposed and passed the leak check; else None."""

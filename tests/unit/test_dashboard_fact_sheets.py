@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -19,7 +20,7 @@ from agentzaaheen.core.api.fact_standing import Link
 from agentzaaheen.core.policy.fact_sheets import sheet_day
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.sdk.fact_sheet import FactSheet, FactState, Section
-from agentzaaheen.core.store import SheetRow, WorkspaceRow
+from agentzaaheen.core.store import WorkspaceRow
 from tests.fixtures.fact_projects import (
     BAKERY,
     DAY,
@@ -31,6 +32,7 @@ from tests.fixtures.fact_projects import (
     MORNING,
     NIGHT,
     ZONE,
+    Kept,
     World,
     down,
 )
@@ -40,51 +42,6 @@ from tools.fact_sheet_code import Before, CodeRead
 
 PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 SITE = "src/pages/index.tsx"
-
-
-class Kept:
-    """An in-memory stand-in for ``FactSheetControl``; ``fail`` makes the database unreachable."""
-
-    def __init__(self) -> None:
-        self.rows: dict[tuple[str, date], SheetRow] = {}
-        self.fail = False
-        self.writes = 0
-
-    def _check(self) -> None:
-        if self.fail:
-            raise down()
-
-    async def save(
-        self, workspace: WorkspaceRow, day: date, sheet: Any, checkpoint: Any, *, made_at: datetime
-    ) -> bool:
-        self._check()
-        old = self.rows.get((workspace.slug, day))
-        if old is not None and old.used_at is not None:
-            return False
-        self.writes += 1
-        self.rows[workspace.slug, day] = SheetRow(day, made_at, None, sheet, checkpoint)
-        return True
-
-    async def use(self, workspace: WorkspaceRow, day: date, *, at: datetime) -> SheetRow | None:
-        self._check()
-        row = self.rows.get((workspace.slug, day))
-        if row is not None and row.used_at is None:
-            row = self.rows[workspace.slug, day] = SheetRow(day, row.made_at, at, row.sheet, row.checkpoint)
-        return row
-
-    async def on(self, workspace: WorkspaceRow, day: date) -> SheetRow | None:
-        self._check()
-        return self.rows.get((workspace.slug, day))
-
-    async def checked_before(self, workspace: WorkspaceRow, day: date) -> SheetRow | None:
-        found = [r for (s, d), r in self.rows.items() if s == workspace.slug and d < day and r.checkpoint]
-        return max(found, key=lambda r: r.day, default=None)
-
-    async def forget(self, workspace: WorkspaceRow, today: date) -> int:
-        old = [k for k in self.rows if k[0] == workspace.slug and k[1] < today - timedelta(days=90)]
-        for key in old:
-            del self.rows[key]
-        return len(old)
 
 
 def run[T](body: Callable[[], Awaitable[T]]) -> T:
@@ -103,8 +60,16 @@ def tick(job: LaptopFactSheets) -> int:
     return run(job.tick)
 
 
-def sheet(kept: Kept, workspace: WorkspaceRow, day: date = DAY) -> FactSheet:
-    return FactSheet.model_validate(kept.rows[workspace.slug, day].sheet)
+def sheet(kept: Kept, workspace: WorkspaceRow) -> FactSheet:
+    """The project's sheet made last."""
+    return FactSheet.model_validate(max(kept.rows[workspace.slug], key=lambda row: row.made_at).sheet)
+
+
+def given(job: LaptopFactSheets, workspace: WorkspaceRow = GARDEN) -> FactSheet:
+    """What a night's agent is given now."""
+    found = run(lambda: job.for_run(workspace))
+    assert found is not None
+    return found
 
 
 def words(found: FactSheet) -> str:
@@ -120,11 +85,11 @@ def main(found: FactSheet) -> tuple[FactState, str]:
 def test_every_project_gets_its_sheet_and_none_is_named_in_code() -> None:
     _world, kept, job = setup()
     assert tick(job) == len(EVERYONE)
-    assert {s for s, _ in kept.rows} == {w.slug for w in EVERYONE}
+    assert kept.made() == {w.slug for w in EVERYONE}
     full = sheet(kept, GARDEN)
     health = full.get("health.all")
     assert health is not None
-    assert health.says.startswith("4 connected sources were read")
+    assert health.says == "4 connected sources were read, and each said all is well."
     mrr = full.get("numbers.shop-pay.mrr")
     assert mrr is not None
     assert mrr.earlier is not None
@@ -150,7 +115,7 @@ def test_a_project_whose_sources_all_fail_is_never_fine_nothing_or_zero() -> Non
     world.github["harbour"].used_up()
     world.clock.later(days=1)
     tick(job)
-    dark = sheet(kept, HARBOUR, DAY + timedelta(days=1))
+    dark = sheet(kept, HARBOUR)
     assert main(dark)[0] is FactState.UNKNOWN
     said = words(dark).lower()
     assert "nothing changed" not in said
@@ -178,74 +143,75 @@ def test_a_quiet_hour_costs_three_small_calls_and_a_sheet_is_made_once_an_hour()
     ]
     again = sheet(kept, BAKERY)
     assert again.made_at - first.made_at == timedelta(hours=1)
-    assert main(again) == main(first)
+    assert main(first)[0] is FactState.UNKNOWN  # the first check of all
+    assert main(again)[1].startswith("Nothing changed on the main branch since 2026-12-10 04:00 UTC")
 
 
 def test_a_feature_moves_through_the_days() -> None:
     world, kept, job = setup()
-    tick(job)
-    assert main(sheet(kept, GARDEN))[0] is FactState.UNKNOWN  # the first check
+    assert main(given(job))[0] is FactState.UNKNOWN  # the first check
     world.clock.later(days=1)
-    tick(job)
-    state, said = main(sheet(kept, GARDEN, DAY + timedelta(days=1)))
+    state, said = main(given(job))
     assert (state, said.startswith("Nothing changed on the main branch since 2026-12-10")) == (
         FactState.KNOWN, True,
     )  # fmt: skip
     code = world.github["garden"]
-    code.merge(
-        7, {SITE: f"export default () => <main>{LIVE.format('Seed swap')}</main>"}, "Seed swap is live"
-    )
-    world.clock.later(hours=2)
+    live = f"export default () => <main>{LIVE.format('Seed swap')}</main>"
+    code.merge(7, {SITE: live}, "Seed swap is live")
+    world.clock.later(hours=12)
     tick(job)
-    today = sheet(kept, GARDEN, DAY + timedelta(days=1))
+    world.clock.later(hours=2)  # the same commit, looked at again
+    world.asked.clear()
+    tick(job)
+    assert not [asked for asked in world.asked if "garden/compare" in asked]
+    world.clock.later(hours=10)
+    today = given(job)
     assert today.get("changes.pull.7") is not None
-    assert "still on its page and no longer marked as planned" in words(today)
-    world.clock.later(hours=2)  # and it is still today's news two hours later
-    tick(job)
-    assert sheet(kept, GARDEN, DAY + timedelta(days=1)).get("changes.pull.7") is not None
-    world.clock.later(days=1)  # the next day it is not news any more
-    tick(job)
-    assert main(sheet(kept, GARDEN, DAY + timedelta(days=2)))[1].startswith("Nothing changed")
+    assert "is still there and no longer marked as planned" in words(today)
+    world.clock.later(days=1)  # a night's agents were told: it is not news any more
+    assert main(given(job))[1].startswith("Nothing changed")
+    assert kept.writes > 4
 
 
 def test_missed_days_are_in_the_next_sheet() -> None:
     world, kept, job = setup()
-    tick(job)
+    given(job)
     code = world.github["garden"]
     code.merge(1, {"docs/faq.md": "# FAQ"}, "The first missed day")
     code.used_up()
     world.clock.later(days=1)
-    tick(job)
-    missed = sheet(kept, GARDEN, DAY + timedelta(days=1))
+    missed = given(job)
+    assert main(missed)[0] is FactState.UNKNOWN
     assert "since 2026-12-10" in main(missed)[1]
     world.clock.later(days=1)  # the dashboard was off for a whole day
     code.merge(2, {"docs/guide.md": "# Guide"}, "The second")
     code.heal()
     world.clock.later(days=1)
-    tick(world.job(kept))
-    found = sheet(kept, GARDEN, DAY + timedelta(days=3))
+    found = given(world.job(kept))
     assert found.get("changes.pull.1") is not None
     assert found.get("changes.pull.2") is not None
     assert "since 2026-12-10" in main(found)[1]
 
 
-def test_a_read_that_fails_later_in_the_day_takes_back_nothing_changed() -> None:
+def test_a_read_that_fails_for_long_takes_back_nothing_changed() -> None:
     world, kept, job = setup()
-    tick(job)
+    given(job)
     world.clock.later(days=1)
     tick(job)
-    day = DAY + timedelta(days=1)
-    assert main(sheet(kept, GARDEN, day))[1].startswith("Nothing changed")
+    assert main(sheet(kept, GARDEN))[1].startswith("Nothing changed")
     world.github["garden"].used_up("/git/ref/")
     world.clock.later(hours=1)
+    tick(job)  # it knows less, and the one from an hour ago is still good
+    assert main(sheet(kept, GARDEN))[1].startswith("Nothing changed")
+    world.clock.later(hours=1)
     tick(job)
-    state, said = main(sheet(kept, GARDEN, day))
+    state, said = main(sheet(kept, GARDEN))
     assert state is FactState.UNKNOWN
     assert "GitHub asked us to slow down" in said
     world.clock.later(minutes=15)  # tried again sooner than an hour
     world.github["garden"].heal()
     assert tick(job) >= 1
-    assert main(sheet(kept, GARDEN, day))[1].startswith("Nothing changed on the main branch since 2026-12-10")
+    assert main(sheet(kept, GARDEN))[1].startswith("Nothing changed on the main branch since 2026-12-10")
 
 
 def test_a_key_that_cannot_be_opened_is_not_a_project_without_code() -> None:
@@ -315,45 +281,77 @@ def test_the_key_given_at_start_reads_a_saved_repository(monkeypatch: pytest.Mon
 def test_customers_never_reach_a_sheet() -> None:
     world, kept, job = setup()
     world.customers = ("Made Upperson",)
-    tick(job)
+    given(job)
     code = world.github["garden"]
     code.merge(1, {"src/a.ts": "a"}, "Refund for Made Upperson")
     code.merge(2, {"src/a.ts": "b"}, "Call +971 50 123 4567")
     code.merge(3, {"src/a.ts": "c"}, "A plain title")
     world.clock.later(days=1)
     tick(job)
-    day = DAY + timedelta(days=1)
-    kept_text = str(kept.rows["garden", day])
+    kept_text = str(kept.rows["garden"][-1])
     assert "Upperson" not in kept_text
     assert "123 4567" not in kept_text
     assert "A plain title" in kept_text
     world.names_down = True  # the list of names cannot be read: no one's words are kept at all
     world.clock.later(days=1)
-    code.merge(4, {"src/a.ts": "d"}, "Another plain title")
     tick(job)
-    assert "Another plain title" not in str(kept.rows["garden", DAY + timedelta(days=2)])
+    assert "A plain title" not in str(kept.rows["garden"][-1])
+    note = sheet(kept, GARDEN).get("connected.names")
+    assert note is not None
+    assert note.state is FactState.UNKNOWN
 
 
 def test_all_of_a_night_reads_the_same_sheet() -> None:
     world, kept, job = setup()
     tick(job)
     world.clock.at = NIGHT
-    first = run(lambda: job.for_run(GARDEN))
-    assert first is not None
+    first = given(job)
     assert first.made_at == NIGHT  # the morning's was old, so it was made again first
     world.github["garden"].merge(5, {"docs/faq.md": "# FAQ"}, "In the night")
-    world.clock.later(hours=6)  # past midnight, and a restart in between
+    world.clock.later(hours=9)  # past midnight and past 05:00, and a restart in between
     after = world.job(kept)
-    world.asked.clear()
-    assert tick(after) == len(EVERYONE) - 1
-    assert not [a for a in world.asked if a.startswith("garden")]  # used: nothing is read for it any more
-    assert run(lambda: after.for_run(GARDEN)) == first
-    world.clock.later(hours=6)  # the next day has begun: what the night missed is there
-    next_day = run(lambda: after.for_run(GARDEN))
-    assert next_day is not None
-    assert next_day.get("changes.pull.5") is not None
-    assert run(lambda: after.on(GARDEN, DAY)) == first
-    assert run(lambda: after.on(GARDEN, date(2020, 1, 1))) is None
+    assert tick(after) == len(EVERYONE)  # newer ones are made meanwhile
+    assert given(after) == first
+    world.clock.later(hours=15)  # the next night: what this one missed is there
+    assert given(after).get("changes.pull.5") is not None
+    assert run(lambda: after.on(GARDEN, first.id)) == first  # the Board can still read exactly it
+    assert run(lambda: after.on(GARDEN, uuid4())) is None
+
+
+def test_the_first_sheet_after_a_start_waits_until_the_services_were_read() -> None:
+    world, kept, _job = setup()
+    job = world.job(kept, settle_s=0.2)
+    real, ready = world.project, asyncio.Event()
+
+    async def body() -> FactSheet | None:
+        world.project = lambda slug: real(slug) if ready.is_set() else None  # type: ignore[method-assign]
+        asyncio.get_running_loop().call_later(0.1, ready.set)
+        return await job.for_run(GARDEN)
+
+    found = asyncio.run(body())
+    assert found is not None
+    health = found.get("health.all")
+    assert health is not None
+    assert health.state is FactState.KNOWN
+
+
+def test_a_checkpoint_that_no_longer_reads_is_said_and_an_older_one_still_counts() -> None:
+    world, kept, job = setup()
+    given(job)
+    world.clock.later(days=1)
+    given(job)
+    row = kept.rows["garden"][-1]
+    assert row.checkpoint is not None
+    world.github["garden"].merge(1, {"docs/faq.md": "# FAQ"}, "FAQ")
+    odd = {**row.checkpoint, "files": "another shape"}  # its marks still read: that is enough to go on
+    kept.rows["garden"][-1] = replace(row, checkpoint=odd, sheet={"version": 0})
+    world.clock.later(days=1)
+    assert given(job).get("changes.pull.1") is not None
+    kept.rows["garden"] = [replace(r, checkpoint={"x": 1}, base=None) for r in kept.rows["garden"]]
+    world.clock.later(days=1)
+    lost = given(job).get("changes.main")
+    assert lost is not None
+    assert (lost.state, lost.reason) == (FactState.UNKNOWN, "sheet.kept_unreadable")
 
 
 def test_a_restart_reads_nothing_twice() -> None:
@@ -381,8 +379,11 @@ def test_a_database_that_is_down_gives_no_sheet_and_stops_nothing() -> None:
     _world, kept, job = setup()
     kept.fail = True
     assert run(lambda: job.for_run(GARDEN)) is None
+    assert run(lambda: job.on(GARDEN, uuid4())) is None  # both fail in the same way
     assert tick(job) == 0
     kept.fail = False
+    assert tick(job) == 0  # not at once again
+    _world.clock.later(minutes=10)
     assert tick(job) == len(EVERYONE)
 
 
@@ -397,7 +398,21 @@ def test_a_bug_in_one_project_does_not_stop_the_others(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(world, "project", odd)
     assert tick(job) == len(EVERYONE) - 1
-    assert ("garden", DAY) not in kept.rows
+    assert "garden" not in kept.made()
+    assert run(lambda: job.for_run(GARDEN)) is None
+
+
+def test_a_sheet_from_days_ago_is_never_handed_out_as_todays(monkeypatch: pytest.MonkeyPatch) -> None:
+    world, _kept, job = setup()
+    tick(job)
+
+    def odd(slug: str) -> Any:
+        raise KeyError(slug)
+
+    monkeypatch.setattr(world, "project", odd)
+    world.clock.later(hours=25)
+    assert run(lambda: job.for_run(GARDEN)) is not None  # yesterday's, and it says when it was made
+    world.clock.later(hours=12)
     assert run(lambda: job.for_run(GARDEN)) is None
 
 
@@ -407,16 +422,30 @@ def test_anything_odd_in_a_look_does_not_end_the_job(monkeypatch: pytest.MonkeyP
     async def odd(*_: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr(kept, "on", odd)
+    monkeypatch.setattr(kept, "newest", odd)
     assert tick(job) == 0
 
 
-def test_old_sheets_go_with_the_first_of_a_day() -> None:
-    world, kept, job = setup()
-    tick(job)
+def test_old_sheets_go_once_a_day_and_never_the_last_a_night_was_given() -> None:
+    world, _kept, job = setup()
+    first = given(job)
     world.clock.later(days=91)
     tick(job)
-    assert ("garden", DAY) not in kept.rows
+    assert run(lambda: job.on(GARDEN, first.id)) == first
+    second = given(job)
+    world.clock.later(days=1)
+    tick(job)
+    assert run(lambda: job.on(GARDEN, first.id)) is None
+    assert run(lambda: job.on(GARDEN, second.id)) == second
+
+
+def test_a_project_that_answers_too_slowly_is_not_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    world, kept, job = setup()
+    monkeypatch.setattr(job, "_from", replace(job._from, code=replace(job._from.code, within_s=0.05)))
+    world.slow = "garden"
+    assert tick(job) == len(EVERYONE)
+    assert main(sheet(kept, GARDEN))[0] is FactState.UNKNOWN
+    assert "too long to answer" in main(sheet(kept, GARDEN))[1]
 
 
 def test_the_job_starts_and_stops() -> None:
@@ -425,7 +454,7 @@ def test_the_job_starts_and_stops() -> None:
     async def body() -> None:
         await job.close()  # not started: nothing to stop
         await job.start()
-        while len(kept.rows) < len(EVERYONE):
+        while len(kept.made()) < len(EVERYONE):
             await asyncio.sleep(0.01)
         await job.close()
 
