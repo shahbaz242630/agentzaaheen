@@ -558,6 +558,14 @@ def test_an_items_own_mark_on_the_website_wins_over_a_headline(files: dict[str, 
     assert "only planned: <untrusted>Guest Follow-up" in found.tell
 
 
+def test_the_websites_mark_wins_over_a_documents_list_too() -> None:
+    files = {"README.md": "- Guest follow-up", "web/app/page.tsx": "[planned] Guest Follow-up | Kind words."}
+    given = brief(does=[claim("Guest follow-up", "Guest follow-up")])
+    report = check_answer(answer(brief=given), files_bundle(files), None, ROLES)
+    assert all(c.part != "does" for c in report.claims)
+    assert [c.check for c in report.claims if c.part == "planned"] == [""]
+
+
 def test_a_claim_with_a_doubt_never_hides_the_planned_things_name() -> None:
     files = {"README.md": "## Today\nIt follows up your guests.\n## Roadmap\n- Guest follow-up by phone"}
     given = brief(does=[claim("Guest follow-up by phone is not there yet", "It follows up your guests")])
