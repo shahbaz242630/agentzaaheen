@@ -9,6 +9,12 @@ client only checks their size and that they are single, printable lines
 morning briefing, :meth:`PushClient.send_lines`; ntfy's own limit is 4096).
 No redirects, no retries: a failed send is reported, never repeated.
 
+A project's name may be in any script. HTTP headers carry ASCII only, so a title
+with anything else goes as an RFC 2047 encoded word, which ntfy reads
+(docs.ntfy.sh/publish, 31 Dec 2026). A title is never the reason an alert is lost:
+marks that print nothing are taken out, and one over :data:`MAX_TITLE` characters is
+shortened in its middle, so what happened, at its end, is always read.
+
 Sends go over IPv4 only. ntfy.sh counts its free daily allowance (250
 messages) per IPv4 address but per IPv6 /64 block, and a hosting provider
 (OVH) puts many customers' servers in one /64: on 2 Dec 2026 the server's
@@ -18,7 +24,9 @@ allowance is ours alone.
 
 from __future__ import annotations
 
+import base64
 import re
+import unicodedata
 from collections.abc import Sequence
 from types import TracebackType
 from typing import Self
@@ -55,8 +63,60 @@ def usable_topic(topic: str) -> bool:
     return _TOPIC.fullmatch(topic) is not None
 
 
+# Joiners print nothing but shape the letters around them (Persian, Hindi, joined emoji): kept in a text.
+_JOINER = "\u200d"
+_FLAG = re.compile("[\U0001f1e6-\U0001f1ff]")  # a flag is two of these
+_FLAGS_END = re.compile("[\U0001f1e6-\U0001f1ff]+$")
+_JOINERS = frozenset({_JOINER, "\u200c"})
+
+
+def _shown(text: str) -> str:
+    """``text`` without the marks that print nothing (direction marks could reorder what is read)."""
+    return "".join(c for c in text if c in _JOINERS or unicodedata.category(c) != "Cf")
+
+
+def _flags_before(text: str) -> int:
+    """How many flag letters ``text`` ends with."""
+    return len(text) - len(_FLAGS_END.sub("", text))
+
+
+def _splits(text: str, at: int) -> bool:
+    """Whether cutting ``text`` before ``at`` would break one written character (an accent, an emoji)."""
+    after, before = text[at], text[at - 1]
+    return (
+        before == _JOINER
+        or after in _JOINERS
+        or unicodedata.category(after).startswith("M")
+        or "\U0001f3fb" <= after <= "\U0001f3ff"  # an emoji's skin tone
+        or (_FLAG.match(after) is not None and _flags_before(text[:at]) % 2 == 1)
+    )
+
+
+def title_line(title: str) -> str:
+    """``title`` as one printable line of at most :data:`MAX_TITLE` characters, its start and end kept."""
+    line = " ".join("".join(c if c.isprintable() or c in _JOINERS else " " for c in _shown(title)).split())
+    if len(line) <= MAX_TITLE:
+        return line
+    head = tail = (MAX_TITLE - 1) // 2
+    start = len(line) - tail
+    while head > 1 and _splits(line, head):
+        head -= 1
+    while start < len(line) - 1 and _splits(line, start):
+        start += 1
+    return f"{line[:head].rstrip()}…{line[start:].lstrip()}"
+
+
+def _header(line: str) -> str:
+    """``line`` as an HTTP header may carry it: as it is, or as an RFC 2047 encoded word."""
+    if line.isascii():
+        return line
+    return f"=?UTF-8?B?{base64.b64encode(line.encode()).decode('ascii')}?="
+
+
 def _plain_line(text: str, limit: int) -> str:
-    if not text or len(text.encode()) > limit or not text.isprintable():
+    text = _shown(text)
+    printable = all(c.isprintable() or c in _JOINERS for c in text)
+    if not text or len(text.encode()) > limit or not printable:
         raise NetError(NetErrorCode.BLOCKED, "a push message must be one short printable line")
     return text
 
@@ -113,7 +173,10 @@ class PushClient:
         if contains_secret(title) or contains_secret(message):  # before anything leaves (F11 slice 3)
             say(self._log, "push_secret_refused")
             raise NetError(NetErrorCode.BLOCKED, "a push message must never hold a key, token or password")
-        headers = {"Title": _plain_line(title, MAX_TITLE), "Priority": priority, "Content-Type": "text/plain"}
+        line = title_line(title)
+        if not line:
+            raise NetError(NetErrorCode.BLOCKED, "a push message needs a title")
+        headers = {"Title": _header(line), "Priority": priority, "Content-Type": "text/plain"}
         body = message.encode()
         url = f"https://{self._host}/{self._topic.get_secret_value()}"
         attributes = {"server.address": self._host, "http.request.method": "POST"}  # never the topic

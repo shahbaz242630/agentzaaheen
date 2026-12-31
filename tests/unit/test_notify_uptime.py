@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from email.header import decode_header, make_header
 from pathlib import Path
 
 import httpx
@@ -12,6 +13,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.net import NetError, NetErrorCode, PushClient
+from agentzaaheen.core.net.push import MAX_TITLE, title_line
 from agentzaaheen.core.notify import Alert, UptimeWatch, alert_token, deliver
 from agentzaaheen.core.sdk import (
     SiteRule,
@@ -121,6 +123,53 @@ def test_a_push_is_one_post_of_plain_text_to_the_secret_topic() -> None:
     assert request.content == b"1 of 2 addresses down."
 
 
+def phone_reads(request: httpx.Request) -> str:
+    """The title as ntfy reads it from the header (RFC 2047)."""
+    return str(make_header(decode_header(request.headers["Title"])))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Café Crème", "مشروع التجارة", "می‌خواهم", "Shop 👩‍👩‍👧 🇦🇪", "A" * 80, "é" * 80, "م" * 80],
+    ids=["accented", "arabic", "joiner", "emoji", "80 ascii", "80 accented", "80 arabic"],
+)
+def test_a_project_name_in_any_script_reaches_the_phone(name: str) -> None:
+    seen: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    title = f"Agent Zaaheen: {name}'s backend failed to start or pause"
+    asyncio.run(push(serve).send(title, f"{name} is back."))
+    (request,) = seen
+    assert request.headers["Title"].isascii()
+    assert request.content.decode() == f"{name} is back."
+    said = phone_reads(request)
+    assert len(said) <= MAX_TITLE
+    assert said.startswith(f"Agent Zaaheen: {name[:8]}")
+    assert said.endswith("'s backend failed to start or pause")
+    assert said == title or "…" in said
+
+
+def test_a_long_title_is_cut_between_written_characters_never_inside_one() -> None:
+    family = "👩‍👩‍👧"
+    for lead in range(12):  # wherever the cut falls
+        said = title_line("x" * lead + family * 60 + " is down")
+        assert len(said) <= MAX_TITLE
+        head, _, tail = said.partition("…")
+        assert head == "x" * lead + family * head.count(family)
+        assert tail == family * tail.count(family) + " is down"
+    accents = title_line("e\u0301" * 200)
+    assert all(part.count("e") == part.count("\u0301") for part in accents.split("…"))
+    flags = title_line("🇦🇪" * 100)
+    assert all(len(part) % 2 == 0 for part in flags.split("…"))
+
+
+def test_marks_that_print_nothing_are_taken_out_and_never_stop_an_alert() -> None:
+    assert title_line("Shop\u202e\u200f is\ndown\t now") == "Shop is down now"
+
+
 @pytest.mark.parametrize(
     ("title", "message", "priority"),
     [
@@ -128,7 +177,7 @@ def test_a_push_is_one_post_of_plain_text_to_the_secret_topic() -> None:
         ("t", "", "default"),
         ("t", "two\nlines", "default"),
         ("t", "x" * 2000, "default"),
-        ("t" * 200, "x", "default"),
+        (" \u200f", "x", "default"),
         ("t", "x", "urgent"),
     ],
 )
