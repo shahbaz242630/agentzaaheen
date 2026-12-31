@@ -256,11 +256,12 @@ def _failed_before_today(payments: Sequence[Payment], read_at: datetime) -> str:
     return f" ({earlier} of them by the end of {(today - timedelta(days=1)).isoformat()})"
 
 
-def _heartbeat_lines(statuses: Sequence[CheckStatus], unread: int) -> tuple[Entry, ...]:
+def _heartbeat_lines(report: HeartbeatReport) -> tuple[Entry, ...]:
     """What is wrong, or that nothing is; no word that all is up while a check never reported or is unread.
 
     Late inside the allowed time is fine, as the Monitoring agent has it: said, and nothing to look at.
     """
+    statuses, unread, lost = report.statuses, report.unread, report.unplaced
     down, late = statuses.count(CheckStatus.DOWN), statuses.count(CheckStatus.GRACE)
     lines: list[Entry] = []
     if down:
@@ -268,17 +269,36 @@ def _heartbeat_lines(statuses: Sequence[CheckStatus], unread: int) -> tuple[Entr
         text = f"{down} {who} down: {they} did not report in time, or {they} reported a failure"
         lines.append(Entry(text=text, tone=Tone.ALERT))
     if unread:
-        text = f"{unread} {'check' if unread == 1 else 'checks'} could not be read"
-        lines.append(Entry(text=text, tone=Tone.WARN))
+        lines.append(Entry(text=f"{_checks(unread)} could not be read", tone=Tone.WARN))
     if late:
         who, their = ("check is", "its") if late == 1 else ("checks are", "their")
         text = f"{late} {who} late, still inside {their} allowed time"
         lines.append(Entry(text=text, tone=Tone.INFO))
+    if report.unnamed:
+        have = "has" if len(report.unnamed) == 1 else "have"
+        text = f"{len(report.unnamed)} of them {have} a name this app cannot show"
+        lines.append(Entry(text=f"{_checks(len(statuses) + unread)} in all; {text}", tone=Tone.INFO))
+    if lost:  # of the account, so neutral on each of its projects, unless something is down
+        gone = lost.count(CheckStatus.DOWN)
+        lines.append(Entry(text=unplaced_text(report), tone=Tone.WARN if gone else Tone.INFO))
     working = set(statuses) - {CheckStatus.PAUSED}
-    if not unread and CheckStatus.UP in working and working <= {CheckStatus.UP, CheckStatus.GRACE}:
+    fine = CheckStatus.UP in working and working <= {CheckStatus.UP, CheckStatus.GRACE}
+    if fine and not unread and None not in lost and CheckStatus.DOWN not in lost:
         or_late = ", or late inside its allowed time" if late else ""
         lines.append(Entry(text=f"Every check that is not paused is up{or_late}", tone=Tone.OK))
     return tuple(lines)
+
+
+def _checks(count: int) -> str:
+    return f"{count} {'check' if count == 1 else 'checks'}"
+
+
+def unplaced_text(report: HeartbeatReport) -> str:
+    """The checks of a shared account that cannot be placed in one project, said once, of the account."""
+    down = report.unplaced.count(CheckStatus.DOWN)
+    more = f"; {down} of them {'is' if down == 1 else 'are'} down" if down else ""
+    lost = _checks(len(report.unplaced))
+    return f"The shared account has {lost} more that cannot be placed in a project{more}"
 
 
 def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetime) -> Card:
@@ -289,8 +309,8 @@ def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetim
         gone = NotKnown(reason=f"freshness.{fresh.value}")
         numbers = tuple(Metric(label=label, value=gone) for label in _HEARTBEAT_LABELS)
     else:
-        statuses = [*(check.status for check in report.checks), *[CheckStatus.DOWN] * report.down_unnamed]
-        lines = _heartbeat_lines(statuses, report.unread)
+        statuses = report.statuses
+        lines = _heartbeat_lines(report)
         numbers = (
             Metric(label=_HEARTBEAT_LABELS[0], value=Count(value=statuses.count(CheckStatus.UP))),
             Metric(label=_HEARTBEAT_LABELS[1], value=Count(value=statuses.count(CheckStatus.DOWN))),

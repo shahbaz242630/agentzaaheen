@@ -6,10 +6,11 @@ belong to which workspace (``core.sdk.shared``: an assignment, then a tag, then 
 workspace only its own; the checks that belong to none are listed for the owner. For that, each check's
 ``unique_key``, ``name`` and ``tags`` are read **in memory only**: never stored, never logged.
 
-Only each check's slug, status and last ping reach the card. A check with no slug this code can use, or a
-status it does not know, is not listed but counted: as down when Healthchecks says it is down, else as not
-read. So nothing is ever counted as fine that was not read as fine, and the Monitoring agent says that the
-check it expected is missing.
+Only each check's slug, status and last ping reach the card. A check with no slug this code can use counts
+by its status, without a name. One with a status it does not know, or a broken entry, is counted as not
+read, so nothing is ever counted as fine that was not read as fine; the Monitoring agent says that the check
+it expected is missing. A check with no ``unique_key`` cannot be placed in one project of a shared account:
+it is said of the account.
 """
 
 from __future__ import annotations
@@ -82,9 +83,9 @@ class HealthchecksSource:
         read = await self.read_all()
         if self._tag is not None:
             want = self._tag.casefold()
-            tagged = [r for r in read if r.item and want in {t.casefold() for t in r.item.tags}]
-            # One whose tags cannot be read could carry it: counted as not read.
-            read = (*tagged, *(ReadCheck(None, None) for r in read if r.item is None))
+            items = [r.item for r in read if r.item is not None]
+            tagged = {i.key for i in items if want in {t.casefold() for t in i.tags}}
+            return report(read, frozenset(tagged), now)
         return report(read, None, now)
 
     async def shared(self, *, now: datetime) -> SharedRead:
@@ -95,25 +96,25 @@ class HealthchecksSource:
 
 
 def report(read: Sequence[ReadCheck], keys: frozenset[str] | None, now: datetime) -> HeartbeatReport:
-    """The card's report: every check read (``keys`` None), or only the checks with those keys.
-
-    A check with no key of its own could be anyone's: with ``keys``, each workspace hears that one could not
-    be read, whatever its status, and none is told that it is its own.
-    """
+    """The card's report: every check read (``keys`` None), or only the checks with those keys."""
     checks: list[HeartbeatCheck] = []
-    down = unread = 0
+    unnamed: list[CheckStatus] = []
+    unplaced: list[CheckStatus | None] = []
+    unread = 0
     for one in read:
         if keys is not None and one.item is None:
-            unread += 1
+            unplaced.append(one.status)
         elif keys is not None and one.item is not None and one.item.key not in keys:
             continue
         elif one.card is not None:
             checks.append(one.card)
-        elif one.status is CheckStatus.DOWN:
-            down += 1
+        elif one.status is not None:
+            unnamed.append(one.status)
         else:
             unread += 1
-    return HeartbeatReport(checks=tuple(checks), down_unnamed=down, unread=unread, fetched_at=now)
+    return HeartbeatReport(
+        checks=tuple(checks), unnamed=tuple(unnamed), unread=unread, unplaced=tuple(unplaced), fetched_at=now
+    )
 
 
 def _read(item: dict[str, object]) -> ReadCheck:

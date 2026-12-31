@@ -65,39 +65,104 @@ def lines(card: Card) -> list[tuple[str, Tone]]:
     return [(entry.text, entry.tone) for entry in card.entries]
 
 
-@pytest.mark.parametrize("slug", ["", None, "a" * 120, "my_backup", "db.dump"])
-def test_a1_a_check_that_is_down_counts_though_its_name_cannot_be_used(slug: object) -> None:
-    card = card_of(read(check("site", "up"), check(slug, "down")))
-    assert lines(card) == [(DOWN_LINE, Tone.ALERT)]
-    assert health_of([card]) is Health.ALERT
-    assert [m.value.model_dump()["value"] for m in card.metrics] == [1, 1, 0]
+ARABIC = "\u0646\u0633\u062e-\u0627\u062d\u062a\u064a\u0627\u0637\u064a"  # "backup copy"
+ODD_NAMES = pytest.mark.parametrize(
+    "slug",
+    ["my_backup", ARABIC, "a" * 120, "", None],
+    ids=["underscore", "arabic", "too long", "empty", "none"],
+)
+HIDDEN = ("2 checks in all; 1 of them has a name this app cannot show", Tone.INFO)
+ALL_UP = ("Every check that is not paused is up", Tone.OK)
+LATE_LINE = ("1 check is late, still inside its allowed time", Tone.INFO)
+UP_OR_LATE = ("Every check that is not paused is up, or late inside its allowed time", Tone.OK)
+
+
+@ODD_NAMES
+@pytest.mark.parametrize(
+    ("status", "said", "colour", "numbers"),
+    [
+        ("up", [HIDDEN, ALL_UP], Health.OK, [2, 0, 0]),
+        ("grace", [LATE_LINE, HIDDEN, UP_OR_LATE], Health.OK, [1, 0, 1]),
+        ("paused", [HIDDEN, ALL_UP], Health.OK, [1, 0, 0]),
+        ("new", [HIDDEN], Health.OK, [1, 0, 0]),
+        ("down", [(DOWN_LINE, Tone.ALERT), HIDDEN], Health.ALERT, [1, 1, 0]),
+    ],
+)
+def test_a1_a_check_with_a_name_we_cannot_show_counts_by_its_status(
+    slug: object, status: str, said: list[tuple[str, Tone]], colour: Health, numbers: list[int]
+) -> None:
+    card = card_of(read(check("site", "up"), check(slug, status)))
+    assert lines(card) == said
+    assert health_of([card]) is colour
+    assert [m.value.model_dump()["value"] for m in card.metrics] == numbers
+
+
+@ODD_NAMES
+def test_a1_an_unknown_status_could_not_be_read_whatever_the_name(slug: object) -> None:
+    card = card_of(read(check("site", "up"), check(slug, "started")))
+    assert lines(card) == [("1 check could not be read", Tone.WARN)]
+
+
+def test_a1_broken_entries_could_not_be_read_and_never_all_up() -> None:
+    card = card_of(read(check("site", "up"), "what", check("bk", "started")))
+    assert lines(card) == [("2 checks could not be read", Tone.WARN)]
+
+
+def test_a1_two_names_that_cannot_be_shown() -> None:
+    card = card_of(read(check("x_y", "up"), check(ARABIC, "up"), check("site", "up")))
+    assert lines(card)[0][0] == "3 checks in all; 2 of them have a name this app cannot show"
+
+
+def test_a1_a_project_hears_only_of_its_own_checks() -> None:
+    mine, other = "a" * 40, "b" * 40
+    account = (check("site", "up", mine), check("their_job", "down", other), check("bk", "started", other))
+    assert lines(card_of(read(*account, mine=frozenset({mine})))) == [ALL_UP]
+    down = card_of(read(*account, check("my_job", "down", mine), mine=frozenset({mine})))
+    assert lines(down) == [(DOWN_LINE, Tone.ALERT), HIDDEN]
 
 
 @pytest.mark.parametrize(
-    "odd", [check("bk", "started"), check("my_backup", "up"), check(None, "new"), "what"]
+    ("lost", "said", "colour"),
+    [
+        ([check("job", "up", None)], [("1 check", "", Tone.INFO), ALL_UP], Health.OK),
+        (
+            [check("a", "new", None), check(ARABIC, "paused", None)],
+            [("2 checks", "", Tone.INFO), ALL_UP],
+            Health.OK,
+        ),
+        ([check("job", "down", None)], [("1 check", "; 1 of them is down", Tone.WARN)], Health.WARN),
+        ([check("job", "started", None)], [("1 check", "", Tone.INFO)], Health.OK),  # and not "all up"
+        (["what"], [("1 check", "", Tone.INFO)], Health.OK),
+    ],
 )
-def test_a1_checks_that_cannot_be_read_are_said_and_never_all_up(odd: object) -> None:
-    card = card_of(read(check("site", "up"), odd))
-    assert lines(card) == [("1 check could not be read", Tone.WARN)]
-    two = card_of(read(check("site", "up"), odd, check("x_y", "up")))
-    assert lines(two) == [("2 checks could not be read", Tone.WARN)]
-
-
-def test_a1_a_project_hears_of_its_own_checks_and_of_those_nobody_can_place() -> None:
-    mine, other = "a" * 40, "b" * 40
-    account = (check("site", "up", mine), check("their_job", "down", other), check("my_job", "down", mine))
-    assert lines(card_of(read(*account, mine=frozenset({mine})))) == [(DOWN_LINE, Tone.ALERT)]
-    lost = (check("site", "up", mine), check("job", "down", None))  # whose it is cannot be told
-    assert lines(card_of(read(*lost, mine=frozenset({mine})))) == [("1 check could not be read", Tone.WARN)]
+def test_a1_a_check_nobody_can_place_is_said_of_the_account(
+    lost: list[object], said: list[Any], colour: Health
+) -> None:
+    mine = "a" * 40
+    card = card_of(read(check("site", "up", mine), *lost, mine=frozenset({mine})))
+    wanted = [
+        (f"The shared account has {s[0]} more that cannot be placed in a project{s[1]}", s[2])
+        if len(s) == 3
+        else s
+        for s in said
+    ]
+    assert lines(card) == wanted
+    assert health_of([card]) is colour
+    assert [m.value.model_dump()["value"] for m in card.metrics] == [1, 0, 0]  # not this project's numbers
 
 
 def test_a1_an_agent_is_told_too() -> None:
-    text = heartbeats_text(read(check("site", "up"), check("my_job", "down"), check("bk", "started")), None)
-    assert "1 of 3 checks up" in text
-    assert "1 check with a name this code cannot use: DOWN" in text
+    odd = (check("my_job", "down"), check("x_y", "up"), check("bk", "started"))
+    text = heartbeats_text(read(check("site", "up"), *odd), None)
+    assert "2 of 4 checks up" in text
+    assert "1 check with a name this app cannot show: DOWN" in text
+    assert "1 check with a name this app cannot show: up" in text
     assert "1 check could not be read" in text
-    alone = heartbeats_text(read(check("my_job", "down")), None)
-    assert "0 of 1 checks up" in alone
+    assert "0 of 1 checks up" in heartbeats_text(read(check("my_job", "down")), None)
+    mine = frozenset({"a" * 40})
+    text = heartbeats_text(read(check("site", "up"), check("j", "down", None), mine=mine), None)
+    assert "1 of 1 checks up" in text
+    assert "The shared account has 1 check more that cannot be placed in a project; 1 of them is down" in text
 
 
 # ---- A2 and A5: late is fine, and what down means
