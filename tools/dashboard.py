@@ -170,6 +170,7 @@ from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing,
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
 from agentzaaheen.core.policy.data_sources import SourceState
+from agentzaaheen.core.policy.fact_sheets import FactSheetControl
 from agentzaaheen.core.policy.lesson_advice import ChatAdvice
 from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
@@ -204,6 +205,7 @@ from tools.dashboard_connections import (
     ConnectionsWiring,
     Vaulted,
     add_connection_options,
+    connection_links,
     connection_statuses,
     connections_for,
     in_vault,
@@ -213,6 +215,7 @@ from tools.dashboard_connections import (
 from tools.dashboard_connector_changes import Lines, changed_connectors, connections_in_use
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
+from tools.dashboard_fact_sheets import LaptopFactSheets, SheetSources, services_of
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_github_keys import GitHubKeys, VaultGitHub
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -312,6 +315,7 @@ from tools.dashboard_uptime import (
 )
 from tools.dashboard_watch_reads import HeldOf, WatchReads
 from tools.dashboard_web import web_runs, web_tools
+from tools.fact_sheet_code import ProjectCode
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
 from tools.slo_tool import AVAILABILITY_CONNECTOR, SloBook, TargetStandings, slo_book, slo_portfolio
@@ -1201,6 +1205,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     timeline = _timeline(
         switches, summaries, portfolio=chosen, directory=directory, alerts=alerts, clock=clock
     )
+    # Each project's fact sheet, collected by code about once an hour (31 Dec 2026). No agent reads it yet.
+    fact_sheets = _fact_sheets(
+        switches, summaries, registry=registry, portfolio=chosen, directory=directory, off=off,
+        code=ProjectCode(github, _repos_of(switches, repos), transport), clock=clock,
+        documents=setups.documents if setups is not None else None,
+    )  # fmt: skip
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
     # Single agents given their standing task on their own schedule, in the same time zone (0077).
@@ -1455,6 +1465,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             names=names_daily,
                             reembed=reembed,
                             timeline=timeline,
+                            fact_sheets=fact_sheets,
                             asking=asking,
                             schedules=schedules,
                             agent_schedules=agent_schedules,
@@ -1483,6 +1494,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 names=names_daily,
                 reembed=reembed,
                 timeline=timeline,
+                fact_sheets=fact_sheets,
                 asking=asking,
                 schedules=schedules,
                 agent_schedules=agent_schedules,
@@ -1830,6 +1842,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
+    fact_sheets: LaptopFactSheets | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
     agent_schedules: AgentScheduleJob | None = None,
@@ -1843,8 +1856,8 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     and ``agent_schedules`` (after it) start the chains and agents whose time has come.
     """
     every = (
-        summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
-        schedules, agent_schedules, lessons, publish_looks, hosted,
+        summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline,
+        fact_sheets, asking, schedules, agent_schedules, lessons, publish_looks, hosted,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1872,6 +1885,7 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
+    fact_sheets: LaptopFactSheets | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
     agent_schedules: AgentScheduleJob | None = None,
@@ -1886,7 +1900,8 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     async def close() -> None:
         # The schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            hosted, publish_looks, lessons, schedules, agent_schedules, asking, timeline, reembed, names,
+            hosted, publish_looks, lessons, schedules, agent_schedules, asking, fact_sheets, timeline, reembed,
+            names,
             retest, folders, company, drift, docs, sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
@@ -2037,6 +2052,47 @@ def _timeline(  # noqa: PLR0913  # the database, the summaries' zone, what it wa
 
     return LaptopTimeline(
         control=control, portfolio=portfolio, directory=directory, clock=clock, zone=zone, alerts=alerts
+    )
+
+
+def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where the facts come from
+    switches: LaptopSwitches | None,
+    summaries: LaptopSummaries | None,
+    *,
+    registry: Registry,
+    portfolio: Portfolio,
+    directory: WorkspaceDirectory,
+    off: frozenset[str],
+    code: ProjectCode,
+    clock: Clock,
+    documents: Approved | None,
+) -> LaptopFactSheets | None:
+    """Every project's fact sheet, if there is a database to keep them in (the summaries' schedule)."""
+    if switches is None or summaries is None:
+        return None
+
+    async def control() -> FactSheetControl:
+        return FactSheetControl(await switches.database(), laptop_db.LAPTOP_TENANT)
+
+    async def proposed(workspace_id: UUID) -> int:
+        listed = await (await switches.proposals()).listed(workspace_id)
+        return sum(1 for one in listed if one.status == "proposed")
+
+    return LaptopFactSheets(
+        control=control,
+        directory=directory,
+        clock=clock,
+        schedule=summaries.schedule,
+        sources=SheetSources(
+            portfolio=portfolio,
+            services=services_of(registry, PLUGINS_ROOT, off=off),
+            links=connection_links(switches.database, laptop_db.LAPTOP_TENANT),
+            code=code,
+            earlier=_summary_history(switches),
+            names=switches.name_source,
+            documents=documents,
+            waiting={"proposals of agents wait for a person's approval": proposed},
+        ),
     )
 
 

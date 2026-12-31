@@ -2,7 +2,7 @@
 
 Product documents (``--knowledge``, F12), each workspace page's "Built with"
 panel, the Add a project form (G25), the scout, the chat's failed build log
-(G27) and an agent's ``github.read`` of a pull request or a file read GitHub.
+(G27), an agent's ``github.read`` of a pull request or a file and each project's fact sheet read GitHub.
 A customer connects GitHub on
 Customize → Connectors (F21): a read-only key is sealed in the vault for that
 one workspace, with the repository it was made for. Our own server may still
@@ -67,6 +67,7 @@ type Use = Literal[
     "scout",
     "failed build log",
     "agent code read",
+    "fact sheet",
     "saved key for a new project",
 ]
 

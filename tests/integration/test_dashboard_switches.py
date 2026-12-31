@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import asyncpg
@@ -25,6 +26,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.api.agents import SwitchIn
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.board import PostIn
@@ -35,11 +37,14 @@ from agentzaaheen.core.llm_gateway.chat import FACTS_NOTED
 from agentzaaheen.core.policy import AgentVerdict, Budget, LifecycleVerdict
 from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
 from agentzaaheen.core.runner import AgentResult, FindingDraft, RunTicket
+from agentzaaheen.core.scheduler import Schedule
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
+from agentzaaheen.core.sdk.fact_sheet import FactSheet, FactState
 from agentzaaheen.core.store import (
     AuditRow,
     AuditRows,
     BoardChannel,
+    Connections,
     Database,
     DatabaseSettings,
     NamePrints,
@@ -52,6 +57,8 @@ from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import Server, connect_as, run
 from tests.unit.test_log_door_lines import lines
 from tools import dashboard, dashboard_switches, laptop_db, vault_key
+from tools.dashboard_github_keys import GitHubKeys
+from tools.fact_sheet_code import ProjectCode
 
 LOCAL_MODEL_ID = IMPORT_LABEL  # the model host's label the chat answers as (ADR-046)
 
@@ -927,3 +934,53 @@ def test_the_chain_reviews_open_behind_the_workspaces_wall(laptop_url: SecretStr
             await switches.close()
 
     assert run(body()) == (0, 0)
+
+
+def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url: SecretStr) -> None:
+    """The real wiring: every workspace gets its sheet, and a key that cannot be opened is said."""
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
+
+    async def on_time() -> Schedule:
+        return Schedule()
+
+    async def body() -> dict[str, FactSheet]:
+        switches = _switches(laptop_url)
+        try:
+            db = await switches.database()
+            await Connections(db.scoped(laptop_db.LAPTOP_TENANT, eva.workspace_id)).upsert(
+                "github", settings={"repo": "owner/eva"}, probe_codes=["probe.read_ok"], probed_at=NOW,
+                by="user:chairman", at=NOW,
+            )  # fmt: skip
+            job = dashboard._fact_sheets(
+                switches, SimpleNamespace(schedule=on_time), registry=dashboard.load_plugins([]),  # type: ignore[arg-type]  # only its schedule is asked
+                portfolio=SamplePortfolio(NOW), directory=LAPTOP, off=frozenset(), clock=lambda: NOW,
+                code=ProjectCode(GitHubKeys(), switches.repos_in_use), documents=None,
+            )  # fmt: skip
+            assert job is not None
+            assert await job.tick() == len(LAPTOP.all())
+            found = {}
+            for workspace in LAPTOP.all():
+                sheet = await job.for_run(workspace)
+                assert sheet is not None
+                found[workspace.slug] = sheet
+            return found
+        finally:
+            await switches.close()
+
+    sheets = run(body())
+    states = {slug: sheet.get("changes.main") for slug, sheet in sheets.items()}
+    assert {slug for slug, fact in states.items() if fact and fact.state is FactState.UNKNOWN} == {"eva"}
+    waiting = sheets["eva"].get("open.waiting.proposals-of-agents-wait-for-a-person-s-approval")
+    assert waiting is not None
+    assert waiting.says == "0 proposals of agents wait for a person's approval."
+    health = sheets["eva"].get("health.all")
+    assert health is not None
+    assert health.state is FactState.UNKNOWN  # connected and not read: the sample's cards never count
+    assert not any(fact.value for sheet in sheets.values() for fact in sheet.facts)
+
+
+def test_without_a_database_there_are_no_fact_sheets() -> None:
+    assert dashboard._fact_sheets(
+        None, None, registry=dashboard.load_plugins([]), portfolio=SamplePortfolio(NOW), directory=LAPTOP,
+        off=frozenset(), clock=lambda: NOW, code=ProjectCode(GitHubKeys(), dict), documents=None,  # type: ignore[arg-type]  # never asked
+    ) is None  # fmt: skip

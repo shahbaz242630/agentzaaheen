@@ -2331,6 +2331,49 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"It checks again in a minute. {_SEE_DASHBOARD}",
     ),
+    # ---- a project's fact sheet: code collects, agents explain (31 Dec 2026)
+    "fact_sheet_made": LogEvent(
+        "info",
+        what="Made the {workspace} project's fact sheet: {entries} facts, {unread} of them not known or old.",
+        why="Code collects each project's facts about once an hour, until the day's sheet is first used.",
+    ),
+    "fact_sheet_used": LogEvent(
+        "info",
+        what="Handed out the {workspace} project's fact sheet of today ({entries} facts).",
+        why="An agent or the Board asked for it. From its first use it stays the same for the whole day, so "
+        "everyone works from the same facts.",
+    ),
+    "fact_sheet_failed": LogEvent(
+        "warning",
+        what="The {workspace} project's fact sheet could not be made or read in full: {said}",
+        explains="code",
+        next="It is tried again within minutes. Until then the last sheet stays, with the time it was made.",
+    ),
+    "fact_sheet_source_unread": LogEvent(
+        "warning",
+        what="One source of the {workspace} project's fact sheet could not be read: {said}",
+        explains="code",
+        next="The sheet says that this part is not known. It is read again with the next sheet.",
+    ),
+    "fact_sheet_code_unread": LogEvent(
+        "warning",
+        what="What changed in the {workspace} project's code could not be read for its fact sheet: {said}",
+        explains="code",
+        vendor="source",
+        next="The sheet says so. It is tried again in 15 minutes, and nothing is lost: the next good read "
+        "starts from the last commit that was checked.",
+    ),
+    "fact_sheet_crashed": LogEvent(
+        "warning",
+        what="The {workspace} project's fact sheet could not be made.",
+        why="It stopped with an unexpected {kind} error.",
+        next="The other projects' sheets are made as usual. If it keeps happening, tell Claude.",
+    ),
+    "fact_sheets_removed": LogEvent(
+        "info",
+        what="Removed {count} old fact sheets of the {workspace} project.",
+        why="Fact sheets are kept for 90 days.",
+    ),
     "summary_saved": LogEvent(
         "info",
         what="Saved today's summary for the {workspace} workspace.",
