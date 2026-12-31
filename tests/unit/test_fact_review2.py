@@ -16,8 +16,10 @@ import httpx
 import pytest
 
 from agentzaaheen.core.api.fact_standing import Link, Service
-from agentzaaheen.core.api.live import build_card
-from agentzaaheen.core.api.views import Card, Metric, NotKnown, ProjectDetail, Tone
+from agentzaaheen.core.api.home_facts import summary_counts
+from agentzaaheen.core.api.live import build_card, health_of
+from agentzaaheen.core.api.summary import first_line, summarise
+from agentzaaheen.core.api.views import Card, Health, Metric, NotKnown, ProjectDetail, ProjectSummary, Tone
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy.fact_sheets import Start, night_began
 from agentzaaheen.core.sdk import CardRecipe, Payment, PaymentStatus, RevenueBatch, RevenueRead
@@ -318,25 +320,74 @@ def test_6_a_heartbeat_card_says_itself_what_is_wrong(
     assert [(e.text, e.tone) for e in beats(*statuses).entries] == lines
 
 
-def shop(*, failed: int = 0, disputes: int = 0) -> Card:
+def shop(*, failed: int = 0, earlier: int = 0, disputes: int = 0, now: datetime = NOW) -> Card:
     payments = tuple(
         Payment(source="stripe", provider_id=f"p{n}", transaction_ref=f"t{n}", status=PaymentStatus.FAILED,
-                currency="USD", amount_minor=500, tax_minor=0, occurred_at=NOW - HOUR)
-        for n in range(failed)
+                currency="USD", amount_minor=500, tax_minor=0,
+                occurred_at=now - (timedelta(days=1) if n < earlier else HOUR))
+        for n in range(failed + earlier)
     )  # fmt: skip
-    batch = RevenueBatch(source="stripe", payments=payments, fetched_at=NOW)
+    batch = RevenueBatch(source="stripe", payments=payments, fetched_at=now)
     read = RevenueRead(batch, frozenset(), open_disputes=disputes)
     recipe = CardRecipe(card_id="stripe", title="Revenue", source_label="Stripe", currency="USD")
-    return build_card(recipe, read, read_at=NOW, schedule=HOUR, now=NOW)
+    return build_card(recipe, read, read_at=now, schedule=HOUR, now=now)
 
 
 def test_6_a_payment_card_says_itself_what_is_wrong() -> None:
-    bad = shop(failed=1, disputes=2)
+    bad = shop(failed=1, earlier=2, disputes=2)
     assert [(e.text, e.tone) for e in bad.entries] == [
-        ("Failed payments this month: 1", Tone.WARN),
+        ("Failed payments this month: 3 (2 of them by the end of 2026-12-30)", Tone.WARN),
         ("Disputes (open): 2", Tone.WARN),
     ]
     assert shop().entries == ()  # and no word that all is well
+
+
+def test_6_on_the_first_of_the_month_there_is_no_earlier_count() -> None:
+    first = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    assert [e.text for e in shop(failed=1, now=first).entries] == ["Failed payments this month: 1"]
+
+
+@pytest.mark.parametrize(
+    ("cards", "colour"),
+    [
+        ((shop(failed=3),), Health.OK),  # ordinary where people subscribe
+        ((shop(failed=3, disputes=1),), Health.WARN),  # a dispute has a deadline
+        ((shop(failed=3), beats(UP, LATE)), Health.WARN),
+        ((shop(failed=3), beats(UP, DOWN)), Health.ALERT),  # a job that stopped reporting
+    ],
+)
+def test_6_what_turns_a_projects_colour(cards: tuple[Card, ...], colour: Health) -> None:
+    assert health_of(cards) is colour
+    about = ProjectSummary(id="garden", name="Garden", summary="x", health=colour, escalations=0,
+                           sample=False)  # fmt: skip
+    kept = summarise("garden", "Garden", ProjectDetail(project=about, cards=cards), day=NOW.date(),
+                     made_at=NOW, window_start=NOW)  # fmt: skip
+    assert kept.health is colour  # and the daily summary agrees with the page
+
+
+def test_6_failed_payments_are_never_beside_all_is_well() -> None:
+    found = sheet([card("basement", FINE), shop(failed=1, earlier=2)])
+    whole, own = fact(found, "health.all"), fact(found, "health.stripe")
+    assert whole.says == "1 source shows something that needs a look."
+    assert (own.says, own.weight) == ("Revenue: 1 thing needs a look.", 0)
+    assert own.quotes[0].text == "Failed payments this month: 3 (2 of them by the end of 2026-12-30)"
+
+
+def test_6_no_daily_summary_says_all_fine_beside_failed_payments() -> None:
+    about = ProjectSummary(id="garden", name="Garden", summary="x", health=Health.OK, escalations=0,
+                           sample=False)  # fmt: skip
+
+    def day(*cards: Card) -> tuple[str, str]:
+        detail = ProjectDetail(project=about, cards=cards)
+        kept = summarise("garden", "Garden", detail, day=NOW.date(), made_at=NOW, window_start=NOW)
+        return first_line(kept), summary_counts(kept)
+
+    assert day(shop(failed=1)) == ("1 thing to look at.", "1 flagged")
+    assert day(shop()) == ("All fine.", "all fine")
+
+
+def test_6_which_lines_colour_is_not_sent_to_the_page() -> None:
+    assert set(shop(failed=1).model_dump()["entries"][0]) == {"text", "tone", "at"}
 
 
 @pytest.mark.parametrize("role_tools", [{"healthchecks.read"}, {"email.read"}, {"supabase.read"}])

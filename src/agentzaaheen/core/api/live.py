@@ -28,7 +28,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import MappingProxyType
 from typing import Literal
 
@@ -54,7 +54,7 @@ from agentzaaheen.core.api.views import (
     Tone,
     live_of,
 )
-from agentzaaheen.core.metrics import Freshness, freshness
+from agentzaaheen.core.metrics import Freshness, failed_payments, freshness
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.scheduler import snapshot_from_rows
 from agentzaaheen.core.sdk import (
@@ -64,6 +64,7 @@ from agentzaaheen.core.sdk import (
     CheckStatus,
     ConnectorBatch,
     HeartbeatReport,
+    Payment,
     RepoHealth,
     RevenueBatch,
     RevenueRead,
@@ -83,8 +84,11 @@ PERIOD = "This month"
 FIRST_READ = timedelta(hours=1)  # a connection that has never read: its schedule comes with its first read
 _MAX_ENTRY = 160
 _HEARTBEAT_LABELS = ("Checks up", "Checks down", "Checks late")
-# The payment cards' numbers that mean trouble whenever they are not 0: the card says so itself.
-_TROUBLE = ("Failed payments", "Failed payments this month", "Disputes (open)")
+# The payment cards' numbers that need a look whenever they are not 0: the card says so itself. Failed
+# payments are ordinary where people subscribe, so they never turn the project's colour; a dispute has a
+# deadline, so it does.
+_FAILED = ("Failed payments", "Failed payments this month")
+_DISPUTES = "Disputes (open)"
 
 
 def utc_now() -> datetime:
@@ -189,7 +193,9 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             now=now,
             fallback_currency=recipe.currency or HOME_CURRENCY,
         )
-        return card.model_copy(update={"entries": (*card.entries, *_trouble(card))})
+        return card.model_copy(
+            update={"entries": (*card.entries, *_trouble(card, batch.batch.payments, read_at))}
+        )
     elif isinstance(batch, RevenueTotals):  # the vendor's own totals (RevenueCat)
         card = revenue_totals_card(batch, schedule=schedule, now=now)
     elif isinstance(batch, RevenueBatch):
@@ -212,7 +218,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             home_currency=recipe.currency or HOME_CURRENCY,
             period_label=PERIOD,
         )
-        return card.model_copy(update={"entries": (*card.entries, *_trouble(card))})
+        return card.model_copy(update={"entries": (*card.entries, *_trouble(card, batch.payments, read_at))})
     elif isinstance(batch, RepoHealth):
         card = code_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
     elif isinstance(batch, BackendHealth):
@@ -226,13 +232,28 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
     return card.model_copy(update=named)
 
 
-def _trouble(card: Card) -> tuple[Entry, ...]:
-    """A line for each number of a payment card that means trouble; none that says all is well."""
-    return tuple(
-        Entry(text=f"{metric.label}: {metric.value.value}", tone=Tone.WARN)
-        for metric in card.metrics
-        if metric.label in _TROUBLE and isinstance(metric.value, Count) and metric.value.value
-    )
+def _trouble(card: Card, payments: Sequence[Payment], read_at: datetime) -> tuple[Entry, ...]:
+    """A line for each number of a payment card that needs a look; none that says all is well."""
+    lines: list[Entry] = []
+    for metric in card.metrics:
+        count = metric.value.value if isinstance(metric.value, Count) else 0
+        if count and metric.label in _FAILED:
+            before = _failed_before_today(payments, read_at)
+            text = f"Failed payments this month: {count}{before}"
+            lines.append(Entry(text=text, tone=Tone.WARN, colours=False))
+        elif count and metric.label == _DISPUTES:
+            lines.append(Entry(text=f"{metric.label}: {count}", tone=Tone.WARN))
+    return tuple(lines)
+
+
+def _failed_before_today(payments: Sequence[Payment], read_at: datetime) -> str:
+    """How many of the month's failed payments there were by the end of the day before; "" on the 1st."""
+    start, today = month_start(read_at), read_at.astimezone(UTC).date()
+    if today.day == 1:
+        return ""
+    midnight = datetime.combine(today, time(), UTC)
+    earlier = failed_payments(payments, start, midnight).count
+    return f" ({earlier} of them by the end of {(today - timedelta(days=1)).isoformat()})"
 
 
 def _heartbeat_lines(statuses: Sequence[CheckStatus]) -> tuple[Entry, ...]:
@@ -519,7 +540,7 @@ def health_of(cards: Sequence[Card]) -> Health:
     real = [card for card in cards if card.connected and not card.sample]
     if not real:
         return Health.UNKNOWN
-    tones = {entry.tone for card in real for entry in card.entries}
+    tones = {entry.tone for card in real for entry in card.entries if entry.colours}
     if Tone.ALERT in tones:
         return Health.ALERT
     if Tone.WARN in tones or any(not card.freshness.usable for card in real):

@@ -323,7 +323,7 @@ def _fact(card: Card) -> SourceFact:
 
 def _health(sources: Sequence[SourceFact], unread: Sequence[Unread], alerts: AlertsFact | None) -> Health:
     """Worst of what was read; nothing read means unknown, never "all fine"."""
-    tones = {entry.tone for source in sources for entry in source.flagged}
+    tones = {entry.tone for source in sources for entry in source.flagged if entry.colours}
     if Tone.ALERT in tones:
         return Health.ALERT
     if not sources:
@@ -362,6 +362,7 @@ def first_line(summary: DailySummary, *, inbox: bool = True) -> str:
     ``inbox=False`` leaves the emails out (the briefing's own email line carries them).
     """
     parts: list[str] = []
+    flagged = sum(len(s.flagged) for s in summary.sources)
     if not summary.sources and not summary.unread:
         # Nothing real was read: say so, never just "unknown" (and never 0).
         sample = len(summary.sample_left_out)
@@ -372,8 +373,8 @@ def first_line(summary: DailySummary, *, inbox: bool = True) -> str:
             titles = ", ".join(u.title for u in summary.unread[:3])
             more = f" and {len(summary.unread) - 3} more" if len(summary.unread) > 3 else ""
             parts.append(f"Could not read {titles}{more}")
-        parts.append(_HEALTH_WORDS[summary.health])
-    flagged = sum(len(s.flagged) for s in summary.sources)
+        # A line that leaves the colour alone (failed payments) needs a look too: never "all fine" beside it.
+        parts += [] if flagged and summary.health is Health.OK else [_HEALTH_WORDS[summary.health]]
     if flagged:
         parts.append(_count(flagged, "thing to look at", "things to look at"))
     if summary.alerts is not None and (summary.alerts.opened or summary.alerts.closed):

@@ -87,10 +87,11 @@ def _cut(line: str) -> str:
 
 def summary_counts(summary: DailySummary) -> str:
     """One day of one project in counts: 'needs a look; 2 alerts (1 back up); 12 emails (1 severe)'."""
-    parts = [_HEALTH_WORDS[summary.health]]
+    flagged = sum(len(s.flagged) for s in summary.sources)
+    # A line that leaves the colour alone (failed payments) still needs a look: never "all fine" beside it.
+    parts = [] if flagged and summary.health is Health.OK else [_HEALTH_WORDS[summary.health]]
     if summary.unread:
         parts.append(f"{len(summary.unread)} unread")
-    flagged = sum(len(s.flagged) for s in summary.sources)
     if flagged:
         parts.append(f"{flagged} flagged")
     alerts = summary.alerts
