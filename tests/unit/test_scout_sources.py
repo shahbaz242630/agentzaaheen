@@ -178,11 +178,11 @@ def test_a_planned_name_is_short_and_holds_no_address_and_no_order(item: str, sh
 def test_very_many_planned_things_are_all_kept_and_quick_to_compare() -> None:
     sources = readme("## Roadmap\n" + "\n".join(f"- aa b{i}" for i in range(450)))
     assert len(sources.planned) == 450
-    began = time.perf_counter()
+    began = time.process_time()  # not the clock: other work on the machine is not ours
     for n in range(40):
         for planned in sources.planned:
             planned.thing.overlaps(f"{n} " + "watch the builds and write " * 9)
-    assert time.perf_counter() - began < 1
+    assert time.process_time() - began < 1
 
 
 @pytest.mark.parametrize(

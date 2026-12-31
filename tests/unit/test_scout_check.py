@@ -789,9 +789,9 @@ def test_the_last_of_very_many_planned_things_is_compared_too_and_quickly() -> N
     files = {"README.md": f"One place for all.\n## Roadmap\n{items}\n- Night tours"}
     given = brief(**{p: [claim(f"{p} {n} night tours", "One place for all") for n in range(6)]
                      for p in ("what", "who", "does")})  # fmt: skip
-    began = time.perf_counter()
+    began = time.process_time()  # not the clock: other work on the machine is not ours
     report = check_answer(answer(brief=given), files_bundle(files), None, ROLES)
-    assert time.perf_counter() - began < 1
+    assert time.process_time() - began < 1
     assert "what 0 night tours" in report.unclear
     assert report.planned[-1] == "and 395 more, not listed here"
 

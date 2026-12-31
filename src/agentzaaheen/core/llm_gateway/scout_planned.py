@@ -132,13 +132,14 @@ def says_to_come(text: str) -> bool:
     return _TO_COME.search(text) is not None
 
 
+@lru_cache(maxsize=256)  # one text is compared with every planned thing
 def telling(text: str) -> frozenset[str]:
     """The words of a text that say something, by their roots."""
     words = (t for t in _tokens(text) if len(t) >= _LEAST_LETTERS and t not in _SAY_LITTLE)
     return frozenset(_root(t) for t in words)
 
 
-@lru_cache(maxsize=256)  # one text is compared with every planned thing
+@lru_cache(maxsize=256)
 def _tokens(text: str) -> tuple[str, ...]:
     return tuple(_TOKEN.findall(re.sub(r"['\u2019]s\b", "", text.casefold())))
 
