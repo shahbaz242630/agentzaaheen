@@ -39,11 +39,15 @@ class Status(StrEnum):
 
 @dataclass(frozen=True)
 class Block:
-    """``text`` without markup; ``item``: the thing it lists, without its status, if it lists one."""
+    """``text`` without markup; ``item``: the thing it lists, without its status, if it lists one.
+
+    ``opening``: it stands before the document's first part, where a README says what the project is.
+    """
 
     text: str
     status: Status
     item: str = ""
+    opening: bool = False
 
 
 _IMAGE = re.compile(r"!\[[^\[\]\n]{0,300}\](?:\([^()\n]{0,500}\)|\[[^\[\]\n]{0,100}\])")
@@ -235,7 +239,8 @@ class _Reader:
         elif ticked:
             status = Status.LIVE
         listed = is_item or (said is Status.PLANNED and thing != words)
-        self._blocks.append(Block(words, status, thing if listed else ""))
+        opening = all(level == 1 for level, _ in self._under)
+        self._blocks.append(Block(words, status, thing if listed else "", opening))
 
 
 def _is_table_rule(line: str) -> bool:

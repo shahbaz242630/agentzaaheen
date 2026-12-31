@@ -29,7 +29,7 @@ from enum import StrEnum
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from agentzaaheen.core.llm_gateway.scout_text import plain_text, visible
+from agentzaaheen.core.llm_gateway.scout_text import listed_thing, visible
 from agentzaaheen.core.policy.access import Channel, Operation, Role
 from agentzaaheen.core.policy.agent_schedules import (
     AgentScheduleControl,
@@ -331,7 +331,7 @@ class SetupControl:
 
 def _things(given: tuple[str, ...]) -> tuple[str, ...]:
     """The things, each on one line without its bullet; empty ones go."""
-    lines = (plain_text(thing, MAX_THING).removeprefix("- ").strip() for thing in given)
+    lines = (listed_thing(thing, MAX_THING) for thing in given)
     return tuple(line for line in lines if line)
 
 

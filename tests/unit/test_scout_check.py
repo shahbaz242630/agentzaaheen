@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,7 +26,7 @@ from agentzaaheen.core.llm_gateway.scout import (
     scout_messages,
     work_signs,
 )
-from agentzaaheen.core.llm_gateway.scout_brief import MAX_BRIEF, MAX_CLAIMS, NOT_FOUND
+from agentzaaheen.core.llm_gateway.scout_brief import MAX_BRIEF, MAX_CLAIMS, NOT_FOUND, WAITS
 from agentzaaheen.core.sdk import Language, Provider, ProviderCategory, RepoBundle, RepoFile, RepoProfile
 from agentzaaheen.core.sdk.site_status import MARK
 
@@ -486,8 +487,6 @@ def test_a_headline_that_sells_a_planned_thing_is_neither_said_to_work_nor_taken
          "does", "Import bank statements.", "Import bank statements from a file"),
         ({"README.md": "Trip is a web and mobile app.\n", "docs/prd.md": "# PRD\n## Roadmap\n- Mobile app"},
          "what", "Trip is a web and mobile app.", "Trip is a web and mobile app"),
-        ({"README.md": "支出をカレンダーで毎日確認できます。\n## Roadmap\n- カレンダー"},
-         "does", "支出を毎日確認できる。", "支出をカレンダーで毎日確認できます"),
         ({"README.md": "Es gibt noch keine Voice Calls.\n## Roadmap\n- Voice Calls"},
          "what", "Es gibt noch keine Voice Calls.", "Es gibt noch keine Voice Calls"),
         ({"README.md": "Freelancers who work alone.\n## Roadmap\n- Team accounts"},
@@ -727,6 +726,162 @@ def test_a_problem_may_name_what_people_lack() -> None:
     report = check_answer(answer(brief=given), site_bundle(*page), None, ROLES)
     assert "Homes without shared lists buy twice." in report.brief
     assert report.unclear == ()
+
+
+DESK = "Owners lose bookings when nobody picks up.\n[planned] Phone desk | Calls answered, messages taken."
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        (
+            "Owners lose bookings, so Phone Desk answers every call.",
+            "Owners lose bookings when nobody picks up",
+        ),
+        ("The phone desk takes messages for you.", "Calls answered, messages taken"),
+        ("Guests get no reply.", "Calls answered, messages taken"),  # read from the planned line itself
+    ],
+)
+@pytest.mark.parametrize("part", ["problem", "what", "who", "does"])
+def test_a_planned_thing_said_to_work_waits_in_every_part(part: str, text: str, quote: str) -> None:
+    given = brief(**{part: [claim(text, quote)]})
+    report = check_answer(answer(brief=given), files_bundle({PAGE: DESK}), None, ROLES)
+    assert text in report.unclear
+    assert text not in report.brief
+
+
+@pytest.mark.parametrize(
+    ("text", "check"),
+    [
+        ("Cafes without a phone desk lose bookings.", ""),
+        ("Small cafes have no phone desk.", ""),
+        ("Calls come while you cook, and messages get lost.", "may be planned"),  # its description only
+    ],
+)
+def test_what_people_lack_stays_under_the_problem(text: str, check: str) -> None:
+    given = brief(problem=[claim(text, "Owners lose bookings when nobody picks up")])
+    report = check_answer(answer(brief=given), files_bundle({PAGE: DESK}), None, ROLES)
+    (problem,) = [c for c in report.claims if c.part == "problem"]
+    assert problem.check.startswith(check)
+    assert bool(problem.check) is bool(check)
+
+
+@pytest.mark.parametrize(
+    ("item", "text"),
+    [
+        ("AI agent that always answers the phone", "An AI agent answers the phone."),
+        ("Bank feed at https://demo:demo@host.example/x", "Reads your bank feed."),
+    ],
+)
+def test_a_planned_thing_whose_name_is_hidden_is_still_compared(item: str, text: str) -> None:
+    files = {"README.md": f"Never miss a customer again.\n## Roadmap\n- {item}"}
+    given = brief(does=[claim(text, "Never miss a customer again")])
+    report = check_answer(answer(brief=given), files_bundle(files), None, ROLES)
+    assert report.unclear == (text,)
+    assert report.planned == ("and 1 more, not listed here",)
+    shown = report.model_dump_json()
+    assert "demo" not in shown
+    assert "always answers" not in shown
+
+
+def test_the_last_of_very_many_planned_things_is_compared_too_and_quickly() -> None:
+    items = "\n".join(f"- wall {n}" for n in range(400))
+    files = {"README.md": f"One place for all.\n## Roadmap\n{items}\n- Night tours"}
+    given = brief(**{p: [claim(f"{p} {n} night tours", "One place for all") for n in range(6)]
+                     for p in ("what", "who", "does")})  # fmt: skip
+    began = time.perf_counter()
+    report = check_answer(answer(brief=given), files_bundle(files), None, ROLES)
+    assert time.perf_counter() - began < 1
+    assert "what 0 night tours" in report.unclear
+    assert report.planned[-1] == "and 395 more, not listed here"
+
+
+BILLY = """# Billy
+An invoice app with a REST API.
+## Features
+- Search invoices by client.
+- Set reminders for clients.
+## Roadmap
+- API
+- Search
+- Reminders
+- Client portal
+"""
+
+
+def test_one_everyday_word_on_a_roadmap_only_marks_what_the_readme_says_works() -> None:
+    given = brief(
+        what=[claim("An invoice app with a REST API.", "An invoice app with a REST API")],
+        does=[
+            claim("Search invoices by client", "Search invoices by client"),
+            claim("Sets reminders", "Set reminders for clients"),
+        ],
+    )
+    report = check_answer(answer(brief=given), files_bundle({"README.md": BILLY}), None, ROLES)
+    assert report.unclear == ()
+    marked = {c.text: c.check for c in report.claims if c.part in {"what", "does"}}
+    assert len(marked) == 3
+    assert all(check.startswith("may be planned: README.md says") for check in marked.values())
+
+
+def test_one_word_is_the_same_in_any_script() -> None:
+    line = "支出をカレンダーで毎日確認できます"
+    files = {"README.md": f"{line}。\n## Roadmap\n- カレンダー"}
+    report = check_answer(
+        answer(brief=brief(does=[claim("カレンダーで確認できる", line)])), files_bundle(files), None, ROLES
+    )
+    (does,) = [c for c in report.claims if c.part == "does"]
+    assert does.check.startswith("may be planned: README.md says")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {PAGE: "Find it all with search.\n[planned] Search | In every note."},  # a headline is no list
+        {"README.md": "# Billy\nNotes.\n## Why\nFind it all with search.\n## Roadmap\n- Search"},
+        {"docs/prd.md": "# PRD\n- Find it all with search\n## Roadmap\n- Search"},  # what should be built
+    ],
+)
+def test_anywhere_else_one_word_is_enough_to_wait(files: dict[str, str]) -> None:
+    given = brief(does=[claim("Finds all with search", "Find it all with search")])
+    assert check_answer(answer(brief=given), files_bundle(files), None, ROLES).unclear
+
+
+def test_a_part_whose_claims_wait_is_never_said_to_be_missing() -> None:
+    given = brief(
+        what=[claim("A phone desk for cafes.", "Owners lose bookings when nobody picks up")],
+        problem=[claim("The phone desk helps.", "Owners lose bookings when nobody picks up")],
+        who=[],
+        does=[claim("Has a phone desk", "Owners lose bookings when nobody picks up")],
+    )
+    report = check_answer(answer(brief=given), files_bundle({PAGE: DESK}), None, ROLES)
+    lines = dict(line.split(": ", 1) for line in report.brief.splitlines())
+    assert lines["Who it is for"] == NOT_FOUND
+    for lead in ("What it is", "Why people need it", "What it does"):
+        assert lines[lead] == WAITS
+    assert report.summary == WAITS
+
+
+@pytest.mark.parametrize("part", ["what", "who", "does", "problem"])
+def test_what_only_the_model_calls_planned_is_compared_with_every_part(part: str) -> None:
+    text = "Trip plans walks and night tours for groups.\nNight tours with a torch are an idea."
+    given = brief(
+        **{part: [claim("Trip plans night tours.", "Trip plans walks and night tours")]},
+        planned=[claim("Night tours", "Night tours with a torch")],
+    )
+    report = check_answer(answer(brief=given), files_bundle({"README.md": text}), None, ROLES)
+    assert report.unclear == ("Trip plans night tours.",)
+
+
+def test_waiting_claims_there_is_no_room_for_are_counted() -> None:
+    given = brief(
+        **{p: [claim(f"{p} {n}: a phone desk", "Owners lose bookings when nobody picks up") for n in range(6)]
+           for p in ("what", "who", "does")}
+    )  # fmt: skip
+    report = check_answer(answer(brief=given), files_bundle({PAGE: DESK}), None, ROLES)
+    assert len(report.unclear) == 9
+    assert report.unclear[-1] == "and 3 more, not listed here"
+    assert any(note.startswith("11 claim(s) may be about planned things") for note in report.notes)
 
 
 def test_a_long_brief_loses_its_last_points_and_never_its_facts() -> None:

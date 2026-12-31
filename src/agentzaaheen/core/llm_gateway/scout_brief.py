@@ -26,14 +26,14 @@ their claims anew.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.llm_gateway.scout_planned import PlannedThing, says_to_come, telling
-from agentzaaheen.core.llm_gateway.scout_sources import Place, Sources, safe_name
+from agentzaaheen.core.llm_gateway.scout_sources import Place, Sources, may_be_planned, safe_name
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
 from agentzaaheen.core.sdk import RepoProfile, contains_secret
 from agentzaaheen.core.sdk.doc_status import Status
@@ -57,6 +57,7 @@ _LEAD: dict[Section, str] = {
 PLANNED_LEAD = "Coming, not available yet:"  # stood in the text of briefs made before January 2027
 FACT_LEADS = ("Built with: ", "Services it uses: ")
 NOT_FOUND = "I could not find this in the project's documents or website."
+WAITS = "Not settled yet: what was found stands under 'Not clear if it works yet'."
 Why = Literal["unsourced", "missing", "thin", "secret"]
 LEAST_DOES = 3  # things a brief names, when the texts tell of more
 PLAN_ONLY = "from a plan document: check that it is built"
@@ -104,10 +105,12 @@ class CheckedBrief:
     notes: tuple[str, ...]
     faults: tuple[Fault, ...]
     read: tuple[_Read, ...]
+    waiting: frozenset[Part]  # parts with a claim that is not clear
 
-    def said(self, part: Section) -> str:
-        """The part as one text; it says so when nothing was found."""
-        return _joined([c for c in self.claims if c.part == part]) or NOT_FOUND
+    def said(self, part: Part) -> str:
+        """The part as one text; it says so when nothing was found, or when it waits for the owner."""
+        found = _joined([c for c in self.claims if c.part == part])
+        return found or (WAITS if part in self.waiting else NOT_FOUND)
 
 
 def check_brief(given: object, sources: Sources, profile: RepoProfile | None) -> CheckedBrief:
@@ -176,52 +179,61 @@ def _placed(
     planned = [
         BriefClaim(part="planned", text=p.shown, file=p.path, quote=plain_text(p.line, MAX_QUOTE),
                    check=p.conflict[:MAX_CHECK])
-        for p in sources.planned
+        for p in sources.planned if p.shown
     ]  # fmt: skip
-    things = [(p.thing, p.conflict or _says(p.path, p.line)) for p in sources.planned]
+    hidden = len(sources.planned) - len(planned)
+    things = [(p.thing, p.why) for p in sources.planned]
     unsure: list[_Read] = []
     for r in read:
         if r.part != "planned" or any(t.overlaps(r.text) or t.line == r.place.line for t, _ in things):
             continue
         if r.place.status is Status.PLANNED and (shown := safe_name(r.text)):
             planned.append(_claim(r, "planned", shown))
-            things.append((PlannedThing(r.text, r.place.line), _says(r.place.path, r.place.line)))
+            things.append((PlannedThing(r.text, r.place.line), may_be_planned(r.place.path, r.place.line)))
         else:
             unsure.append(r)
-    sections: dict[Section, list[BriefClaim]] = {s: [] for s in get_args(Section)}
     maybe = [PlannedThing(r.text) for r in unsure]  # what the model alone calls planned
+    things += [(thing, "the scout also read it as planned") for thing in maybe]
+    sections: dict[Section, list[BriefClaim]] = {s: [] for s in get_args(Section)}
+    waiting: set[Part] = set()
     for r in read:
         if r.part == "planned":
             continue
-        doubt = _overlap(r, things, sources) if r.part != "problem" else ""
-        if not doubt and r.part == "does" and any(thing.named_in(r.text) for thing in maybe):
-            doubt = "the scout also read it as planned"
-        section: Section = "unclear" if doubt else r.part
+        unclear, doubt = _overlap(r, things, sources)
+        section: Section = "unclear" if unclear else r.part
         plan = PLAN_ONLY if section == "does" and sources.only_planned_in(r.text, r.place) else ""
         doubts = [doubt, plan, r.place.doubt, *sources.doubts(r.text, r.quote, r.place.line)]
         claim = _claim(r, section, r.text, "; ".join(d for d in dict.fromkeys(doubts) if d))
+        if unclear:
+            waiting.add(r.part)
         if all(claim.text.casefold() != c.text.casefold() for c in sections[section]):
             sections[section].append(claim)
     told = [c.text for c in sections["unclear"]]
     for r, thing in zip(unsure, maybe, strict=True):
         if not any(thing.named_in(text) for text in told):
             sections["unclear"].append(_claim(r, "unclear", r.text, "the scout read it as planned: check"))
+    all_faults = [*faults, *_lacks(sections, faults, sources)]
+    unclear_ones = len(sections["unclear"])
+    more_planned = hidden + max(len(planned) - MAX_CLAIMS["planned"], 0)
     sections["does"] = sections["does"][: MAX_CLAIMS["does"]]
     sections["unclear"] = sections["unclear"][:MAX_UNCLEAR]
     sections["planned"] = planned[: MAX_CLAIMS["planned"]]
-    more = sources.more_planned + len(planned) - len(sections["planned"])
-    rest = [f"and {more} more, not listed here"] if more else []
     claims = tuple(c for found in sections.values() for c in found)
-    all_faults = [*faults, *_lacks(sections, faults, sources)]
     return CheckedBrief(
-        text=_text_of(sections, profile),
-        planned=(*(c.text for c in sections["planned"]), *rest),
-        unclear=tuple(c.text for c in sections["unclear"]),
+        text=_text_of(sections, waiting, profile),
+        planned=_list_of(sections["planned"], more_planned),
+        unclear=_list_of(sections["unclear"], unclear_ones - len(sections["unclear"])),
         claims=claims,
-        notes=_notes(claims, all_faults, empty=sources.empty),
+        notes=_notes(claims, all_faults, unclear_ones, empty=sources.empty),
         faults=tuple(all_faults),
         read=tuple(read),
+        waiting=frozenset(waiting),
     )
+
+
+def _list_of(claims: Sequence[BriefClaim], more: int) -> tuple[str, ...]:
+    """The claims' texts, and a last line when there are more than are listed."""
+    return (*(c.text for c in claims), *([f"and {more} more, not listed here"] if more else []))
 
 
 def _claim(read: _Read, section: Section, text: str, check: str = "") -> BriefClaim:
@@ -230,22 +242,32 @@ def _claim(read: _Read, section: Section, text: str, check: str = "") -> BriefCl
     )
 
 
-def _says(path: str, line: str) -> str:
-    return f'may be planned: {path} says "{plain_text(line, 120)}"'
+def _overlap(read: _Read, things: Sequence[tuple[PlannedThing, str]], sources: Sources) -> tuple[bool, str]:
+    """Whether it is not clear that the claim is about something that works, and why.
 
-
-def _overlap(read: _Read, things: Sequence[tuple[PlannedThing, str]], sources: Sources) -> str:
-    """Why it is not clear that the claim is about something that works; empty when it is."""
+    With ``False`` the reason, if any, only marks the claim, which stays where it is.
+    """
     if read.place.status is Status.PLANNED:
-        return _says(read.place.path, read.place.line)
+        return True, may_be_planned(read.place.path, read.place.line)
     # A claim in quite other words than its quote (another language, say) is judged by the quote.
     said = f"{read.text} {read.quote}" if telling(read.text).isdisjoint(telling(read.quote)) else read.text
+    mark = ""
     for thing, why in things:
-        if thing.overlaps(said, sources.ordinary):
-            return why
+        named = thing.named_in(said)
+        if not named and not thing.told_in(said, sources.ordinary):
+            continue
+        if read.part == "problem" and (not named or thing.lacking_in(said)):
+            # What goes wrong without a thing is told in the words of the thing.
+            mark = mark or ("" if named else why)
+        elif named and thing.one_word and read.place.says_so and not thing.told_in(said, sources.ordinary):
+            mark = mark or why  # "Search" on a roadmap, where the README lists a search that works
+        else:
+            return True, why
     if read.place.status is Status.UNSURE:
-        return read.place.doubt
-    return "it says itself that it is not there yet" if says_to_come(read.text) else ""
+        return True, read.place.doubt
+    if read.part != "problem" and says_to_come(read.text):
+        return True, "it says itself that it is not there yet"
+    return False, mark
 
 
 def _lacks(
@@ -274,8 +296,11 @@ def _pairs(part: Part, given: object) -> list[tuple[str, str, bool]]:
     return pairs
 
 
-def _text_of(sections: dict[Section, list[BriefClaim]], profile: RepoProfile | None) -> str:
-    lines = [f"{_LEAD[part]} {_joined(sections[part]) or NOT_FOUND}" for part in ("what", "problem", "who")]
+def _text_of(
+    sections: dict[Section, list[BriefClaim]], waiting: Collection[Part], profile: RepoProfile | None
+) -> str:
+    none = {part: WAITS if part in waiting else NOT_FOUND for part in get_args(Part)}
+    lines = [f"{_LEAD[part]} {_joined(sections[part]) or none[part]}" for part in ("what", "problem", "who")]
     facts = []
     if profile is not None and profile.languages:
         facts.append(f"{FACT_LEADS[0]}{', '.join(lang.name for lang in profile.languages[:5])}.")
@@ -288,7 +313,7 @@ def _text_of(sections: dict[Section, list[BriefClaim]], profile: RepoProfile | N
         room -= len(claim.text) + 3
         if room >= 0:
             points.append(f"- {claim.text}")
-    does = [_LEAD["does"], *points] if points else [f"{_LEAD['does']} {NOT_FOUND}"]
+    does = [_LEAD["does"], *points] if points else [f"{_LEAD['does']} {none['does']}"]
     return "\n".join([*lines, *does, *facts])[:MAX_BRIEF]
 
 
@@ -297,7 +322,9 @@ def _joined(claims: Sequence[BriefClaim]) -> str:
     return " ".join(c.text if c.text.endswith(ends) else f"{c.text}." for c in claims)
 
 
-def _notes(claims: Sequence[BriefClaim], faults: Sequence[Fault], *, empty: bool) -> tuple[str, ...]:
+def _notes(
+    claims: Sequence[BriefClaim], faults: Sequence[Fault], unclear: int, *, empty: bool
+) -> tuple[str, ...]:
     if empty:
         return ("The scout read no document or website text that says what this project is.",)
     said = {
@@ -307,7 +334,7 @@ def _notes(claims: Sequence[BriefClaim], faults: Sequence[Fault], *, empty: bool
     notes = [
         f"{n} claim(s) {words}." for why, words in said.items() if (n := sum(f.why == why for f in faults))
     ]
-    if unclear := sum(c.part == "unclear" for c in claims):
+    if unclear:
         notes.append(
             f"{unclear} claim(s) may be about planned things: they stand under 'Not clear if it works yet'."
         )

@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from agentzaaheen.core.llm_gateway.scout_brief import FACT_LEADS, PLANNED_LEAD
-from agentzaaheen.core.llm_gateway.scout_text import plain_text, visible
+from agentzaaheen.core.llm_gateway.scout_text import listed_thing, visible
 
 MAX_BRIEF_CHARS = 4_000  # about 800 words: a brief says what the project is, the knowledge bank says the rest
 MAX_LISTED_CHARS = 2_500  # of each of the two lists
@@ -109,5 +109,5 @@ def _apart(words: str) -> tuple[str, list[str]]:
 
 def _listed(things: Sequence[str]) -> str:
     """Each thing on a line of its own, unable to leave its block, as many as there is room for."""
-    lines = [plain_text(clean_brief(t).removeprefix("- "), MAX_LISTED) for t in things]
+    lines = [listed_thing(clean_brief(t), MAX_LISTED) for t in things]
     return "\n".join(f"- {line}" for line in lines if line)[:MAX_LISTED_CHARS]

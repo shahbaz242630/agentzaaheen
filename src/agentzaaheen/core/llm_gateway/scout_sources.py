@@ -38,7 +38,6 @@ from agentzaaheen.core.sdk.repo_profile import PROVIDERS
 from agentzaaheen.core.sdk.site_status import BETWEEN, MARK
 from agentzaaheen.core.sdk.site_words import is_site_file, planned_names
 
-MAX_NAMES = 40  # planned things looked at: more would keep the dashboard waiting
 MAX_NAME = 80  # characters of one, as it is shown
 _A_LINE = 4  # words of a line that says something
 _MUCH = 8  # such lines from which a product has more than two things to tell
@@ -80,6 +79,7 @@ class Place:
     status: Status
     doubt: str = ""
     plan: bool = False  # in a document that says what should be built
+    says_so: bool = False  # in a document's list of working things, or the project's own description
 
 
 @dataclass(frozen=True)
@@ -91,10 +91,15 @@ class Planned:
     """
 
     thing: PlannedThing
-    shown: str  # shortened, without addresses
+    shown: str  # shortened, without addresses; empty when the words must not be shown
     path: str
     line: str
     live_in: str = ""
+
+    @property
+    def why(self) -> str:
+        """Why a claim about it is not clear, in plain words; words that must not be shown are not."""
+        return self.conflict or may_be_planned(self.path, self.line if self.shown else "")
 
     @property
     def conflict(self) -> str:
@@ -111,6 +116,7 @@ class _Text:
     blocks: tuple[Block, ...]
     forms: tuple[str, ...] = field(default=())
     plan: bool = False
+    describes: bool = False  # the project's README, or a package's own description
 
     @cached_property
     def words(self) -> str:
@@ -131,7 +137,7 @@ class Sources:
         if profile is not None:
             self._known += [lang.name for lang in profile.languages] + [p.name for p in profile.providers]
             self._in_use = frozenset(p.id for p in profile.providers)
-        self.planned, self.more_planned = self._read_planned(bundle)
+        self.planned = self._read_planned(bundle)
 
     @property
     def empty(self) -> bool:
@@ -211,8 +217,8 @@ class Sources:
         held = Counter(w for t in self._texts for said in _telling_lines(t) for w in said)
         return frozenset(w for w, lines in held.items() if lines > _ORDINARY)
 
-    def _read_planned(self, bundle: RepoBundle) -> tuple[tuple[Planned, ...], int]:
-        """What code found to be planned, each once, and how many more there are than are looked at."""
+    def _read_planned(self, bundle: RepoBundle) -> tuple[Planned, ...]:
+        """What code found to be planned, each once; what must not be shown too: it is compared."""
         itself = PlannedThing(bundle.repo.rpartition("/")[2]).key  # the project is no feature of itself
         live = {  # only for another document's plan: the website's own mark on an item is sure
             PlannedThing(b.item).key: t.path
@@ -226,10 +232,9 @@ class Sources:
                     thing = PlannedThing(block.item, block.text)
                     if thing.key and thing.key != itself and thing.key not in found:
                         live_in = live.get(thing.key, "") if text.document else ""
-                        shown = safe_name(block.item)
+                        shown = "" if contains_secret(block.text) else safe_name(block.item)
                         found[thing.key] = Planned(thing, shown, text.path, block.text, live_in)
-        shown_ones = [p for p in found.values() if p.shown and not contains_secret(p.line)]
-        return tuple(shown_ones[:MAX_NAMES]), len(found) - min(len(shown_ones), MAX_NAMES)
+        return tuple(found.values())
 
     def _holds(self, name: str) -> bool:
         parts = [p for p in re.split(r"[-.]", name.casefold()) if p]
@@ -243,6 +248,13 @@ class Sources:
     @cached_property
     def _numbers(self) -> frozenset[str]:
         return frozenset(_digits(n) for t in self._texts for n in _NUMBER.findall(t.words))
+
+
+def may_be_planned(path: str, line: str) -> str:
+    """The planned line as a claim's doubt; without ``line`` when its words must not be shown."""
+    if not line:
+        return f"may be planned: {path} has an item for it whose words are not shown here"
+    return f'may be planned: {path} says "{plain_text(line, 120)}"'
 
 
 def safe_name(item: str) -> str:
@@ -293,7 +305,7 @@ def _read(f: RepoFile) -> _Text:
     document = False
     blocks: Iterable[Block]
     if not _is_product_text(f):
-        blocks = [Block(d, Status.LIVE) for d in _description(f)]
+        blocks = [Block(d, Status.LIVE, opening=True) for d in _description(f)]
     elif is_site_file(f.path):
         blocks = [_site_block(line) for line in f.text.splitlines() if line.strip()]
     else:
@@ -301,8 +313,10 @@ def _read(f: RepoFile) -> _Text:
     kept = tuple(b for b in blocks if _form(b.text))
     name = PurePosixPath(f.path).stem
     title = kept[0].text if kept else ""
-    plan = document and not name.lower().startswith("readme") and is_plan_document(name, title)
-    return _Text(f.path, document, kept, tuple(_form(b.text) for b in kept), plan)
+    readme = name.lower().startswith("readme")
+    plan = document and not readme and is_plan_document(name, title)
+    describes = readme or not _is_product_text(f)
+    return _Text(f.path, document, kept, tuple(_form(b.text) for b in kept), plan, describes)
 
 
 def _telling_lines(text: _Text) -> list[frozenset[str]]:
@@ -354,7 +368,9 @@ def _place(text: _Text, wanted: str, at: int, end: int) -> Place:
         doubt = "that sentence compares it with something else"
     elif _is_thin(wanted) and wanted not in {form, _form(block.item), *form.split(BETWEEN)}:
         doubt = "its quote is very short"
-    return Place(text.path, block.text, status, doubt, text.plan)
+    listed = text.document and not text.plan and bool(block.item)
+    says_so = status is Status.LIVE and (listed or (text.describes and block.opening))
+    return Place(text.path, block.text, status, doubt, text.plan, says_so)
 
 
 def _is_thin(wanted: str) -> bool:
@@ -394,4 +410,12 @@ def _of_another(before: str) -> bool:
     return clause[0] in {"which", "that", "who"} or _COMPARES.search(" ".join(clause)) is not None
 
 
-__all__ = ["Place", "Planned", "Sources", "product_files", "safe_name", "suggested_services"]
+__all__ = [
+    "Place",
+    "Planned",
+    "Sources",
+    "may_be_planned",
+    "product_files",
+    "safe_name",
+    "suggested_services",
+]

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from agentzaaheen.core.llm_gateway.scout_sources import MAX_NAMES, Sources, product_files, safe_name
+from agentzaaheen.core.llm_gateway.scout_sources import Sources, product_files, safe_name
 from agentzaaheen.core.sdk import RepoBundle, RepoFile
 
 READ_AT = datetime(2027, 1, 1, tzinfo=UTC)
@@ -175,9 +175,9 @@ def test_a_planned_name_is_short_and_holds_no_address_and_no_order(item: str, sh
     assert safe_name(item) == shown
 
 
-def test_many_planned_things_are_capped_counted_and_quick() -> None:
+def test_very_many_planned_things_are_all_kept_and_quick_to_compare() -> None:
     sources = readme("## Roadmap\n" + "\n".join(f"- aa b{i}" for i in range(450)))
-    assert (len(sources.planned), sources.more_planned) == (MAX_NAMES, 450 - MAX_NAMES)
+    assert len(sources.planned) == 450
     began = time.perf_counter()
     for n in range(40):
         for planned in sources.planned:
