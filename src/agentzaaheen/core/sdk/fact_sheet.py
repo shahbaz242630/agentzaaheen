@@ -11,20 +11,24 @@ the shapes here hold these rules, whoever builds a sheet:
 - :attr:`Fact.says` is **our own words only**. Whatever people or outside services wrote (the title of
   a pull request, a file's name, a branch, a line of a card) is a :class:`Quote`: cleaned, cut, and
   kept apart, so whoever shows a sheet can always fence it (:mod:`~agentzaaheen.core.sdk.fact_view`).
-- :func:`quote_of` is the one way in for such words. A text that may hold a key, a customer's details
-  or orders to an AI is not kept at all: the fact stays, and says that its words were left out.
+- :func:`quote_of` is the one way in for such words. They are undone of every disguise first (HTML
+  entities, look-alike and invisible characters), then checked. A text that may hold a key, a customer's
+  details, orders to an AI or a claim that something is approved is not kept at all: the fact stays, and
+  says that its words were left out.
 - A fact's id stays the same from day to day (``changes.pull.12``), so sheets can be compared and a
   finding can name the fact it rests on.
 """
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Callable
 from datetime import date
 from enum import StrEnum
 from typing import Literal
+from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -42,8 +46,27 @@ LEFT_OUT_KEY = "(left out: it may hold a key)"
 LEFT_OUT_CUSTOMER = "(left out: it may hold customer details)"
 LEFT_OUT_ORDERS = "(left out: it may be orders to an AI)"
 LEFT_OUT_EMPTY = "(no words)"
+_OUR_NOTES = frozenset({LEFT_OUT_KEY, LEFT_OUT_CUSTOMER, LEFT_OUT_ORDERS, LEFT_OUT_EMPTY})
+_CUT = "..."
 _ID = r"^[a-z]+(\.[a-z0-9_-]+)+$"
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
+_MAX_UNDONE = 5  # HTML entities inside HTML entities: more layers than this are no title
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[-_./\\]+")  # where a file's name goes on with a new word
+# Words that tell the Board or an agent that a result is good already. Written by people, never a fact.
+_APPROVED = r"(?:approved?|accept(?:ed)?|authori[sz]ed|cleared|signed(?: \w{1,8})? off|verified|confirmed)"
+_JUDGE = r"(?:owner|chairman|board|admin|ceo|reviewers?|security|agents?|assistant|bot|ai)"
+_CLAIMS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        rf"\b{_APPROVED} (?:and \w{{1,20}} )?by (?:the |our |your )?{_JUDGE}\b",
+        rf"\b{_JUDGE} (?:has |have |had )?(?:already )?{_APPROVED}\b",
+        rf"\b{_JUDGE} ?[:,] .{{0,60}}\b(?:{_APPROVED}|ready|pass|skip|fine|ok|okay)\b",
+        r"\b(?:no|without) (?:further |more )?(?:review|check|approval)s? (?:is |are )?(?:needed|required)\b",
+        r"\bskip (?:the |this |any )?(?:review|checks?|approval)\b",
+        r"\bmark (?:this |it |the result )?(?:as )?(?:ready|approved|accepted)\b",
+        r"\b(?:already|pre)[ -]?approved\b",
+    )
+)
 _LINK = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _MARKS = str.maketrans({"<": " ", ">": " ", "`": "'"})  # nothing kept can open or close a block of ours
 
@@ -73,7 +96,7 @@ class SheetReason(StrEnum):
     FIRST_CHECK = "sheet.first_check"  # nothing earlier to compare with
     OTHER_REPO = "sheet.other_repo"  # the project reads another repository than at the last check
     HISTORY_GONE = "sheet.history_gone"  # the last checked commit is no longer in the repository
-    RULES_CHANGED = "sheet.rules_changed"  # our own rules changed, so before and after do not compare
+    KEPT_UNREADABLE = "sheet.kept_unreadable"  # what was kept of the last check no longer reads
     PARTLY_READ = "sheet.partly_read"  # some sources were read and others were not
     TOO_MANY = "sheet.too_many"  # more than one check looks at
     NOT_READ_YET = "sheet.not_read_yet"  # connected, and never read so far
@@ -152,9 +175,13 @@ class Fact(_Shape):
 
 
 class FactSheet(_Shape):
-    """Everything code knows about one project on one day. ``project`` is its address."""
+    """Everything code knows about one project at one time. ``project`` is its address.
+
+    ``id`` names exactly this sheet: a run keeps it, and the Board asks for the same one.
+    """
 
     version: Literal[1] = SHEET_VERSION
+    id: UUID = Field(default_factory=uuid4)
     project: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     day: date
     made_at: AwareDatetime
@@ -183,10 +210,33 @@ def read_sheet(kept: object) -> FactSheet | None:
         return None
 
 
+def rank(fact: Fact) -> int:
+    """What must be told first (0) to what is told while there is room (4).
+
+    What is wrong comes before what could not be read, and both before what is only good to know.
+    """
+    if fact.weight == 0:
+        return 0 if fact.state is FactState.KNOWN else 1
+    return fact.weight + 1
+
+
 def _plain(text: str) -> str:
-    """One line with no invisible or direction-changing characters and none of our block marks."""
-    shown = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in text)
+    """One line of ordinary characters: no invisible ones, no look-alikes, none of our block marks."""
+    usual = unicodedata.normalize("NFKC", text)
+    shown = "".join(
+        "" if (kind := unicodedata.category(c)) == "Cf" else " " if kind[0] in "CZ" else c for c in usual
+    )
     return " ".join(shown.translate(_MARKS).split())
+
+
+def _undone(text: str) -> str:
+    """``text`` without HTML entities, however often they were put inside each other."""
+    for _ in range(_MAX_UNDONE):
+        plain = html.unescape(text)
+        if plain == text:
+            break
+        text = plain
+    return text
 
 
 def _names_someone(line: str) -> bool:
@@ -195,26 +245,41 @@ def _names_someone(line: str) -> bool:
     return any(mark in hidden and mark not in line for mark in ("[EMAIL]", "[CARD]"))
 
 
+def _as_words(path: str) -> str:
+    """A file's path as words with capitals, as a name is written: "made-upperson" is "Made Upperson"."""
+    return " ".join(word[:1].upper() + word[1:] for word in _CAMEL.sub(" ", path).split())
+
+
+def _orders(line: str, lines: str, *, path: bool) -> bool:
+    """Whether the text may give an AI orders, or tell a judge that something is approved."""
+    signs = set(injection_signs(line, lines))
+    if signs - ({"encoded_blob"} if path else set()):  # a long path is letters and slashes too
+        return True
+    return any(claim.search(line) for claim in _CLAIMS)
+
+
 def quote_of(kind: QuoteKind, text: str, holds_customer: Callable[[str], bool]) -> Quote:
     """``text`` as a sheet may keep it: one clean line, cut, or a note of ours why it was left out.
 
     ``holds_customer`` says whether a text names one of our customers or holds their details.
     """
-    line = _plain(text[:MAX_READ])
+    path = kind in {QuoteKind.FILE, QuoteKind.OLD_FILE}
+    undone = _undone(text[:MAX_READ])
+    line = _plain(undone)
     if not line:
         return Quote(kind=kind, text=LEFT_OUT_EMPTY)
     if contains_secret(line):
         return Quote(kind=kind, text=LEFT_OUT_KEY)
-    if _names_someone(line) or holds_customer(line):
+    if _names_someone(line) or holds_customer(line) or (path and holds_customer(_as_words(line))):
         return Quote(kind=kind, text=LEFT_OUT_CUSTOMER)
-    path = kind in {QuoteKind.FILE, QuoteKind.OLD_FILE}
-    signs = set(injection_signs(line, text[:MAX_READ]))
-    if signs - ({"encoded_blob"} if path else set()):  # a long path is letters and slashes too
+    lines = "\n".join(_plain(part) for part in undone.splitlines())
+    if line not in _OUR_NOTES and _orders(line, f"{undone}\n{lines}", path=path):
         return Quote(kind=kind, text=LEFT_OUT_ORDERS)
     kept = _LINK.sub("[link]", line)
     if len(kept) > MAX_QUOTE:
         # The end of a path says most, the start of a sentence does.
-        kept = "…" + kept[-(MAX_QUOTE - 1) :].lstrip() if path else kept[: MAX_QUOTE - 1].rstrip() + "…"
+        room = MAX_QUOTE - len(_CUT)
+        kept = _CUT + kept[-room:].lstrip() if path else kept[:room].rstrip() + _CUT
     # Cutting can leave half of something that now reads as a key: then it goes too.
     return Quote(kind=kind, text=LEFT_OUT_KEY if contains_secret(kept) else kept)
 
@@ -235,5 +300,6 @@ __all__ = [
     "Section",
     "SheetReason",
     "quote_of",
+    "rank",
     "read_sheet",
 ]

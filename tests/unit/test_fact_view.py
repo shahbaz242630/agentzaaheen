@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,9 +16,14 @@ from agentzaaheen.core.sdk.fact_view import (
     ALL_SECTIONS,
     BOARD_BYTES,
     DEFAULT_SECTIONS,
+    PUBLIC_FILES,
+    PUBLIC_HEAD,
+    PUBLIC_PLANNED,
+    PUBLIC_UNSURE,
     ROLE_BYTES,
     ROLE_SECTIONS,
     board_view,
+    public_view,
     role_view,
     sections_for,
     view,
@@ -48,13 +55,70 @@ def sheet(*facts: Fact) -> FactSheet:
 def test_a_roles_own_card_decides_first() -> None:
     card = "| **Tools** | revenue.read |\n| **Fact sheet** | Open work, `health`, tea |\n"
     assert sections_for("anything", tools={"revenue.read"}, card=card) == (HEALTH, OPEN)
-    assert sections_for("content-writer", card="| **Fact sheet** | all |") == ALL_SECTIONS
-    assert sections_for("content-writer", card="| **Fact sheet** | none |") == ()
-    assert sections_for("content-writer", card="| **Fact sheet** | tea |") == ROLE_SECTIONS["content-writer"]
+    assert sections_for("board-reviewer", card="| **Fact sheet** | none |") == ()
+    assert sections_for("anything", card="| **Fact sheet** | all |") == ALL_SECTIONS
+    assert sections_for("board-reviewer", card="| **Fact sheet** | tea |") == ROLE_SECTIONS["board-reviewer"]
+
+
+@pytest.mark.parametrize(
+    ("row", "odd"),
+    [
+        ("| **Fact sheet** | changes |", 0),
+        ("| **Fact sheet** | changes, tea, milk |", 2),
+        ("| **Fact shet** | changes |", 1),
+        ("| **Factsheet** | changes |", 1),
+        ("| **Facts** | many |", 0),
+        ("| **Tools** | web.read |", 0),
+    ],
+)
+def test_a_misspelt_row_is_logged_without_its_words(
+    row: str, odd: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sections_for("till-keeper", card=row)
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [line["count"] for line in lines] == ([odd] if odd else [])
+    assert not any("tea" in line["what"] for line in lines)
+
+
+# ---- the public-safe view
+
+
+def secretive() -> FactSheet:
+    return sheet(
+        fact("changes.pull.7", "Pull request #7 was merged.", "Seeds are live"),
+        fact("changes.file.a", "A page was added.", "src/pages/a.tsx"),
+        fact("changes.planned.b", "An item went live.", "Seed swap"),
+        fact("health.all", "The shop is down.", weight=0),
+        fact("numbers.a.b", "Trials", value="9", amount=9, unit="count"),
+    )
+
+
+@pytest.mark.parametrize("role", ["content-writer", "research-competitors", "a-customers-own"])
+def test_a_role_that_works_on_the_web_is_given_nothing_internal(role: str) -> None:
+    seen = role_view(secretive(), role, tools={"web.search", "folder.search"}, card="", now=NOW)
+    assert (seen.public, seen.people) == (True, "")
+    assert set(seen.ours.splitlines()) <= {PUBLIC_HEAD, PUBLIC_UNSURE, PUBLIC_FILES, PUBLIC_PLANNED}
+    assert not re.search(r"\d", seen.ours)
+    for word in ("Seed", "src/", "down", "Trials", "Checks", "pull"):
+        assert word not in seen.ours
+
+
+def test_the_public_view_says_only_what_it_has_grounds_for() -> None:
+    quiet = public_view(sheet(fact("changes.main", "Nothing changed.")))
+    assert quiet.text == PUBLIC_HEAD  # it never says that nothing changed
+    assert PUBLIC_UNSURE in public_view(sheet()).text
+    assert PUBLIC_UNSURE in public_view(sheet(unknown("changes.main"))).text
+
+
+def test_a_card_chooses_between_the_public_view_and_its_own_sections() -> None:
+    web = {"web.search"}
+    own = role_view(secretive(), "x", tools=web, card="| **Fact sheet** | numbers |", now=NOW)
+    assert (own.public, "Trials: 9" in own.ours) == (False, True)  # then its web tools have to be closed
+    assert role_view(secretive(), "x", tools=(), card="| **Fact sheet** | public |", now=NOW).public
 
 
 def test_a_customers_own_role_is_given_what_its_tools_are_about() -> None:
-    assert sections_for("till-keeper", tools={"revenue.read", "web.search"}) == (NUMBERS,)
+    assert sections_for("till-keeper", tools={"revenue.read", "folder.search"}) == (NUMBERS,)
 
 
 def test_a_role_nobody_described_is_not_given_the_numbers() -> None:
@@ -70,12 +134,12 @@ def test_every_starter_role_has_its_part() -> None:
         "analytics": (CHANGES, HEALTH, NUMBERS, OPEN),
         "board-reviewer": ALL_SECTIONS,
         "code-reviewer": (CHANGES, OPEN),
-        "content-writer": (CHANGES, CONNECTED),
+        "content-writer": (),  # the public-safe view
         "cost-watcher": (HEALTH, NUMBERS),
         "developer": (CHANGES, OPEN),
         "head-of-operations": ALL_SECTIONS,
         "monitoring": (HEALTH, NUMBERS),
-        "research-competitors": (CHANGES,),
+        "research-competitors": (),
         "revenue-tracker": (NUMBERS,),
         "support-triage": (CHANGES, HEALTH),
     }
@@ -126,7 +190,9 @@ def test_a_fact_ages_after_the_sheet_was_made() -> None:
 
 
 def test_a_section_with_no_fact_says_so_and_no_section_is_no_text() -> None:
-    assert "Open work:\n- (no facts)" in view(sheet(), [OPEN], now=NOW).ours
+    assert (
+        "Open work:\n- NOT KNOWN: no fact was collected for this part." in view(sheet(), [OPEN], now=NOW).ours
+    )
     nothing = view(sheet(), [], now=NOW)
     assert (nothing.text, nothing.size) == ("", 0)
 

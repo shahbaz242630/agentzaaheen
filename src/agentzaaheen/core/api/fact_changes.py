@@ -1,64 +1,62 @@
-"""What changed in a project's code since the last check, as facts for its sheet (31 Dec 2026).
+"""What changed in a project's code since its agents were last told, as facts for its sheet (31 Dec 2026).
 
-Code compares two commits of the main branch: the last one that was **checked successfully**
-(:class:`Checkpoint`) and the newest. So a day on which nothing could be read is not lost: the next
-good check looks back over it. What it says, and what it is careful never to say:
+Code compares two commits of the main branch: how far the sheet went that the project's agents were last
+**given** (:class:`~agentzaaheen.core.api.fact_checkpoint.Checkpoint`), and the newest. So no change is
+lost on a day when nothing could be read, or when no agent worked. What it says, and what it never says:
 
 - **"Nothing changed" has one ground only:** the newest commit was read just now and is the very one
-  checked before. A read that failed, a first check or a history that is gone is "not known", with why.
-- Each part (commits, files, services, planned items) is read on its own. One that fails is "not
-  known"; the others still count. After a failure that may pass (GitHub down, or its limit reached)
-  no new checkpoint is made, so the next check covers the same time again.
+  every part was checked at before. A read that failed, a first check or a history that is gone is "not
+  known", with why.
+- Each part (commits, files, services, planned items) is read on its own. One that fails is "not known"
+  and stays where it was, so the next check looks at the same time again; the others go on.
 - Merged is not the same as live for users, and a removed file does not prove a removed feature. The
   words say what was seen in the code; the view adds that caution
   (:data:`~agentzaaheen.core.sdk.fact_view.CAUTIONS`).
-- A renamed file is one fact, not a removed and an added one. A rewritten history is said.
+- Every sentence that denies something says how much was looked at.
 
 The comparison itself is :class:`~agentzaaheen.core.api.fact_comparison.Comparison`.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Sequence
 from datetime import datetime
 
-from pydantic import ValidationError
-
 from agentzaaheen.core.api.fact_checkpoint import (
-    PASSING,
     RULES,
     SOURCE,
     Changes,
     Checkpoint,
     HoldsCustomer,
+    Mark,
     change_fact,
-    checkpoint_of,
+    first_checkpoint,
+    read_checkpoint,
     tracked,
 )
 from agentzaaheen.core.api.fact_comparison import Comparison
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.sdk import SourceError, explain
-from agentzaaheen.core.sdk.fact_sheet import Fact, FactState, Section, SheetReason
+from agentzaaheen.core.sdk.fact_sheet import Fact, FactState, QuoteKind, Section, SheetReason, quote_of
 from agentzaaheen.core.sdk.repo_changes import ChangeSource, RepoTip
 
 # Facts that say something **did** change: they stay true as of when they were read.
 _SEEN = tuple(f"changes.{kind}." for kind in ("pull", "commit", "file", "service", "planned"))
-
-
-def read_checkpoint(kept: object) -> Checkpoint | None:
-    """A kept checkpoint read back, or ``None`` if it no longer reads as one (then this is a first check)."""
-    try:
-        return Checkpoint.model_validate(kept)
-    except ValidationError:
-        return None
+_FIRST = {
+    SheetReason.FIRST_CHECK: "this is the first check of its code",
+    SheetReason.OTHER_REPO: "the project now reads another repository than at the last check",
+    SheetReason.KEPT_UNREADABLE: "what was kept of the last check no longer reads",
+}
 
 
 def changes_unread(
     code: str, since: datetime | None, *, seen: Sequence[Fact] = (), why: str = ""
 ) -> tuple[Fact, ...]:
-    """The code could not be read just now. ``seen``: what an earlier check of the same day found.
+    """The code could not be read just now. ``seen``: what an earlier check found, of the same repository.
 
-    A day's earlier "nothing changed" never survives this: only what was seen to change is kept, as old.
+    An earlier "nothing changed" never survives this: only what was seen to change is kept, as old.
     ``why`` says it in our own words when ``code`` is not one of the error catalogue's.
     """
     when = "" if since is None else f" since {time_text(since)}"
@@ -83,10 +81,10 @@ def no_code(why: str) -> tuple[Fact, ...]:
                  source=SOURCE, weight=0),)  # fmt: skip
 
 
-def seen_again(facts: Sequence[Fact], today: Checkpoint, now: datetime) -> Changes:
-    """The newest commit is still the one looked at earlier today: the same facts, read again now."""
+def seen_again(facts: Sequence[Fact], reached: Checkpoint, now: datetime) -> Changes:
+    """The newest commit is still the one the last sheet went up to: the same facts, read again now."""
     same = [f.model_copy(update={"read_at": now}) for f in facts if f.section is Section.CHANGES]
-    return Changes(tuple(same), today.model_copy(update={"checked_at": now}))
+    return Changes(tuple(same), _still(reached, now))
 
 
 async def what_changed(  # noqa: PLR0913  # where to look, from where, when, and what may be kept
@@ -97,50 +95,60 @@ async def what_changed(  # noqa: PLR0913  # where to look, from where, when, and
     *,
     now: datetime,
     holds_customer: HoldsCustomer,
-    wanted: Sequence[str] = (),
+    wanted: Sequence[str] | None = (),
+    first: SheetReason = SheetReason.FIRST_CHECK,
 ) -> Changes:
     """What reached ``repo``'s main branch between ``base`` and ``tip``, read just now.
 
-    ``wanted``: the documents a person approved. Never raises ``SourceError``: a part that could not be
-    read is a fact that says so.
+    ``wanted``: the documents a person approved (``None``: they could not be read). ``first``: why there
+    is no ``base``. Never raises ``SourceError``: a part that could not be read is a fact that says so.
     """
-    if base is not None and base.repo.lower() == repo.lower():
-        if base.commit == tip.commit:
-            return _nothing(base, tip, now)
-        return await Comparison(source, base, tip, now, holds_customer, wanted).run()
-    other = base is not None
-    return await _first(source, repo, tip, now, wanted, other=other)
+    if base is not None and base.repo.lower() != repo.lower():
+        base, first = None, SheetReason.OTHER_REPO
+    if base is None:
+        says = (
+            f"What changed before {time_text(now)} is not known: {_FIRST[first]}. "
+            f"Counting starts at commit {tip.commit[:7]}."
+        )
+        fact = change_fact("main", says, now, weight=0, reason=first)
+        return Changes((fact,), await _started(source, repo, tip, now, wanted))
+    facts: list[Fact] = []
+    if tip.branch != base.branch:
+        quote = quote_of(QuoteKind.DETAIL, tip.branch, holds_customer)
+        facts.append(change_fact("branch", "Another branch is the main branch now.", now, quote, weight=0))
+    if base.is_at(tip.commit):
+        since = time_text(min(mark.checked_at for mark in base.marks.values()))
+        says = (
+            f"Nothing changed on the main branch since {since}: its newest commit is still {tip.commit[:7]}."
+        )
+        kept = _still(base, now).model_copy(update={"branch": tip.branch})
+        return Changes((change_fact("main", says, now, weight=0), *facts), kept)
+    changes = await Comparison(source, base, tip, now, holds_customer, wanted).run()
+    return Changes((*changes.facts, *facts), changes.checkpoint)
 
 
-def _nothing(base: Checkpoint, tip: RepoTip, now: datetime) -> Changes:
-    since = time_text(base.checked_at)
-    says = f"Nothing changed on the main branch since {since}: its newest commit is still {tip.commit[:7]}."
-    kept = base.model_copy(update={"checked_at": now, "branch": tip.branch})
-    return Changes((change_fact("main", says, now, weight=0),), kept)
+async def _started(
+    source: ChangeSource, repo: str, tip: RepoTip, now: datetime, wanted: Sequence[str] | None
+) -> Checkpoint:
+    """Where counting starts, with what later checks compare with, as far as it can be read now.
 
-
-async def _first(  # noqa: PLR0913  # as what_changed
-    source: ChangeSource, repo: str, tip: RepoTip, now: datetime, wanted: Sequence[str], *, other: bool
-) -> Changes:
-    """Nothing to compare with: say so, and keep what the next check compares with."""
-    why = (
-        "the project now reads another repository than at the last check"
-        if other
-        else "this is the first check of its code"
-    )
-    says = f"What changed before {time_text(now)} is not known: {why}. Counting starts at {tip.commit[:7]}."
-    reason = SheetReason.OTHER_REPO if other else SheetReason.FIRST_CHECK
-    facts = (change_fact("main", says, now, weight=0, reason=reason),)
-    try:
+    What cannot is read when it is first compared.
+    """
+    files = found = None
+    with contextlib.suppress(SourceError):
         files = await source.files(tip.commit)
-        found = await source.services(tip, now)
-    except SourceError as exc:
-        if exc.code in PASSING:
-            return Changes(facts, None)
-        files, found = None, ()
-    kept = tracked(files, wanted) if files is not None else None
-    services = None if files is None else tuple(p.id for p in found)
-    return Changes(facts, checkpoint_of(repo, tip, now, kept, services))
+        found = await source.services(tip.commit)
+    kept = None if files is None or wanted is None else await asyncio.to_thread(tracked, files, wanted)
+    start = first_checkpoint(repo, tip, now, kept, wanted or ())
+    if found is None:
+        return start
+    return start.model_copy(update={"found": dict(found.found), "capped": found.capped})
+
+
+def _still(kept: Checkpoint, now: datetime) -> Checkpoint:
+    """``kept``, seen just now to be at the newest commit still."""
+    marks = {name: Mark(commit=mark.commit, checked_at=now) for name, mark in kept.marks.items()}
+    return kept.model_copy(update=marks)
 
 
 __all__ = [

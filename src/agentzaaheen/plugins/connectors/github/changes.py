@@ -8,9 +8,12 @@ two calls:
 - ``history(base, head)``: ``/compare``, at most :data:`MAX_PAGES` pages: the first, then the newest
   ones. A base GitHub no longer has (404) is ``None``, never "nothing changed"; a rewritten branch is
   said to be one;
-- ``merged(branch)`` and ``pull_of(commit)``: merged pull requests, by list and by commit;
-- ``files(commit)``: every file with its blob id; ``text(path, commit)``: one file;
-- ``services(tip, now)``: the providers the SDK's rules find; ``open_pulls()``: the open ones.
+- ``merged(branch)`` and ``pull_of(commit, branch)``: pull requests merged into exactly that branch;
+- ``files(commit)``: every file with its blob id (read once per commit); ``text(path, commit)``: one file;
+- ``services(commit)``: the providers the SDK's rules find, the files that show each, and whether there
+  were more files to look at than were read; ``open_pulls()``: the open pull requests.
+
+Long lists are taken apart on another thread: a repository of 10,000 files must not make the dashboard wait.
 
 Titles, first lines of commit messages and paths are written by people, so they are untrusted: they are
 put on one line and cut here, and the core cleans them before anything is kept. No body, no name of a
@@ -19,23 +22,29 @@ person and no patch is ever kept.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from urllib.parse import quote
 
 from agentzaaheen.core.sdk import (
+    MAX_CODE_BYTES,
+    MAX_MANIFEST_BYTES,
     REPO_PATTERN,
     JsonReader,
     SourceError,
     SourceErrorCode,
+    detect,
     is_plain_path,
+    is_secret_path,
+    pick_code,
+    pick_manifests,
 )
 from agentzaaheen.core.sdk.code_review import MAX_TITLE_CHARS, OpenPulls
-from agentzaaheen.core.sdk.repo_changes import MergedPull, RepoCommit, RepoHistory, RepoTip
-from agentzaaheen.core.sdk.repo_profile import Provider
+from agentzaaheen.core.sdk.repo_changes import MergedPull, RepoCommit, RepoHistory, RepoTip, ServicesRead
+from agentzaaheen.core.sdk.repo_profile import MAX_CODE_FILES, MAX_MANIFESTS
 from agentzaaheen.plugins.connectors.github import mapping
-from agentzaaheen.plugins.connectors.github.files import GitHubProfile, Head, blob_ids, decoded
+from agentzaaheen.plugins.connectors.github.files import AT_ONCE, blob_ids, decoded
 from agentzaaheen.plugins.connectors.github.mapping import Json
 from agentzaaheen.plugins.connectors.github.review import GitHubCode
 
@@ -43,6 +52,7 @@ COMMITS_PER_PAGE = 100
 MAX_PAGES = 3  # of one comparison: 300 commits; more are counted, not listed
 PULLS_PER_PAGE = 50
 NOT_FOUND = 404
+MAX_WORKFLOWS = 6  # the SDK's own cap on workflow files read (``pick_manifests``)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
@@ -65,6 +75,7 @@ class GitHubChanges:
         self._http = http
         self._repo = repo
         self._root = f"/repos/{repo}"
+        self._trees: dict[str, dict[str, tuple[int, str]]] = {}  # by commit: a commit never changes
 
     async def tip(self) -> RepoTip:
         """The default branch and its newest commit."""
@@ -105,32 +116,53 @@ class GitHubChanges:
         query = {"state": "closed", "base": branch, "sort": "updated", "direction": "desc",
                  "per_page": str(PULLS_PER_PAGE)}  # fmt: skip
         found = await self._list(f"{self._root}/pulls", query)
-        return [pull for item in found if (pull := _merged(item)) is not None]
+        return [pull for item in found if (pull := _merged(item, branch)) is not None]
 
-    async def pull_of(self, commit: str) -> MergedPull | None:
-        """The merged pull request ``commit`` came with, if any."""
+    async def pull_of(self, commit: str, branch: str) -> MergedPull | None:
+        """The pull request merged into ``branch`` that ``commit`` came with, if any."""
         found = await self._list(f"{self._root}/commits/{_commit_id(commit)}/pulls", {"per_page": "10"})
-        return next((pull for item in found if (pull := _merged(item)) is not None), None)
+        return next((pull for item in found if (pull := _merged(item, branch)) is not None), None)
 
     async def files(self, commit: str) -> Mapping[str, str] | None:
         """Every file at ``commit`` with its blob id; ``None`` if GitHub has no such commit."""
-        tree = await self._found(f"{self._root}/git/trees/{_commit_id(commit)}", {"recursive": "1"})
-        if tree is None:
-            return None
-        if tree.get("truncated") is not False:
-            raise SourceError(SourceErrorCode.TOO_MUCH_DATA, "github cut the file list short")
-        entries = blob_ids(mapping.objects(tree.get("tree"), "file tree"))
-        return {path: blob for path, (_size, blob) in entries.items()}
+        entries = await self._tree(commit)
+        return None if entries is None else {path: blob for path, (_size, blob) in entries.items()}
+
+    async def _tree(self, commit: str) -> dict[str, tuple[int, str]] | None:
+        """Every file's size and blob id at ``commit``, read once."""
+        if commit not in self._trees:
+            tree = await self._found(f"{self._root}/git/trees/{_commit_id(commit)}", {"recursive": "1"})
+            if tree is None:
+                return None
+            if tree.get("truncated") is not False:
+                raise SourceError(SourceErrorCode.TOO_MUCH_DATA, "github cut the file list short")
+            entries = mapping.objects(tree.get("tree"), "file tree")
+            self._trees[commit] = await asyncio.to_thread(blob_ids, entries)
+        return self._trees[commit]
 
     async def text(self, path: str, commit: str) -> str | None:
         """One file's text at ``commit``, or ``None`` if it is not UTF-8 text."""
         where = f"{self._root}/contents/{quote(path)}"
         return decoded(await self._get(where, {"ref": _commit_id(commit)}))
 
-    async def services(self, tip: RepoTip, now: datetime) -> Sequence[Provider]:
-        """The providers found at exactly ``tip``'s commit."""
-        head = Head(branch=_commit_id(tip.commit), changed_at=None)
-        return (await GitHubProfile(self._http, self._repo).profile(head, now=now)).providers
+    async def services(self, commit: str) -> ServicesRead:
+        """The providers found at exactly ``commit``, and whether more files could tell than were read."""
+        entries = await self._tree(commit)
+        if entries is None:
+            raise SourceError(SourceErrorCode.UNAVAILABLE, "github does not have this commit")
+        paths, manifests, code, capped = await asyncio.to_thread(_picked, entries)
+        limit = asyncio.Semaphore(AT_ONCE)
+
+        async def one(path: str) -> str | None:
+            async with limit:
+                return await self.text(path, commit)
+
+        wanted = [*manifests, *code]
+        read = await asyncio.gather(*(one(path) for path in wanted))
+        texts = {path: text for path, text in zip(wanted, read, strict=True) if text is not None}
+        found = await asyncio.to_thread(detect, paths, texts)
+        shown = {p.id: tuple(dict.fromkeys(e.partition(": ")[0] for e in p.evidence)) for p in found}
+        return ServicesRead(found=shown, read=len(texts), capped=capped or len(texts) < len(wanted))
 
     async def open_pulls(self) -> OpenPulls:
         """The open pull requests, the last updated first."""
@@ -160,6 +192,19 @@ class GitHubChanges:
             raise
 
 
+def _picked(entries: Mapping[str, tuple[int, str]]) -> tuple[list[str], list[str], list[str], bool]:
+    """The paths, the manifests and code files to read, and whether files were left out that could tell."""
+    paths = [path for path in entries if not is_secret_path(path)]
+    manifests = pick_manifests([p for p in paths if entries[p][0] <= MAX_MANIFEST_BYTES])
+    picked = pick_code([p for p in paths if entries[p][0] <= MAX_CODE_BYTES])
+    full = len(manifests) >= MAX_MANIFESTS or len(picked) >= MAX_CODE_FILES
+    workflows = sum(p.startswith(".github/workflows/") for p in manifests)
+    too_big = pick_manifests([p for p in paths if entries[p][0] > MAX_MANIFEST_BYTES])
+    too_big += pick_code([p for p in paths if entries[p][0] > MAX_CODE_BYTES])
+    code = [p for p in picked if p not in manifests]
+    return paths, manifests, code, full or workflows >= MAX_WORKFLOWS or bool(too_big)
+
+
 def _line(text: str) -> str:
     """The first line people wrote, cut."""
     return next((part.strip() for part in text.splitlines() if part.strip()), "")[:MAX_TITLE_CHARS]
@@ -180,9 +225,9 @@ def _commit(item: Json) -> RepoCommit:
     )
 
 
-def _merged(item: Json) -> MergedPull | None:
-    """A closed pull request that was merged; ``None`` for one closed without merging."""
-    if item.get("merged_at") is None:
+def _merged(item: Json, branch: str) -> MergedPull | None:
+    """A pull request that was merged into ``branch``; ``None`` for one that was not, or not there."""
+    if item.get("merged_at") is None or mapping.obj(item.get("base"), "pull request").get("ref") != branch:
         return None
     return MergedPull(
         number=mapping.count(item, "number"),

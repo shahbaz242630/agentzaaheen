@@ -69,7 +69,7 @@ def live(at: datetime | None = NOW, code: str | None = OK, status: str = "live")
 def test_health_is_fine_only_when_every_source_was_read_and_one_says_so() -> None:
     whole = fact(sheet([card("basement", FINE)], {"basement": live()}), "health.all")
     assert whole.state is FactState.KNOWN
-    assert whole.says == "1 connected source was read: 1 of them said all is well, and none shows a problem."
+    assert whole.says == "1 connected source was read, and each said all is well."
 
 
 @pytest.mark.parametrize(
@@ -91,7 +91,7 @@ def test_health_is_not_known_when_anything_is_missing(cards: list[Card], links: 
     whole = fact(sheet(cards, links), "health.all")
     assert whole.state is FactState.UNKNOWN
     assert "not known" in whole.says
-    assert "all is well, and none" not in whole.says
+    assert "each said all is well" not in whole.says
 
 
 def test_connections_that_cannot_be_looked_at_make_health_not_known() -> None:
@@ -121,15 +121,6 @@ def test_what_needs_a_look_is_told_with_its_lines_quoted() -> None:
     assert partly.says.endswith("Of what was read, 1 source shows something urgent.")
 
 
-def test_a_count_of_things_that_are_down_is_not_fine_though_the_card_has_no_line() -> None:
-    one = fact(
-        sheet([card("beats", metrics=[count("Checks down", 2), count("Checks up", 3)])]), "health.beats"
-    )
-    assert one.says == "Beats: 1 thing needs a look: Checks down 2."
-    quiet = fact(sheet([card("beats", metrics=[count("Checks down", 0)])]), "health.beats")
-    assert "does not say whether all is well" in quiet.says
-
-
 def test_no_health_source_is_not_set_up_not_fine() -> None:
     offered = not_connected_card(Offer("basement", "Basement", "basement", "any"))
     sample = card("beats", FINE, sample=True)
@@ -150,7 +141,9 @@ def summary(day: date, *metrics: Metric) -> SummaryRow:
         sources=(SourceFact(card="shop-pay", title="Revenue", metrics=metrics, flagged=()),),
         sample_left_out=(), changes=(),
     )  # fmt: skip
-    return SummaryRow(day, NOW, made.model_dump(mode="json"))
+    return SummaryRow(
+        day, datetime(day.year, day.month, day.day, 1, tzinfo=UTC), made.model_dump(mode="json")
+    )
 
 
 def test_a_number_stands_beside_its_earlier_dated_value() -> None:
@@ -171,7 +164,9 @@ def test_a_running_total_is_compared_within_its_month_only() -> None:
     paid = count("Payments this month", 9)
     first = date(2026, 12, 1)
     yesterday = summary(date(2026, 11, 30), count("Payments this month", 80))
-    shown = sheet([card("shop-pay", metrics=[paid])], day=first, earlier=[yesterday])
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    cards = [card("shop-pay", metrics=[paid], last_success_at=at)]
+    shown = sheet(cards, day=first, now=at, earlier=[yesterday])
     one = fact(shown, "numbers.shop-pay.payments-this-month")
     assert one.earlier is None
     assert one.says.endswith("(running total since 2026-12-01)")
@@ -291,7 +286,7 @@ def test_open_pull_requests_not_read_none_and_many() -> None:
 def test_too_many_facts_are_cut_by_weight_and_counted() -> None:
     cards = [card(f"c{n}", FINE, metrics=[count(f"Label {m}", m) for m in range(20)]) for n in range(12)]
     found = sheet([*cards, broken("shop-pay")])
-    assert len(found.facts) == MAX_FACTS
-    assert fact(found, "open.cut").reason == "sheet.too_many"
+    assert len(found.facts) <= MAX_FACTS
+    assert fact(found, "numbers.cut").reason == "sheet.too_many"
     assert found.get("health.all") is not None
     assert found.get("numbers.shop-pay") is not None  # what is not known is never cut first

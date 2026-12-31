@@ -1,73 +1,77 @@
 """Two commits of a project's main branch compared, part by part, as facts (31 Dec 2026).
 
 The parts are commits with their pull requests, product documents and pages, the outside services the
-code uses, and items a page marks as planned. Each is read on its own: one that fails is "not known",
-with why, and the others still count. Every list is cut and what was cut is counted. A renamed file is
-one fact, not a removed and an added one; a rewritten history is said. Titles, first lines of commit
-messages, paths and the names of planned items are people's words: they are only ever quotes.
+code uses, and items marked as planned. Each starts from its own mark and is read on its own: one that
+fails is "not known", with why, and stays where it was. Every list is cut and what was cut is counted.
+
+A sentence that denies something ("no document changed", "no longer find") stands only on what was looked
+at, and says how much that was. Titles, first lines of commit messages, paths and the names of planned
+items are people's words: they are only ever quotes.
 
 :mod:`~agentzaaheen.core.api.fact_changes` decides whether there is anything to compare.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from agentzaaheen.core.api.fact_checkpoint import (
-    PASSING,
     RULES,
     SOURCE,
     Changes,
     Checkpoint,
     HoldsCustomer,
+    Mark,
     change_fact,
-    checkpoint_of,
+    few_enough,
+    many,
     tracked,
 )
+from agentzaaheen.core.api.fact_files import (
+    Moves,
+    WordFile,
+    after_moves,
+    may_tell,
+    moves,
+    planned_changes,
+    product_moves,
+    word_files,
+)
+from agentzaaheen.core.api.fact_history import commit_facts
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, explain
 from agentzaaheen.core.sdk.fact_sheet import Fact, Quote, QuoteKind, SheetReason, quote_of
 from agentzaaheen.core.sdk.repo_changes import (
     ChangeSource,
     FileKind,
-    MergedPull,
-    RepoCommit,
-    RepoHistory,
     RepoTip,
+    ServicesRead,
     file_fact_id,
     kind_of,
     short_id,
 )
 from agentzaaheen.core.sdk.repo_profile import PROVIDERS
-from agentzaaheen.core.sdk.site_words import planned_names, site_words
 
-MAX_PULLS = 20
-MAX_COMMITS = 10
 MAX_FILES = 25
 MAX_PLANNED = 12
-MAX_LOOKUPS = 15  # commits asked one by one whether a pull request brought them
-MAX_PAGES_READ = 12  # changed pages whose words are compared, before and after
+MAX_READ = 20  # changed files whose words are compared, before and after
 _KIND_WORDS: Mapping[FileKind, str] = {"document": "product document", "page": "page of the site or app"}
-
-
-def _many(count: int, one: str, many: str | None = None) -> str:
-    return f"{count} {one if count == 1 else many or one + 's'}"
+_NAMES = {rule.id: rule.name for rule in PROVIDERS}
 
 
 @dataclass(frozen=True)
-class _Moves:
-    """How the documents and pages differ; ``renamed``: new path to old path."""
+class _Told:
+    """What one part says; ``done``: its mark moves to the newest commit."""
 
-    added: tuple[str, ...] = ()
-    changed: tuple[str, ...] = ()
-    removed: tuple[str, ...] = ()
-    renamed: tuple[tuple[str, str], ...] = ()
+    facts: list[Fact]
+    done: bool = True
 
 
 class Comparison:
-    """One comparison of two commits, part by part."""
+    """One comparison with the newest commit, part by part."""
 
     def __init__(  # noqa: PLR0913, PLR0917  # as what_changed
         self,
@@ -76,46 +80,47 @@ class Comparison:
         tip: RepoTip,
         now: datetime,
         holds_customer: HoldsCustomer,
-        wanted: Sequence[str],
+        wanted: Sequence[str] | None,
     ) -> None:
         self._source = source
         self._base = base
         self._tip = tip
         self._now = now
         self._holds_customer = holds_customer
-        self._wanted = tuple(wanted)
-        self._since = time_text(base.checked_at)
-        self._again = False  # a part failed in a way that may pass: no new checkpoint
-        self._history: RepoHistory | None = None
-        self._moves: _Moves | None = None
-        self._files: dict[str, str] | None = None
-        self._services: tuple[str, ...] | None = None
-        self._base_gone = False
+        self._wanted = None if wanted is None else tuple(wanted)
+        self._renames: Mapping[str, str] = {}
+        self._diffs: dict[str, Moves | None] = {}
+        # What the next check needs, as far as this one got.
+        self._kept: dict[str, object] = {}
 
     async def run(self) -> Changes:
-        """Every part, then the checkpoint if none of them has to be looked at again."""
-        parts: tuple[tuple[str, str, Callable[[], Awaitable[list[Fact]]]], ...] = (
-            ("main", "Which commits and pull requests reached the main branch", self._commits),
-            ("files", "Whether documents or pages changed", self._documents),
-            ("services", "Whether the code uses other services now", self._providers),
-            ("planned", "Whether planned items on the pages went live, or back", self._planned),
+        """Every part, and how far each of them got."""
+        parts: tuple[tuple[str, str, str, Callable[[], Awaitable[_Told]]], ...] = (
+            ("commits", "main", "Which commits and pull requests reached the main branch", self._commits),
+            ("documents", "files", "Whether documents or pages changed", self._documents),
+            ("services", "services", "Whether the code uses other services now", self._services),
+            ("planned", "planned", "Whether planned items on the pages went live, or back", self._planned),
         )
         facts: list[Fact] = []
-        if self._tip.branch != self._base.branch:
-            quote = self._quote(QuoteKind.DETAIL, self._tip.branch)
-            facts.append(self._say("branch", "Another branch is the main branch now.", quote, weight=0))
-        for name, what, read in parts:
-            try:
-                facts += await read()
-            except SourceError as exc:
-                self._again = self._again or exc.code in PASSING
-                said = explain(exc.reason_code, vendor=SOURCE).what
-                says = f"{what} since {self._since} is not known. {said}"
-                facts.append(self._say(name, says, weight=0, reason=exc.reason_code))
-        kept = None
-        if not self._again:
-            kept = checkpoint_of(self._base.repo, self._tip, self._now, self._files, self._services)
-        return Changes(tuple(facts), kept)
+        reached: dict[str, object] = {"branch": self._tip.branch}
+        for part, name, what, read in parts:
+            mark = self._base.marks[part]
+            told = _Told([])
+            if mark.commit != self._tip.commit:
+                try:
+                    told = await read()
+                except SourceError as exc:
+                    said = explain(exc.reason_code, vendor=SOURCE).what
+                    says = f"{what} since {time_text(mark.checked_at)} is not known. {said}"
+                    told = _Told([self._say(name, says, weight=0, reason=exc.reason_code)], done=False)
+            elif part == "commits":  # nothing was pushed: another part still catches up
+                since = time_text(mark.checked_at)
+                says = f"Nothing changed on the main branch since {since}; what was not read before follows."
+                told = _Told([self._say(name, says, weight=0)])
+            facts += told.facts
+            if told.done:
+                reached[part] = Mark(commit=self._tip.commit, checked_at=self._now)
+        return Changes(tuple(facts), self._base.model_copy(update=reached | self._kept))
 
     def _say(self, name: str, says: str, *quotes: Quote, weight: int = 1, reason: str | None = None) -> Fact:
         return change_fact(name, says, self._now, *quotes, weight=weight, reason=reason)
@@ -123,255 +128,222 @@ class Comparison:
     def _quote(self, kind: QuoteKind, text: str) -> Quote:
         return quote_of(kind, text, self._holds_customer)
 
-    # ---- commits and pull requests
-
-    async def _commits(self) -> list[Fact]:
-        merged = await self._source.merged(self._tip.branch)
-        late = [p for p in merged if p.merged_at > self._base.checked_at]  # when the commits cannot tell
-        try:
-            self._history = await self._source.history(self._base.commit, self._tip.commit)
-        except SourceError as exc:
-            if exc.code is not SourceErrorCode.TOO_MUCH_DATA:
-                raise
-            return self._without_history(late, SheetReason.TOO_MANY, "there is too much to compare at once")
-        if self._history is None:
-            self._base_gone = True
-            why = f"commit {self._base.commit[:7]}, the last one checked, is no longer in the repository"
-            return self._without_history(late, SheetReason.HISTORY_GONE, why)
-        history = self._history
-        pulls, direct, unasked = await self._sorted_out(history, merged)
-        listed = len(history.commits)
-        if listed < history.total:  # the oldest were not looked at: pull requests by their time
-            known = {p.number for p in pulls}
-            pulls += [p for p in late if p.number not in known]
-        words = (
-            f"{_many(history.total, 'commit')} reached the main branch since {self._since}: "
-            f"{_many(len(pulls), 'merged pull request')}, {_many(len(direct), 'commit')} without one"
-        )
-        left = history.total - listed
-        words += f"; {_many(unasked, 'commit')} not looked up" if unasked else ""
-        words += f"; {_many(left, 'commit')} too many to look at" if left else ""
-        facts = [self._say("main", f"{words}.", weight=0)]
-        if history.moved == "rewritten":
-            says = (
-                f"The main branch's history was rewritten since {self._since}: work from before may be gone "
-                "from it, and work listed as new may be older."
-            )
-            facts.append(self._say("rewritten", says, weight=0))
-        return [*facts, *self._pulls(pulls), *self._direct(direct)]
-
-    def _without_history(self, late: Sequence[MergedPull], reason: SheetReason, why: str) -> list[Fact]:
-        says = (
-            f"Not every commit since {self._since} can be listed: {why}. Pull requests merged since then: "
-            f"{len(late)} found among the newest."
-        )
-        return [self._say("main", says, weight=0, reason=reason), *self._pulls(late)]
-
-    async def _sorted_out(
-        self, history: RepoHistory, merged: Sequence[MergedPull]
-    ) -> tuple[list[MergedPull], list[RepoCommit], int]:
-        """The main branch's own commits as pull requests, commits without one, and how many not asked.
-
-        Only the branch's own line is followed (each commit's first parent): the commits a merge brought
-        in belong to its pull request.
-        """
-        by_commit = {pull.commit: pull for pull in merged if pull.commit is not None}
-        listed = {commit.commit: commit for commit in history.commits}
-        pulls: dict[int, MergedPull] = {}
-        direct: list[RepoCommit] = []
-        asked = unasked = 0
-        at = listed.pop(self._tip.commit, None)
-        while at is not None:
-            pull = by_commit.get(at.commit)
-            if pull is None and asked >= MAX_LOOKUPS:
-                unasked += 1
-            else:
-                if pull is None:
-                    asked += 1
-                    pull = await self._source.pull_of(at.commit)
-                if pull is None:
-                    direct.append(at)
-                else:
-                    pulls[pull.number] = pull
-            at = listed.pop(at.parents[0], None) if at.parents else None
-        return list(pulls.values()), direct, unasked
-
-    def _pulls(self, pulls: Sequence[MergedPull]) -> list[Fact]:
-        newest = sorted(pulls, key=lambda p: (p.merged_at, p.number), reverse=True)
-        facts = [
-            self._say(
-                f"pull.{pull.number}",
-                f"Pull request #{pull.number} was merged on {pull.merged_at.date().isoformat()}.",
-                self._quote(QuoteKind.TITLE, pull.title),
-            )
-            for pull in newest[:MAX_PULLS]
-        ]
-        return [*facts, *self._more("pulls", len(newest) - MAX_PULLS, "merged pull request")]
-
-    def _direct(self, commits: Sequence[RepoCommit]) -> list[Fact]:
-        facts = [
-            self._say(
-                f"commit.{commit.commit[:12]}",
-                f"Commit {commit.commit[:7]} of {commit.at.date().isoformat()} is on the main branch without "
-                "a pull request.",
-                self._quote(QuoteKind.TITLE, commit.title),
-                weight=2,
-            )
-            for commit in commits[:MAX_COMMITS]
-        ]
-        return [*facts, *self._more("commits", len(commits) - MAX_COMMITS, "commit without a pull request",
-                                    "commits without a pull request")]  # fmt: skip
-
-    def _more(self, name: str, left: int, one: str, many: str | None = None) -> list[Fact]:
+    def _more(self, name: str, left: int, one: str, more: str | None = None) -> list[Fact]:
         """What a cut list left out, counted; nothing when it was not cut."""
         if left <= 0:
             return []
-        return [
-            self._say(f"more.{name}", f"{_many(left, 'more ' + one, many and 'more ' + many)} not listed.")
-        ]
+        words = many(left, f"more {one}", more and f"more {more}")
+        return [self._say(f"more.{name}", f"{words} not listed.")]
+
+    async def _commits(self) -> _Told:
+        mark = self._base.commits
+        facts, self._renames = await commit_facts(self._source, mark, self._tip, self._now, self._quote)
+        return _Told(facts)
+
+    async def _diff(self, commit: str) -> Moves | None:
+        """How every file differs between ``commit`` and the newest; ``None``: ``commit`` is gone."""
+        if commit not in self._diffs:
+            after = await self._after()
+            before = await self._source.files(commit)
+            renames = self._renames if commit == self._base.commits.commit else {}
+            self._diffs[commit] = (
+                None if before is None else await asyncio.to_thread(moves, before, after, renames)
+            )
+        return self._diffs[commit]
+
+    async def _after(self) -> Mapping[str, str]:
+        files = await self._source.files(self._tip.commit)
+        if files is None:
+            raise SourceError(SourceErrorCode.UNAVAILABLE, "the newest commit is not there yet")
+        return files
 
     # ---- product documents and pages
 
-    async def _documents(self) -> list[Fact]:
-        after = await self._source.files(self._tip.commit)
-        if after is None:
-            raise SourceError(SourceErrorCode.UNAVAILABLE, "the newest commit is not there yet")
-        self._files = tracked(after, self._wanted)
-        before = await self._source.files(self._base.commit)
-        if before is not None:
-            old, new = tracked(before, self._wanted), self._files
-        elif self._base.files is not None:  # the commit is gone: what was kept of it, by our own rules only
-            self._base_gone = True
-            old, new = tracked(self._base.files, ()), tracked(after, ())
-        else:
-            self._base_gone = True
-            says = f"Which documents or pages changed since {self._since} is not known: none are kept."
-            return [self._say("files", says, weight=0, reason=SheetReason.HISTORY_GONE)]
-        moves = self._moves = _moves(old, new, self._history.renames if self._history is not None else {})
-        return self._file_facts(moves)
-
-    def _file_facts(self, moves: _Moves) -> list[Fact]:
-        found: list[tuple[str, str, str, tuple[Quote, ...]]] = []  # by its earlier name, its name now, ...
-        for new, old in moves.renamed:
-            quotes = (self._quote(QuoteKind.FILE, new), self._quote(QuoteKind.OLD_FILE, old))
-            found.append((old, new, "was renamed or moved", quotes))
-        for paths, words in (
-            (moves.added, "was added"),
-            (moves.removed, "is no longer in the repository"),
-            (moves.changed, "was changed"),
-        ):
-            found += [(path, path, words, (self._quote(QuoteKind.FILE, path),)) for path in paths]
-        if not found:
-            says = f"No product document or page was added, changed or removed since {self._since}."
-            return [self._say("files", says, weight=2)]
-        facts = [
-            self._say(
-                file_fact_id(before).removeprefix("changes."), f"A {self._kind(path)} {words}.", *quotes
+    async def _documents(self) -> _Told:
+        mark, kept = self._base.documents, self._base.files
+        since = time_text(mark.checked_at)
+        wanted = self._wanted
+        if wanted is None:
+            says = (
+                f"Whether documents or pages changed since {since} is not known: which documents a person "
+                "approved for this project could not be read."
             )
-            for before, path, words, quotes in found[:MAX_FILES]
-        ]
-        return [*facts, *self._more("files", len(found) - MAX_FILES, "changed document or page",
-                                    "changed documents or pages")]  # fmt: skip
+            return _Told([self._say("files", says, weight=0, reason="store.failed")], done=False)
+        after = await self._after()
+        every = await self._diff(mark.commit)
+        same_list = kept is not None and self._base.wanted == wanted
+        if every is not None and kept is not None and same_list:
+            now = await asyncio.to_thread(after_moves, kept, every, after, wanted)
+        else:
+            now = await asyncio.to_thread(tracked, after, wanted)
+        self._kept |= {"files": few_enough(now), "wanted": wanted}
+        if every is not None:
+            found = await asyncio.to_thread(product_moves, every, wanted)
+        elif kept is not None and same_list:  # the commit is gone: compared with what was kept of it
+            found = await asyncio.to_thread(moves, kept, now, {})
+        else:
+            says = (
+                f"Which documents or pages changed since {since} is not known: the commit checked then is no "
+                "longer in the repository, and what it held was not kept."
+            )
+            return _Told([self._say("files", says, weight=0, reason=SheetReason.HISTORY_GONE)])
+        return _Told(self._file_facts(found, wanted, len(now), since))
 
-    def _kind(self, path: str) -> str:
-        kind = kind_of(path, self._wanted)
-        return "document" if kind is None else _KIND_WORDS[kind]
+    def _file_facts(self, found: Moves, wanted: Sequence[str], total: int, since: str) -> list[Fact]:
+        rows: list[tuple[str, str, str, tuple[Quote, ...]]] = []  # by its earlier name, its name now, ...
+        for new, old in found.renamed:
+            both = (self._quote(QuoteKind.FILE, new), self._quote(QuoteKind.OLD_FILE, old))
+            rows.append((old, new, "was renamed or moved", both))
+        for paths, words in (
+            (found.added, "was added"),
+            (found.removed, "is no longer in the repository"),
+            (found.changed, "was changed"),
+        ):
+            rows += [(path, path, words, (self._quote(QuoteKind.FILE, path),)) for path in paths]
+        if not rows:
+            says = (
+                f"No product document or page was added, changed or removed since {since}: every file of the "
+                f"code was compared, and {total} of them count as one."
+            )
+            return [self._say("files", says, weight=2)]
+        facts = []
+        for before, path, words, quotes in rows[:MAX_FILES]:
+            kind = kind_of(path, wanted) or "document"
+            name = file_fact_id(before).removeprefix("changes.")
+            facts.append(self._say(name, f"A {_KIND_WORDS[kind]} {words}.", *quotes))
+        left = len(rows) - MAX_FILES
+        return [*facts, *self._more("files", left, "changed document or page", "changed documents or pages")]
 
     # ---- outside services the code uses
 
-    async def _providers(self) -> list[Fact]:
-        found = await self._source.services(self._tip, self._now)
-        self._services = tuple(p.id for p in found)
-        if self._base.services is None or self._base.rules != RULES:
+    async def _services(self) -> _Told:
+        mark = self._base.services
+        every = await self._diff(mark.commit)
+        if every is not None and not await asyncio.to_thread(may_tell, every):
+            since = time_text(mark.checked_at)
+            says = f"Our rules find the same outside services as at {since}: no file they look at changed."
+            return _Told([self._say("services", says, weight=2)])
+        now = await self._source.services(self._tip.commit)
+        before = await self._services_before(gone=every is None)
+        if before is None:
+            self._kept |= {"found": dict(now.found), "capped": now.capped, "rules": RULES}
             says = (
-                "Whether the code uses other services now is not known: nothing earlier was found by the "
-                "same rules, to compare with."
+                "Whether the code uses other services now is not known: the commit checked before is no "
+                "longer in the repository, and what was found in it was not kept."
             )
-            return [self._say("services", says, reason=SheetReason.RULES_CHANGED)]
-        names = {rule.id: rule.name for rule in PROVIDERS}
-        before, after = set(self._base.services), set(self._services)
+            return _Told([self._say("services", says, reason=SheetReason.HISTORY_GONE)])
+        touched = None if every is None else every.touched
+        capped = now.capped or before.capped
+
+        def certain(shown_by: Sequence[str]) -> bool:
+            """Whether the difference is in the code, not in which files were read this time."""
+            return not capped or (touched is not None and all(_touched(p, touched) for p in shown_by))
+
+        new = [one for one in _NAMES if one in now.found and one not in before.found]
+        lost = [one for one in _NAMES if one in before.found and one not in now.found]
+        doubtful = [one for one in new if not certain(now.found[one])]
+        kept_on = [one for one in lost if not certain(before.found[one])]
+        self._kept |= {
+            "found": dict(now.found) | {one: before.found[one] for one in kept_on},
+            "capped": now.capped,
+            "rules": RULES,
+        }
         facts = [
-            self._say(f"service.{one}", f"The code now uses {names[one]}; before it did not, by our rules.")
-            for one in names
-            if one in after - before
+            self._say(
+                f"service.{one}", f"Our rules now find {_NAMES[one]} in the code; before, they did not."
+            )
+            for one in new
+            if one not in doubtful
         ]
+        read = many(now.read, "file")
         facts += [
             self._say(
-                f"service.{one}", f"Our rules no longer find {names[one]} in the code; they did before."
+                f"service.{one}",
+                f"Our rules no longer find {_NAMES[one]} in the {read} they read; before, they did.",
             )
-            for one in names
-            if one in before - after
+            for one in lost
+            if one not in kept_on
         ]
-        same = f"The code uses the same outside services as at {self._since}, by our rules."
-        return facts or [self._say("services", same, weight=2)]
+        return _Told([*facts, *self._services_rest(facts, [*doubtful, *kept_on], now, capped=capped)])
 
-    # ---- planned items on the pages
+    async def _services_before(self, *, gone: bool) -> ServicesRead | None:
+        """What our rules of today found at the last check: kept, or read again at that commit."""
+        base = self._base
+        if base.found is not None and base.rules == RULES:
+            return ServicesRead(base.found, 0, base.capped)
+        return None if gone else await self._source.services(base.services.commit)
 
-    async def _planned(self) -> list[Fact]:
-        """Items a page marks as planned ("Soon"), before and after, on the pages that changed."""
-        if self._moves is None or self._base_gone:
-            says = "Whether planned items went live, or back, is not known: the pages were not compared."
-            reason = SheetReason.HISTORY_GONE if self._base_gone else SheetReason.PARTLY_READ
-            return [self._say("planned", says, reason=reason)]
-        pairs: list[tuple[str, str | None]] = [(new, old) for new, old in self._moves.renamed]
-        pairs += [(path, path) for path in self._moves.changed]
-        pairs += [(path, None) for path in self._moves.added]
-        pages = [(new, old) for new, old in pairs if kind_of(new) == "page"]
-        facts: list[Fact] = []
-        for new, old in pages[:MAX_PAGES_READ]:
-            after = await self._source.text(new, self._tip.commit) or ""
-            before = "" if old is None else await self._source.text(old, self._base.commit) or ""
-            facts += self._items(new, before, after)
-        if len(pages) > MAX_PAGES_READ:
+    def _services_rest(
+        self, facts: Sequence[Fact], doubtful: Sequence[str], now: ServicesRead, *, capped: bool
+    ) -> list[Fact]:
+        """What can be said of all the other services: how much was read, or that it is not known."""
+        looked = f"our rules read {many(now.read, 'file')}"
+        if doubtful:
             says = (
-                f"{_many(len(pages) - MAX_PAGES_READ, 'more changed page')} not looked at for planned items."
+                f"Whether the code uses {many(len(doubtful), 'more service')} or fewer now is not known: "
+                f"{looked}, there are more that could tell, and they are not the same ones as before."
             )
-            facts.append(self._say("more.pages", says, reason=SheetReason.TOO_MANY))
-        elif not facts:
-            facts.append(self._say("planned", "No planned item on a page went live, or back.", weight=2))
-        left = len(facts) - MAX_PLANNED
-        more = self._more("planned", left, "change of planned items", "changes of planned items")
-        return [*facts[:MAX_PLANNED], *more]
+            return [self._say("services", says, reason=SheetReason.TOO_MANY)]
+        if facts:
+            return []
+        since = time_text(self._base.services.checked_at)
+        more = ", and there are more that could tell" if capped else ""
+        says = f"The outside services found in the code are the same as at {since}: {looked}{more}."
+        return [self._say("services", says, weight=2)]
 
-    def _items(self, path: str, before: str, after: str) -> Iterable[Fact]:
-        was, is_now = planned_names(site_words(before)), planned_names(site_words(after))
-        for name in was:
-            if name in is_now:
-                continue
-            words = (
-                "is still on its page and no longer marked as planned"
-                if name in after
-                else "is no longer on its page"
+    # ---- planned items
+
+    async def _planned(self) -> _Told:
+        """Items marked as planned ("Soon"), before and after, in every changed file that shows words."""
+        mark = self._base.planned
+        every = await self._diff(mark.commit)
+        if every is None:
+            says = (
+                "Whether planned items went live, or back, is not known: the commit checked before is no "
+                "longer in the repository."
             )
-            yield self._item(path, name, f"An item that was marked as planned {words}.")
-        for name in is_now:
-            if name in was:
-                continue
-            words = "was on its page before without that mark" if name in before else "is new on its page"
-            yield self._item(path, name, f"An item is now marked as planned (not there yet): it {words}.")
+            return _Told([self._say("planned", says, reason=SheetReason.HISTORY_GONE)])
+        pairs = await asyncio.to_thread(word_files, every)
+        files: list[WordFile] = []
+        for new, old in pairs[:MAX_READ]:
+            after = "" if new is None else await self._source.text(new, self._tip.commit)
+            before = "" if old is None else await self._source.text(old, mark.commit)
+            if after is not None and before is not None:
+                files.append(WordFile(new or old or "", before, after, gone=new is None))
+        found = await asyncio.to_thread(planned_changes, files)
+        facts = [
+            self._say(
+                f"planned.{short_id(one.path + chr(0) + one.name)}", one.says,
+                self._quote(QuoteKind.ITEM, one.name), self._quote(QuoteKind.FILE, one.path),
+            )
+            for one in found[:MAX_PLANNED]
+        ]  # fmt: skip
+        left = len(found) - MAX_PLANNED
+        facts += self._more("planned", left, "change of planned items", "changes of planned items")
+        return _Told([*facts, *self._planned_rest(facts, len(pairs), len(pairs) - len(files), mark)])
 
-    def _item(self, path: str, name: str, says: str) -> Fact:
-        quotes = (self._quote(QuoteKind.ITEM, name), self._quote(QuoteKind.FILE, path))
-        return self._say(f"planned.{short_id(path + chr(0) + name)}", says, *quotes)
+    def _planned_rest(self, facts: Sequence[Fact], total: int, unread: int, mark: Mark) -> list[Fact]:
+        since = time_text(mark.checked_at)
+        if unread:
+            says = (
+                f"Whether {'more ' if facts else ''}planned items went live, or back, is not known: {unread} "
+                f"of {many(total, 'changed file')} that can show words to visitors were not read."
+            )
+            return [self._say("planned", says, reason=SheetReason.TOO_MANY)]
+        if facts:
+            return []
+        says = f"No file that can show words to visitors changed since {since}, so no planned item did."
+        if total:
+            read = f"{many(total, 'changed file')} that can show words to visitors, all read"
+            says = f"No planned item went live, or back, since {since}: {read}."
+        return [self._say("planned", says, weight=2)]
 
 
-def _moves(old: Mapping[str, str], new: Mapping[str, str], renames: Mapping[str, str]) -> _Moves:
-    """How two sets of files differ. A rename: the host said so, or one content under one new path."""
-    added, removed = set(new) - set(old), set(old) - set(new)
-    pairs = {to: was for to, was in renames.items() if to in added and was in removed}
-    left_by_blob: dict[str, list[str]] = {}
-    for path in sorted(removed - set(pairs.values())):
-        left_by_blob.setdefault(old[path], []).append(path)
-    for path in sorted(added - set(pairs)):
-        same = left_by_blob.get(new[path], [])
-        if same:
-            pairs[path] = same.pop(0)
-    return _Moves(
-        added=tuple(sorted(added - set(pairs))),
-        changed=tuple(sorted(p for p in set(old) & set(new) if old[p] != new[p])),
-        removed=tuple(sorted(removed - set(pairs.values()))),
-        renamed=tuple(sorted(pairs.items())),
-    )
+def _touched(shown_by: str, touched: frozenset[str]) -> bool:
+    """Whether the file (or, with a ``/`` at the end, anything in the folder) that shows a service changed."""
+    if shown_by.endswith("/"):
+        return any(path.startswith(shown_by) for path in touched)
+    return shown_by in touched
 
 
 __all__ = ["Comparison"]

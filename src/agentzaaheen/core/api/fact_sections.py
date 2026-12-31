@@ -3,23 +3,24 @@
 Nothing is fetched here: the dashboard reads every connected service on its own schedule, and the daily
 summaries keep each day's numbers. Rules:
 
-- **Fine is a claim that needs grounds.** Health is "nothing needs a look" only when every connected
-  source was read and at least one says so itself. One source that could not be read makes the whole
-  health "not known", whatever the others say.
-- A source that only gives numbers says nothing about health, and is said to say nothing.
+- **Fine is a claim that needs grounds.** Only a source's own card can say that all is well, or that
+  something is wrong. One that says neither is counted as saying nothing: no number is ever judged by
+  its label. One source that could not be read makes the whole health "not known", whatever the others say.
 - An old read gives no numbers. A number that is not known is never written as 0.
 - A number stands beside what it was on the newest earlier day it was kept. A total that starts again
-  each month is only compared within its month.
+  each month belongs to the month it was read in, in UTC as the services count it, and is only compared
+  within that month.
 - Labels, titles and sources are our own words. A card's lines and details can hold a branch or an
   address someone chose, so they are quotes.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
+from agentzaaheen.core.api.fact_checkpoint import many
 from agentzaaheen.core.api.fact_standing import OURS, Standing, real_cards, silent, slug, why_unread
 from agentzaaheen.core.api.facts import metric_text
 from agentzaaheen.core.api.running_totals import is_running_total, since_first
@@ -43,15 +44,10 @@ from agentzaaheen.core.store import SummaryRow
 MAX_LINES = 3  # of one card's lines that need a look
 MAX_OPEN = 15  # open pull requests listed
 _FLAGGED = frozenset({Tone.WARN, Tone.ALERT})
-_BAD_COUNT = re.compile(r"\b(?:down|failing)\b", re.IGNORECASE)  # "Checks down", "Failing workflows"
 # Reasons that mean a read failed, not that there is honestly nothing to say (no payments yet).
 _FAILED = ("net.", "source.", "store.", "freshness.", "credential.", "vault.")
 
 HoldsCustomer = Callable[[str], bool]
-
-
-def _many(count: int, one: str, many: str | None = None) -> str:
-    return f"{count} {one if count == 1 else many or one + 's'}"
 
 
 # ---- health
@@ -69,8 +65,10 @@ def health_facts(
     alarms = sum(fact.state is FactState.KNOWN and fact.weight == 0 for fact in each)
     looks = sum(fact.state is FactState.KNOWN and fact.weight == 1 for fact in each)
     cleared = sum(_says_fine(card) for card in real)
-    parts = [f"{_many(alarms, 'source shows', 'sources show')} something urgent"] if alarms else []
-    parts += [f"{_many(looks, 'source shows', 'sources show')} something that needs a look"] if looks else []
+    mute = len(real) - cleared - sum(f.state is not FactState.KNOWN or f.weight < 2 for f in each)
+    quiet = f"{mute} {'does not say whether it is' if mute == 1 else 'do not say whether they are'} well"
+    parts = [f"{many(alarms, 'source shows', 'sources show')} something urgent"] if alarms else []
+    parts += [f"{many(looks, 'source shows', 'sources show')} something that needs a look"] if looks else []
     seen = " and ".join(parts)
     total = len(each) + len(unheard)
     says, state, reason = "", FactState.KNOWN, None
@@ -81,16 +79,18 @@ def health_facts(
         state, reason = FactState.UNKNOWN, SheetReason.PARTLY_READ
         what = "whether more is connected could not be checked"
         if unread:
-            what = f"{unread} of {_many(total, 'source')} could not be read"
+            what = f"{unread} of {many(total, 'source')} could not be read"
         says = f"The project's health is not known: {what}." + (f" Of what was read, {seen}." if seen else "")
     elif seen:
-        says = f"{seen}."
+        says = f"{seen}{f'; {quiet}' if mute else ''}."
+    elif cleared and mute:
+        says = f"{cleared} of {total} connected sources said all is well; {quiet}."
     elif cleared:
-        read = _many(total, "connected source was", "connected sources were")
-        says = f"{read} read: {cleared} of them said all is well, and none shows a problem."
+        read = many(total, "connected source was", "connected sources were")
+        says = f"{read} read, and each said all is well."
     else:
         state, reason = FactState.UNKNOWN, SheetReason.PARTLY_READ
-        says = "The project's health is not known: its sources give numbers only, and none says all is well."
+        says = f"The project's health is not known: {quiet}."
     whole = Fact(id="health.all", section=Section.HEALTH, state=state, says=says, source=OURS,
                  read_at=now, reason=reason, weight=0)  # fmt: skip
     return (whole, *each)
@@ -108,31 +108,25 @@ def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer) -> Fa
         return _unread_card(name, Section.HEALTH, card, "How it is now is not known.")
     lines = [entry for entry in card.entries if entry.tone in _FLAGGED]
     quotes = tuple(quote_of(QuoteKind.LINE, entry.text, holds_customer) for entry in lines[:MAX_LINES])
-    bad = [m for m in card.metrics if _BAD_COUNT.search(m.label) and _above_zero(m)] if not lines else []
     failed = sum(isinstance(m.value, NotKnown) and m.value.reason.startswith(_FAILED) for m in card.metrics)
     weight, state, reason = 2, FactState.KNOWN, None
-    if lines or bad:
-        count = _many(len(lines) or len(bad), "thing needs", "things need")
-        named = f": {', '.join(f'{m.label} {metric_text(_bare(m))}' for m in bad)}" if bad else ""
-        says = f"{card.title}: {count} a look{named}."
-        weight = 0 if any(entry.tone is Tone.ALERT for entry in lines) or bad else 1
+    if lines:
+        listed = f"; the first {MAX_LINES} are quoted" if len(lines) > MAX_LINES else ""
+        says = f"{card.title}: {many(len(lines), 'thing needs', 'things need')} a look{listed}."
+        weight = 0 if any(entry.tone is Tone.ALERT for entry in lines) else 1
     elif failed:
         says = (
-            f"{card.title}: {_many(failed, 'number')} could not be read, so whether it is well is not known."
+            f"{card.title}: {many(failed, 'number')} could not be read, so whether it is well is not known."
         )
         weight, state, reason = 0, FactState.UNKNOWN, SheetReason.PARTLY_READ
     elif _says_fine(card):
-        says = f"{card.title}: it was read, and nothing in it needs a look."
+        says = f"{card.title}: it was read, and it says all is well."
     else:
-        says = f"{card.title}: it was read; it gives numbers only and does not say whether all is well."
+        says = f"{card.title}: it was read, and does not say whether it is well: look at its numbers."
     return Fact.model_validate(
         {"id": name, "section": Section.HEALTH, "state": state, "says": says, "source": card.source,
          "read_at": card.last_success_at or now, "reason": reason, "quotes": quotes, "weight": weight}
     )  # fmt: skip
-
-
-def _above_zero(metric: Metric) -> bool:
-    return isinstance(metric.value, Count) and metric.value.value > 0
 
 
 def _unread_card(name: str, section: Section, card: Card, then: str) -> Fact:
@@ -176,7 +170,7 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
             name = f"numbers.{slug(card.id)}.{slug(metric.label)}"
             if name not in names:  # a card says each number once; a second one is never guessed apart
                 names.add(name)
-                facts.append(_number(name, card, metric, kept, day, now, holds_customer))
+                facts.append(_number(name, card, metric, kept, now, holds_customer))
     for one in silent(found, cards):
         says = f"The numbers of {one.service.name} are not known: it could not be read. That is not zero."
         facts.append(_note(f"numbers.{slug(one.service.id)}", says, one.code or SheetReason.PARTLY_READ))
@@ -209,8 +203,7 @@ def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before,
     name: str,
     card: Card,
     metric: Metric,
-    kept: Sequence[tuple[date, Mapping[tuple[str, str], Metric]]],
-    day: date,
+    kept: Sequence[_Day],
     now: datetime,
     holds_customer: HoldsCustomer,
 ) -> Fact:
@@ -219,8 +212,9 @@ def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before,
         return Fact(id=name, section=Section.NUMBERS, state=FactState.UNKNOWN, source=card.source,
                     says=f"{label}: not known. That is not zero.", reason=metric.value.reason)  # fmt: skip
     amount, unit = _amount(metric)
-    # "This month" is told in our words, from the first of the month; any other detail is quoted.
-    said = since_first(metric, day)
+    read_at = card.last_success_at or now
+    # "This month" is told in our words, from the first of the month it was read in; other details are quoted.
+    said = since_first(metric, read_at.astimezone(UTC).date())
     detail = metric.detail if metric.detail and not said else None
     quotes: tuple[Quote, ...] = ()
     if detail is not None:
@@ -231,11 +225,11 @@ def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before,
         state=FactState.KNOWN,
         says=f"{label}{said}",
         source=card.source,
-        read_at=card.last_success_at or now,
+        read_at=read_at,
         value=metric_text(_bare(metric))[:MAX_VALUE],
         amount=amount,
         unit=unit,
-        earlier=_earlier(card.id, metric, unit, kept, day),
+        earlier=_earlier(card.id, metric, unit, kept, read_at),
         quotes=quotes,
     )
 
@@ -251,35 +245,47 @@ def _amount(metric: Metric) -> tuple[int, str]:
     raise TypeError("a number that is not known has no amount")
 
 
-def _kept(rows: Sequence[SummaryRow], day: date) -> list[tuple[date, Mapping[tuple[str, str], Metric]]]:
-    """Each earlier day's known numbers by card and label, newest first."""
-    days: list[tuple[date, Mapping[tuple[str, str], Metric]]] = []
+@dataclass(frozen=True)
+class _Day:
+    """One earlier day's known numbers, by card and label, and when its summary was made."""
+
+    day: date
+    made_at: datetime
+    numbers: Mapping[tuple[str, str], Metric]
+
+
+def _kept(rows: Sequence[SummaryRow], day: date) -> list[_Day]:
+    """The days before ``day`` that can still be read, newest first."""
+    days: list[_Day] = []
     for row in sorted((r for r in rows if r.day < day), key=lambda r: r.day, reverse=True):
         summary = read_summary(row.facts)
         if summary is not None:
             numbers = {(s.card, m.label): m for s in summary.sources for m in s.metrics}
-            days.append((row.day, {k: m for k, m in numbers.items() if not isinstance(m.value, NotKnown)}))
+            known = {k: m for k, m in numbers.items() if not isinstance(m.value, NotKnown)}
+            days.append(_Day(row.day, row.made_at, known))
     return days
 
 
-def _earlier(
-    card: str,
-    metric: Metric,
-    unit: str,
-    kept: Sequence[tuple[date, Mapping[tuple[str, str], Metric]]],
-    day: date,
-) -> Earlier | None:
+def _earlier(card: str, metric: Metric, unit: str, kept: Sequence[_Day], read_at: datetime) -> Earlier | None:
     """The newest earlier day's value in the same unit; a month's running total within its month only."""
-    for before, numbers in kept:
-        old = numbers.get((card, metric.label))
+    for before in kept:
+        old = before.numbers.get((card, metric.label))
         if old is None:
             continue
         amount, old_unit = _amount(old)
-        other_month = (before.year, before.month) != (day.year, day.month)
-        if old_unit != unit or (other_month and is_running_total(metric)):
+        if old_unit != unit or (is_running_total(metric) and not _same_month(before.made_at, read_at)):
             return None
-        return Earlier(day=before, value=metric_text(_bare(old))[:MAX_VALUE], amount=amount)
+        return Earlier(day=before.day, value=metric_text(_bare(old))[:MAX_VALUE], amount=amount)
     return None
+
+
+def _same_month(made_at: datetime, read_at: datetime) -> bool:
+    """Whether a summary's numbers were surely read in the month of ``read_at``, in UTC.
+
+    One made on the 1st may hold numbers read just before midnight, so it is never taken for certain.
+    """
+    made, read = made_at.astimezone(UTC), read_at.astimezone(UTC)
+    return made.day > 1 and (made.year, made.month) == (read.year, read.month)
 
 
 # ---- open work
@@ -322,7 +328,7 @@ def _open_pulls(pulls: OpenPulls | str | None, now: datetime, holds_customer: Ho
     left = len(pulls.listed) - MAX_OPEN
     more = f"; the {MAX_OPEN} last updated are listed" if left > 0 or pulls.more else ""
     at_least = "At least " if pulls.more else ""
-    count = _many(len(pulls.listed), "pull request is", "pull requests are")
+    count = many(len(pulls.listed), "pull request is", "pull requests are")
     facts = [_open("open.pulls", f"{at_least}{count} open{more}.", code, now)]
     for pull in pulls.listed[:MAX_OPEN]:
         draft = " as a draft" if pull.draft else ""

@@ -2335,19 +2335,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "fact_sheet_made": LogEvent(
         "info",
         what="Made the {workspace} project's fact sheet: {entries} facts, {unread} of them not known or old.",
-        why="Code collects each project's facts about once an hour, until the day's sheet is first used.",
+        why="Code collects each project's facts about once an hour, whether or not anyone reads them.",
     ),
     "fact_sheet_used": LogEvent(
         "info",
-        what="Handed out the {workspace} project's fact sheet of today ({entries} facts).",
-        why="An agent or the Board asked for it. From its first use it stays the same for the whole day, so "
-        "everyone works from the same facts.",
+        what="Handed out a fact sheet of the {workspace} project ({entries} facts).",
+        why="An agent is about to work. A sheet that was handed out never changes, and all agents of one "
+        "night are given the same one, so everyone works from the same facts.",
     ),
     "fact_sheet_failed": LogEvent(
         "warning",
         what="The {workspace} project's fact sheet could not be made or read in full: {said}",
         explains="code",
-        next="It is tried again within minutes. Until then the last sheet stays, with the time it was made.",
+        next="It is tried again, each time after a longer wait. The last sheet stays, with the time it was "
+        "made.",
     ),
     "fact_sheet_source_unread": LogEvent(
         "warning",
@@ -2367,7 +2368,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "warning",
         what="The {workspace} project's fact sheet could not be made.",
         why="It stopped with an unexpected {kind} error.",
-        next="The other projects' sheets are made as usual. If it keeps happening, tell Claude.",
+        next="The other projects' sheets are made as usual, and this one is tried again, each time after a "
+        "longer wait. If it keeps happening, tell Claude.",
+    ),
+    "fact_sheet_row_odd": LogEvent(
+        "warning",
+        what="The job card of the role {role} asks for a fact sheet in words we do not know ({count} odd).",
+        why='Its "Fact sheet" row is misspelt, or names a part that does not exist.',
+        next="Write the row as | **Fact sheet** | changes, health | with any of: changes, health, numbers, "
+        "connected, open, all, none, public. Until then the role gets what its tools are about.",
+    ),
+    "fact_sheet_kept": LogEvent(
+        "info",
+        what="Kept the earlier fact sheet of the {workspace} project instead of a newer one.",
+        why="The newer one knew less: something could not be read just now, and it showed no new problem.",
+        next="It is tried again in 15 minutes.",
     ),
     "fact_sheets_removed": LogEvent(
         "info",

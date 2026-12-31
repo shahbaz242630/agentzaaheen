@@ -22,7 +22,6 @@ from typing import Literal, Protocol
 from agentzaaheen.core.sdk.code_review import OpenPulls
 from agentzaaheen.core.sdk.docs import is_doc
 from agentzaaheen.core.sdk.repo_files import is_plain_path, is_secret_path, pick_documents
-from agentzaaheen.core.sdk.repo_profile import Provider
 
 FileKind = Literal["document", "page"]
 # ahead: only new commits on top. rewritten: the main branch no longer holds the earlier commit.
@@ -32,6 +31,12 @@ _PAGE_SUFFIXES = frozenset(
     {".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte", ".astro", ".html", ".md", ".mdx"}
 )
 _MARKUP = frozenset({".vue", ".svelte", ".astro", ".html", ".tsx", ".jsx"})
+_SHOWS = frozenset({".vue", ".svelte", ".astro", ".html", ".tsx", ".jsx", ".ts", ".js"})
+_NOT_SHOWN = re.compile(
+    r"(?:^|[-_./])(?:tests?|__tests__|specs?|stories|e2e|mocks?|fixtures?|dist|build|vendor|node_modules)"
+    r"(?:[-_./]|$)",
+    re.IGNORECASE,
+)
 # Frameworks that name the file of a page: Next.js "app/pricing/page.tsx", SvelteKit "routes/+page.svelte".
 _NAMED_PAGE = re.compile(r"(?:^|/)(?:app/(?:.+/)?page|routes/(?:.+/)?\+page)\.\w+$", re.IGNORECASE)
 _PAGES_FOLDER = re.compile(r"(?:^|/)(?:pages|views|screens)/", re.IGNORECASE)
@@ -74,13 +79,27 @@ class MergedPull:
 class RepoHistory:
     """The commits between two, oldest first. ``total`` counts them all, listed or not.
 
-    ``renames``: new path to old path, as far as the host said so.
+    ``renames``: new path to old path, as far as the host said so. When there are more than are listed,
+    the ones left out are in the middle: the oldest and the newest are always looked at.
     """
 
     moved: Moved
     commits: tuple[RepoCommit, ...]
     total: int
     renames: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ServicesRead:
+    """The outside services our rules found at one commit, each with the files that show it.
+
+    ``read``: how many files' text was looked at. ``capped``: more files could tell than were read, so a
+    service that is not in ``found`` may still be used.
+    """
+
+    found: Mapping[str, tuple[str, ...]]
+    read: int
+    capped: bool
 
 
 class ChangeSource(Protocol):
@@ -98,8 +117,8 @@ class ChangeSource(Protocol):
         """Pull requests merged into ``branch``, the last updated first (one page)."""
         ...
 
-    async def pull_of(self, commit: str) -> MergedPull | None:
-        """The merged pull request a commit came with; ``None``: it came without one."""
+    async def pull_of(self, commit: str, branch: str) -> MergedPull | None:
+        """The pull request merged into ``branch`` that a commit came with; ``None``: there is none."""
         ...
 
     async def files(self, commit: str) -> Mapping[str, str] | None:
@@ -110,8 +129,8 @@ class ChangeSource(Protocol):
         """One file's text at ``commit``; ``None`` if it is not text."""
         ...
 
-    async def services(self, tip: RepoTip, now: datetime) -> Sequence[Provider]:
-        """The outside services our rules find in the code at ``tip``."""
+    async def services(self, commit: str) -> ServicesRead:
+        """The outside services our rules find in the code at ``commit``."""
         ...
 
     async def open_pulls(self) -> OpenPulls:
@@ -146,6 +165,20 @@ def kind_of(path: str, wanted: Sequence[str] = ()) -> FileKind | None:
     return "document" if (approved and is_doc(path)) or pick_documents([path]) else None
 
 
+def shows_words(path: str) -> bool:
+    """Whether the file is code that can put words before a visitor: a page, a part of one, or its data.
+
+    Wider than a page on purpose: a "Soon" badge often stands in a component that several pages share.
+    """
+    file = PurePosixPath(path)
+    return (
+        is_plain_path(path)
+        and not is_secret_path(path)
+        and file.suffix.lower() in _SHOWS
+        and not _NOT_SHOWN.search(path)
+    )
+
+
 def _is_page(path: str) -> bool:
     file = PurePosixPath(path)
     if file.suffix.lower() not in _PAGE_SUFFIXES or file.name.startswith("_") or _NOT_PAGE.search(path):
@@ -164,7 +197,9 @@ __all__ = [
     "RepoCommit",
     "RepoHistory",
     "RepoTip",
+    "ServicesRead",
     "file_fact_id",
     "kind_of",
     "short_id",
+    "shows_words",
 ]

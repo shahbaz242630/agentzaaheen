@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -105,20 +106,22 @@ def test_a_commit_that_goes_away_between_two_pages_is_an_error() -> None:
 
 
 def test_only_merged_pull_requests_count() -> None:
-    merged = {"number": 2, "title": "Two\nlines", "merged_at": AT, "merge_commit_sha": B}
-    closed = {"number": 1, "title": "Never", "merged_at": None, "merge_commit_sha": C}
+    main = {"ref": "main"}
+    merged = {"number": 2, "title": "Two\nlines", "merged_at": AT, "merge_commit_sha": B, "base": main}
+    closed = {"number": 1, "title": "Never", "merged_at": None, "merge_commit_sha": C, "base": main}
+    side = merged | {"number": 4, "base": {"ref": "side"}}
     odd = merged | {"number": 3, "merge_commit_sha": None}
     table = {
-        "/pulls": [closed, merged, odd],
-        f"/commits/{B}/pulls": [closed, merged],
+        "/pulls": [closed, side, merged, odd],
+        f"/commits/{B}/pulls": [closed, side, merged],
         f"/commits/{C}/pulls": [],
     }
     found = ask(table, lambda g: g.merged("main"))
     assert [(p.number, p.title, p.commit) for p in found] == [(2, "Two", B), (3, "Two", None)]
-    pull = ask(table, lambda g: g.pull_of(B))
+    pull = ask(table, lambda g: g.pull_of(B, "main"))
     assert pull is not None
     assert (pull.number, pull.merged_at) == (2, datetime(2026, 12, 1, 8, 0, tzinfo=UTC))
-    assert ask(table, lambda g: g.pull_of(C)) is None
+    assert ask(table, lambda g: g.pull_of(C, "main")) is None
     with pytest.raises(SourceError) as caught:
         ask({"/pulls": refused(503, SourceErrorCode.UNAVAILABLE)}, lambda g: g.merged("main"))
     assert caught.value.operation == "GET /repos/owner/shop/pulls"
@@ -161,3 +164,19 @@ def test_only_owner_and_name_make_a_repository(repo: str) -> None:
 def test_a_commit_is_named_by_its_full_id() -> None:
     with pytest.raises(ValueError, match="full id"):
         ask({}, lambda g: g.files("main"))
+
+
+def test_whether_more_files_could_tell_of_a_service_than_were_read() -> None:
+    def tree(*paths: str, size: int = 10) -> dict[str, Any]:
+        entries = [{"path": p, "type": "blob", "size": size, "sha": A} for p in paths]
+        return {"truncated": False, "tree": entries}
+
+    text = {"encoding": "base64", "content": base64.b64encode(b"https://api.openai.com").decode()}
+    few = ask({f"/git/trees/{A}": tree("src/api.ts"), "/contents/src/api.ts": text}, lambda g: g.services(A))
+    assert (few.found, few.read, few.capped) == ({"openai": ("src/api.ts",)}, 1, False)
+    odd = {f"/git/trees/{A}": tree("src/api.ts"), "/contents/src/api.ts": text | {"content": "/w=="}}
+    assert ask(odd, lambda g: g.services(A)).capped  # not text: it could not be looked at
+    big = ask({f"/git/trees/{A}": tree("src/api.ts", size=10**6)}, lambda g: g.services(A))
+    assert (big.read, big.capped) == (0, True)
+    with pytest.raises(SourceError):
+        ask({f"/git/trees/{A}": refused(404)}, lambda g: g.services(A))

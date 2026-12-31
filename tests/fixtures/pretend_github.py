@@ -69,7 +69,13 @@ class PretendGitHub:
         return self.head
 
     def merge(
-        self, number: int, changes: Mapping[str, str | None], title: str, *, how: str = "squash"
+        self,
+        number: int,
+        changes: Mapping[str, str | None],
+        title: str,
+        *,
+        how: str = "squash",
+        into: str | None = None,
     ) -> str:
         """A merged pull request: squashed into one commit, or with a merge commit over its own two."""
         if how == "squash":
@@ -81,14 +87,16 @@ class PretendGitHub:
             sha = self.head = self._made(files, f"Merge pull request #{number}", (self.head, second))
         self.pulls.append(
             {"number": number, "title": title, "state": "closed", "merge_commit_sha": sha,
-             "merged_at": self.commits[sha].at.isoformat(), "updated_at": self.commits[sha].at.isoformat()}
+             "merged_at": self.commits[sha].at.isoformat(), "updated_at": self.commits[sha].at.isoformat(),
+             "base": {"ref": into or self.branch}}
         )  # fmt: skip
         return sha
 
     def open_pull(self, number: int, title: str, *, draft: bool = False) -> None:
         at = self.start.isoformat()
         self.pulls.append({"number": number, "title": title, "state": "open", "draft": draft,
-                           "merged_at": None, "updated_at": at, "merge_commit_sha": None})  # fmt: skip
+                           "merged_at": None, "updated_at": at, "merge_commit_sha": None,
+                           "base": {"ref": self.branch}})  # fmt: skip
 
     def rewrite(self, changes: Mapping[str, str | None], title: str, *, onto: str) -> str:
         """A force-push: the main branch starts again from ``onto``."""

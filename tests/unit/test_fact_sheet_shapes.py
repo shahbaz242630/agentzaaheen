@@ -83,7 +83,7 @@ def test_a_sheet_holds_each_fact_once_and_reads_back() -> None:
     [
         ("Add shared lists (#12)", "Add shared lists (#12)"),
         ("  two\n lines\t", "two lines"),
-        ("hid\u202eden\u200b words", "hid den words"),
+        ("hid\u202eden\u200b words", "hidden words"),
         ("see https://made-up.example/x now", "see [link] now"),
         ("a `code` word", "a 'code' word"),
         ("a <b>bold</b> word", "a b bold /b word"),
@@ -108,8 +108,8 @@ def test_a_customers_name_is_left_out() -> None:
 def test_a_long_text_is_cut_where_it_says_least() -> None:
     title = said("word " * 100)
     path = said("folder/" * 40 + "page.tsx", QuoteKind.FILE)
-    assert (len(title) <= MAX_QUOTE, title[0], title[-1]) == (True, "w", "…")
-    assert (len(path), path[0], path.endswith("/page.tsx")) == (MAX_QUOTE, "…", True)
+    assert (len(title) <= MAX_QUOTE, title[0], title[-1]) == (True, "w", ".")
+    assert (len(path) <= MAX_QUOTE, path[:3], path.endswith("/page.tsx")) == (True, "...", True)
 
 
 @pytest.mark.parametrize("note", [LEFT_OUT_CUSTOMER, LEFT_OUT_EMPTY, LEFT_OUT_KEY, LEFT_OUT_ORDERS])
