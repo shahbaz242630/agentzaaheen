@@ -165,7 +165,7 @@ async def ask(  # noqa: PLR0913  # the database, the vault, which host, the mess
         await db.close()
 
 
-async def database_url(
+async def _database(
     bundle: bool, prepare: Prepare, set_up: SetUp, environ: Mapping[str, str] | None, secret_file: Path
 ) -> SecretStr | None:
     """The database's URL: the bundle's (from its own secret) or the laptop's."""
@@ -233,7 +233,7 @@ def main(  # noqa: PLR0911, PLR0913  # one return per refusal; the outside world
         print("chat-probe: the vault cannot open the host's key.")
         return 1
     try:
-        url = asyncio.run(database_url(ns.bundle, prepare, set_up, environ, secret_file))
+        url = asyncio.run(_database(ns.bundle, prepare, set_up, environ, secret_file))
     except bundle_start.NotReadyError as exc:
         print(f"chat-probe: not started: {exc}.")
         return 1

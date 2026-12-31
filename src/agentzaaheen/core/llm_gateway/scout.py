@@ -55,7 +55,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -73,10 +73,17 @@ from agentzaaheen.core.llm_gateway.scout_brief import (
     check_brief,
     tell,
 )
-from agentzaaheen.core.llm_gateway.scout_planned import says_it_works
+from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
 from agentzaaheen.core.llm_gateway.scout_sources import Sources, product_files, suggested_services
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
-from agentzaaheen.core.sdk import Language, RepoBundle, RepoFile, RepoProfile, pick_documents
+from agentzaaheen.core.sdk import (
+    Language,
+    ProviderCategory,
+    RepoBundle,
+    RepoFile,
+    RepoProfile,
+    pick_documents,
+)
 from agentzaaheen.core.sdk.repo_files import MAX_DOCUMENTS
 
 MAX_LISTING_CHARS = 7000  # characters of that list (about 2k tokens)
@@ -286,10 +293,10 @@ def scout_messages(
         listing += f"\n(... {len(bundle.paths) - len(shown)} more paths not shown)"
     product = product_files(bundle)
     other = [f for f in bundle.files if f not in product]
-    planned = "; ".join(
-        dict.fromkeys(plain_text(name, 80) for name, _, _ in Sources(bundle, profile).planned)
+    planned = "; ".join(p.shown for p in Sources(bundle, profile).planned)
+    signs = "\n".join(
+        f"- {s.name}: {s.words}. Files: {', '.join(s.files)}" for s in work_signs(bundle.paths, profile)
     )
-    signs = "\n".join(f"- {s.name}: {s.words}. Files: {', '.join(s.files)}" for s in work_signs(bundle.paths))
     repository = _clean(
         f"Signs of work:\n{signs or 'none found'}\n\nPaths:\n{listing}\n\nOther files:\n{_files(other)}\n\n"
         f"Product texts (quote only from these):\n{_files(product)}\n\n"
@@ -319,17 +326,26 @@ class WorkSign:
     files: tuple[str, ...]
 
 
-def work_signs(paths: Sequence[str]) -> list[WorkSign]:
+def work_signs(paths: Sequence[str], profile: RepoProfile | None = None) -> list[WorkSign]:
     """What the file names say about the work a project brings, each with a few files that show it.
 
     Code finds them, so a small model need not search hundreds of paths. Documents never count (as
-    in :func:`check_answer`), and a test file only when nothing else shows it.
+    in :func:`check_answer`), and a test file only when nothing else shows it. A payment provider code
+    found in use (``profile``) shows that the project sells, whatever its files are called.
     """
+    pays = [
+        reason.partition(": ")[0]
+        for provider in (profile.providers if profile is not None else ())
+        if provider.category is ProviderCategory.PAYMENTS
+        for reason in provider.evidence
+    ]
+    paying = [p for p in dict.fromkeys(pays) if p in set(paths)]
     usable = [p for p in paths if not _is_doc(p)]
     ordered = sorted(usable, key=lambda p: (_TEST_FILE.search(p) is not None, p.count("/"), p.lower()))
     found = (
-        WorkSign(name, words, tuple([p for p in ordered if pattern.search(p)][:_MAX_SIGN_FILES]))
+        WorkSign(name, words, tuple(dict.fromkeys(files))[:_MAX_SIGN_FILES])
         for name, words, pattern in _SIGNS
+        for files in [[*(paying if name == "sells" else ()), *(p for p in ordered if pattern.search(p))]]
     )
     return [sign for sign in found if sign.files]
 
@@ -346,12 +362,14 @@ def _shown(paths: Sequence[str]) -> list[str]:
     return shown
 
 
-def answer_schema(roles: Sequence[RoleBrief], paths: Sequence[str]) -> dict[str, object]:
+def answer_schema(
+    roles: Sequence[RoleBrief], paths: Sequence[str], profile: RepoProfile | None = None
+) -> dict[str, object]:
     """The answer's JSON Schema (:data:`ANSWER_FORMAT`), with these roles and these files' signs only."""
     files = _texts(MAX_PATH, ASKED_FILES)
     role = _object_schema(
         role={"type": "string", "enum": [r.id for r in roles]},
-        sign={"type": "string", "enum": [*(s.name for s in work_signs(paths)), TEAM, NO_SIGN]},
+        sign={"type": "string", "enum": [*(s.name for s in work_signs(paths, profile)), TEAM, NO_SIGN]},
         reason=_text_schema(ASKED_REASON),
     )
     provider = _object_schema(name=_text_schema(60), files=files)
@@ -396,11 +414,21 @@ class ReadAnswer:
     report: ScoutReport
     faults: tuple[Fault, ...]
     tell: str | None
+    role_notes: tuple[str, ...] = ()  # the report's notes that are about its roles
 
     @property
-    def worth(self) -> tuple[int, int]:
-        """How much of the brief has a source: its parts, then its claims."""
-        return len({c.part for c in self.report.claims}), len(self.report.claims)
+    def worth(self) -> tuple[bool, int, int]:
+        """How much of the brief has a source: first what the product is, then its parts and claims."""
+        parts = {c.part for c in self.report.claims}
+        return "what" in parts, len(parts), len(self.report.claims)
+
+    def with_roles_of(self, other: ReadAnswer) -> ScoutReport:
+        """This report; with the other's advice on the roles when that one reviewed more of them."""
+        if len(other.report.roles) <= len(self.report.roles):
+            return self.report
+        own_notes = [n for n in self.report.notes if n not in self.role_notes]
+        advice = {"roles": other.report.roles, "not_reviewed": other.report.not_reviewed}
+        return self.report.model_copy(update=advice | {"notes": (*other.role_notes, *own_notes)})
 
 
 def check_answer(
@@ -418,10 +446,31 @@ def read_answer(
     given = data.get("roles")
     if not isinstance(given, list):
         raise ScoutError("scout.bad_answer")
-    library = {r.id: r for r in roles}
-    signs = {s.name: s.files for s in work_signs(bundle.paths)}
     sources = Sources(bundle, profile)
     brief = check_brief(data.get("brief"), sources, profile)
+    signs = {s.name: s.files for s in work_signs(bundle.paths, profile)}
+    advice, role_notes = _advice(given, roles, signs, lambda r: _against_facts(r, brief.planned, sources))
+    report = ScoutReport(
+        summary=plain_text(brief.said("what"), MAX_SUMMARY),
+        roles=advice,
+        not_reviewed=tuple(r.id for r in roles if all(a.role_id != r.id for a in advice)),
+        suggested_providers=_providers(data.get("extra_providers"), bundle, profile),
+        notes=(*role_notes, *brief.notes),
+        brief=brief.text,
+        claims=brief.claims,
+        documents=pick_documents(bundle.paths),
+    )
+    return ReadAnswer(report, brief.faults, None if sources.empty else tell(brief.faults), role_notes)
+
+
+def _advice(
+    given: Sequence[object],
+    roles: Sequence[RoleBrief],
+    signs: Mapping[str, tuple[str, ...]],
+    against_facts: Callable[[str], bool],
+) -> tuple[tuple[RoleAdvice, ...], tuple[str, ...]]:
+    """The checked advice in the library's order, and what code changed in it."""
+    library = {r.id: r for r in roles}
     advice: dict[str, RoleAdvice] = {}
     leaders: list[str] = []
     rewritten: list[str] = []
@@ -438,35 +487,24 @@ def read_answer(
         if checked is None:
             broken += 1
         elif role_id not in advice:
-            if checked.reason == item.get("reason") and _against_facts(
-                checked.reason, brief.planned, sources
-            ):
-                own = _own_reason(item.get("sign"), library[role_id], signs)
-                checked = checked.model_copy(update={"reason": own})
+            # Only the model's own words: code may have written the reason already.
+            own = checked.reason == plain_text(str(item.get("reason")), MAX_REASON)
+            if own and against_facts(checked.reason):
+                reason = _own_reason(item.get("sign"), library[role_id], signs)
+                checked = checked.model_copy(update={"reason": reason})
                 rewritten.append(checked.title)
             advice[role_id] = checked
             if not checked.files and (item.get("sign") == TEAM or TEAM in _ALWAYS.get(role_id, ())):
                 leaders.append(role_id)
     _lead(advice, leaders)
     ordered = tuple(advice[r.id] for r in roles if r.id in advice)
-    report = ScoutReport(
-        summary=plain_text(brief.said("what"), MAX_SUMMARY),
-        roles=ordered,
-        not_reviewed=tuple(r.id for r in roles if r.id not in advice),
-        suggested_providers=_providers(data.get("extra_providers"), bundle, profile),
-        notes=(*_notes(ordered, unknown, broken, rewritten), *brief.notes),
-        brief=brief.text,
-        claims=brief.claims,
-        documents=pick_documents(bundle.paths),
-    )
-    again = bool(brief.faults) and not sources.empty
-    return ReadAnswer(report, brief.faults, tell(brief.faults) if again else None)
+    return ordered, _notes(ordered, unknown, broken, rewritten)
 
 
-def _against_facts(reason: str, planned: Sequence[str], sources: Sources) -> bool:
+def _against_facts(reason: str, planned: Sequence[PlannedName], sources: Sources) -> bool:
     """Whether a role's reason says that a planned thing works, or names a service code did not find."""
     return sources.service_not_found(reason) is not None or any(
-        says_it_works(name, reason, will_is_later=False) for name in planned
+        name.said_in(reason) == "works" for name in planned
     )
 
 

@@ -1,16 +1,19 @@
 """The project's draft brief: every claim with the words it was read from, and code's own facts.
 
-The model gives each claim as ``{"quote": ..., "text": ...}``. A claim stays
-only if code finds its quote (:mod:`.scout_sources`) and it does not go
-against what code knows: a planned thing said to work (:mod:`.scout_planned`),
-a service, number or name that is nowhere. A claim that fails is left out
-whole, so no sentence is ever cut in two and nothing is made up in its place.
-A part with no claim left says so in the brief.
+The model gives each claim as ``{"quote": ..., "text": ...}``. Code takes one
+out **only on hard evidence**: its quote is not in the text the scout was
+shown, or it says that a planned thing works (by its name, or read from a line
+that is planned). It goes out whole, so no sentence is cut in two and nothing
+is made up in its place. A part with no claim left says so in the brief.
+
+What code only suspects stays, with the reason in the claim's ``check``: the
+owner sees it beside the quote and decides. Code reads no language, so it must
+not decide by guesses about one.
 
 What is planned is code's to say where it can: the marks on the website and
-the "Roadmap" lists in documents are always in the brief, the same on every
-run. The model may add a planned thing only with a quote that says it is not
-there yet.
+the planned items in documents are in the brief on every run. Where one
+document lists a thing as working and another as planned, the brief says that
+instead of choosing.
 
 :func:`check_brief` also says what was wrong, so that the model can be asked
 once more (:class:`Fault`).
@@ -24,16 +27,18 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentzaaheen.core.llm_gateway.scout_planned import name_key, names_it, says_it_works
-from agentzaaheen.core.llm_gateway.scout_sources import Place, Sources
+from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
+from agentzaaheen.core.llm_gateway.scout_sources import BOTH, Place, Planned, Sources, safe_name
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
 from agentzaaheen.core.sdk import RepoProfile, contains_secret
+from agentzaaheen.core.sdk.doc_status import Status
 
 Part = Literal["what", "problem", "who", "does", "planned"]
 MAX_BRIEF = 2_500  # the whole brief, code's facts included
 MAX_CLAIMS: dict[Part, int] = {"what": 3, "problem": 2, "who": 2, "does": 6, "planned": 6}
 MAX_CLAIM: dict[Part, int] = {"what": 170, "problem": 150, "who": 150, "does": 120, "planned": 80}
 MAX_QUOTE = 100  # characters: enough to find the place, short enough for the longest answer
+MAX_CHECK = 300
 MAX_ALL_CLAIMS = sum(MAX_CLAIMS.values())
 _LEAD: dict[Part, str] = {
     "what": "What it is:",
@@ -41,8 +46,10 @@ _LEAD: dict[Part, str] = {
     "who": "Who it is for:",
     "does": "What it does:",
 }
+PLANNED_LEAD = "Coming, not available yet:"  # the lines under it are the repository's words
 NOT_FOUND = "I could not find this in the project's documents or website."
-Why = Literal["unsourced", "planned", "unknown", "service", "missing"]
+Why = Literal["unsourced", "planned", "perhaps", "missing", "secret"]
+_ASK_FOR = frozenset({"unsourced", "planned", "perhaps", "missing"})
 
 
 class BriefClaim(BaseModel):
@@ -54,12 +61,14 @@ class BriefClaim(BaseModel):
     text: str = Field(max_length=max(MAX_CLAIM.values()))
     file: str = Field(max_length=400)
     quote: str = Field(max_length=MAX_QUOTE)
+    check: str = Field(default="", max_length=MAX_CHECK)  # why a person should look at it; empty: nothing
 
 
 @dataclass(frozen=True)
 class Fault:
-    """Why a claim was left out: where it stood (``brief.does, item 2``) and what it named, if anything.
+    """What is wrong with a claim: where it stood (``brief.does, item 2``) and what it named, if anything.
 
+    ``perhaps``: the claim stays, but it may speak of a planned thing, so the model is asked again.
     ``named`` holds words from the repository or the model, so it is untrusted.
     """
 
@@ -76,40 +85,46 @@ class CheckedBrief:
     claims: tuple[BriefClaim, ...]
     notes: tuple[str, ...]
     faults: tuple[Fault, ...]
-    planned: tuple[str, ...]  # names that no other text may say work
+    planned: tuple[PlannedName, ...]  # what no other text may say works
 
     def said(self, part: Part) -> str:
         """The part as one text; it says so when nothing was found."""
-        return " ".join(_sentence(c.text) for c in self.claims if c.part == part) or NOT_FOUND
+        return _joined([c for c in self.claims if c.part == part]) or NOT_FOUND
 
 
 def check_brief(given: object, sources: Sources, profile: RepoProfile | None) -> CheckedBrief:
     """The model's claims checked by code, with code's own facts added."""
     parts = given if isinstance(given, dict) else {}
-    marked = [name for name, _, _ in sources.planned]
-    does, faults = _claims("does", parts.get("does"), sources, marked)
-    planned = _planned(parts.get("planned"), sources, does)
-    names = tuple(dict.fromkeys([*marked, *(c.text for c in planned)]))
     kept: list[BriefClaim] = []
-    for part in ("what", "problem", "who"):
-        good, bad = _claims(part, parts.get(part), sources, names)
+    faults: list[Fault] = []
+    for part in ("what", "problem", "who", "does"):
+        good, bad = _claims(part, parts.get(part), sources)
         kept += good
         faults += bad
-    claims = (*kept, *does, *planned)
+    does = [c for c in kept if c.part == "does"]
+    planned = _planned(parts.get("planned"), sources, does)
+    claims = (*kept, *planned)
     if not any(c.part == "what" for c in kept) and not any(f.where.startswith("brief.what") for f in faults):
         faults.append(Fault("brief.what", "missing"))
-    text = _text_of(claims, profile)
-    if contains_secret("\n".join([text, *(c.quote for c in claims)])):
-        note = "The brief held something that looks like a key or password, so it was dropped."
-        return CheckedBrief("", (), (note,), tuple(faults), names)
-    return CheckedBrief(text, claims, _notes(faults, sources), tuple(faults), names)
+    names = tuple(p.name for p in sources.planned if not p.conflict)
+    return CheckedBrief(
+        _text_of(claims, profile, sources.more_planned + max(len(sources.planned) - len(planned), 0)),
+        claims,
+        _notes(claims, faults, sources),
+        tuple(faults),
+        names,
+    )
 
 
-def tell(faults: Sequence[Fault]) -> str:
-    """The faults in plain words for the model, the most telling first. What they name stays untrusted."""
-    lines = []
-    for fault in sorted(faults, key=lambda f: f.why == "missing")[:8]:
-        lines.append(f"{fault.where}: {_TELLS[fault.why]}{_named(fault.named)}.")
+def tell(faults: Sequence[Fault]) -> str | None:
+    """The faults in plain words for the model; ``None`` when there is nothing to ask again."""
+    asked = [f for f in faults if f.why in _ASK_FOR]
+    if not asked:
+        return None
+    lines = [
+        f"{fault.where}: {_TELLS[fault.why]}{_named(fault.named)}."
+        for fault in sorted(asked, key=lambda f: f.why == "perhaps")[:8]
+    ]
     return (
         "some of what it says is not backed by the product texts. " + " ".join(lines) + " Correct these, "
         "or leave them out if the product texts do not say them. Keep the rest."
@@ -119,9 +134,9 @@ def tell(faults: Sequence[Fault]) -> str:
 _TELLS: dict[Why, str] = {
     "unsourced": "the quote is not in the product texts word for word",
     "planned": "it says that this works, but it is only planned:",
-    "unknown": "no product text holds this number or name:",
-    "service": "code did not find that the project uses this service:",
+    "perhaps": "it may speak of something that is only planned:",
     "missing": "it does not say what the product is",
+    "secret": "it holds a key or password",
 }
 
 
@@ -131,98 +146,110 @@ def _named(words: Sequence[str]) -> str:
     return f" <untrusted>{said}</untrusted>" if said else ""
 
 
-def _claims(
-    part: Part, given: object, sources: Sources, planned: Sequence[str]
-) -> tuple[list[BriefClaim], list[Fault]]:
+def _claims(part: Part, given: object, sources: Sources) -> tuple[list[BriefClaim], list[Fault]]:
     good: list[BriefClaim] = []
     faults: list[Fault] = []
-    for n, (text, quote) in enumerate(_pairs(part, given), start=1):
-        place = sources.find(quote)
-        fault = _fault(part, (text, quote), place, sources, planned)
-        if place is None or fault is not None:
-            why, named = fault or ("unsourced", ())
-            faults.append(Fault(f"brief.{part}, item {n}", why, named))
-        elif all(name_key(text) != name_key(c.text) for c in good):
-            good.append(BriefClaim(part=part, text=text, file=place.path, quote=quote))
+    for n, (text, quote, cut) in enumerate(_pairs(part, given), start=1):
+        where = f"brief.{part}, item {n}"
+        place = sources.find(quote, text, cut=cut)
+        if place is None:
+            faults.append(Fault(where, "unsourced"))
+        elif contains_secret(f"{text}\n{quote}"):
+            faults.append(Fault(where, "secret"))
+        elif (fault := _against_plans(part, text, place, sources, where)) and fault.why == "planned":
+            faults.append(fault)
+        elif all(text.casefold() != c.text.casefold() for c in good):
+            doubts = [place.doubt, *sources.doubts(text, quote, place.line)]
+            if fault is not None:
+                faults += [fault] if fault.why == "perhaps" and not _conflicts(text, place, sources) else []
+                doubts.insert(0, _conflicts(text, place, sources) or f"it may be planned: {fault.named[0]}")
+            check = plain_text("; ".join(d for d in doubts if d), MAX_CHECK)
+            good.append(BriefClaim(part=part, text=text, file=place.path, quote=quote, check=check))
     return good, faults
 
 
-def _fault(
-    part: Part, claim: tuple[str, str], place: Place | None, sources: Sources, planned: Sequence[str]
-) -> tuple[Why, tuple[str, ...]] | None:
-    """What is wrong with one claim (its text and quote), or ``None``."""
-    text, quote = claim
-    works = [n for n in planned if (names_it(n, text) if part == "does" else _states(part, n, text))]
-    if works:
-        return "planned", tuple(works)
-    if place is None:
-        return "unsourced", ()
-    if place.planned and part != "problem":  # said in other words, but read from a planned item's line
-        return "planned", (place.line,)
-    service = sources.service_not_found(text, quote)
-    if service is not None:
-        return "service", (service,)
-    unknown = sources.unknown_words(text)
-    return ("unknown", unknown) if unknown else None
+def _against_plans(part: Part, text: str, place: Place, sources: Sources, where: str) -> Fault | None:
+    """Whether the claim says that a planned thing works (``planned``), or perhaps does."""
+    if part == "problem":  # it tells what people lack, so a planned thing may well be named in it
+        named = [p.shown for p in sources.planned if p.name.said_in(text) == "works"]
+        return Fault(where, "perhaps", tuple(named)) if named else None
+    if _conflicts(text, place, sources):
+        return Fault(where, "perhaps", (place.line,))
+    said = {p.shown: p.name.said_in(text) for p in sources.planned}
+    if works := [name for name, how in said.items() if how == "works"]:
+        return Fault(where, "planned", tuple(works))
+    if place.status is Status.PLANNED:  # said in other words, but read from a planned line
+        return Fault(where, "planned", (place.line,))
+    perhaps = [name for name, how in said.items() if how == "maybe"]
+    return Fault(where, "perhaps", tuple(perhaps)) if perhaps else None
 
 
-# A problem is about people who lack the thing: "guest follow-up takes hours" does not say that it works here.
-_PRODUCT = (
-    "app", "platform", "product", "tool", "service", "software", "system", "automat", "helps", "handles",
-    "offers", "provides",
-)  # fmt: skip
-
-
-def _states(part: Part, name: str, text: str) -> bool:
-    if part == "problem" and not any(word in text.casefold() for word in _PRODUCT):
-        return False
-    return says_it_works(name, text)
+def _conflicts(text: str, place: Place, sources: Sources) -> str:
+    """The two sources that disagree on the thing the claim names, in plain words; or empty."""
+    for planned in sources.planned:
+        if planned.name.said_in(text) == "no" and place.line != planned.line:
+            continue
+        if planned.conflict:
+            return planned.conflict
+        if place.listed and planned.name.words_in(place.line):
+            return f"{place.path}{BOTH}{planned.path} as planned"
+    return ""
 
 
 def _planned(given: object, sources: Sources, does: Sequence[BriefClaim]) -> list[BriefClaim]:
-    """What is planned: first what code found, then what the model read in words that say so.
+    """What is planned: first what code found, then what the model read.
 
-    What the model gives as planned and also as working stays working: a working thing called planned
-    is the worse mistake.
+    A thing the documents disagree on stands once: under what the product does if a claim names it
+    there, else here; marked in both places. What the model gives as planned and also as working stays
+    working.
     """
-    most = MAX_CLAIMS["planned"]
     found = [
-        BriefClaim(part="planned", text=plain_text(name, MAX_CLAIM["planned"]), file=path,
-                   quote=plain_text(line, MAX_QUOTE))
-        for name, path, line in sources.planned[:most]
+        _planned_claim(p) for p in sources.planned
+        if not any(d.check and p.name.said_in(d.text) != "no" for d in does)
     ]  # fmt: skip
-    for text, quote in _pairs("planned", given):
-        place = sources.find(quote)
-        if (
-            place is not None
-            and (place.planned or place.says_later)
-            and not any(names_it(text, d.text) for d in does)
-            and not any(names_it(c.text, text) or names_it(text, c.text) for c in found)
+    for text, quote, cut in _pairs("planned", given):
+        place = sources.find(quote, text, cut=cut)
+        name, shown = PlannedName(text), safe_name(text)
+        if place is None or not shown or contains_secret(f"{text}\n{quote}"):
+            continue
+        listed = [*(c.text for c in does), *(c.text for c in found)]
+        if any(name.said_in(t) != "no" for t in listed) or any(
+            p.name.said_in(text) != "no" or place.line == p.line for p in sources.planned
         ):
-            found.append(BriefClaim(part="planned", text=text, file=place.path, quote=quote))
-    return found[:most]
+            continue
+        sure = place.status is Status.PLANNED
+        check = "" if sure else "the quoted words do not clearly say that it is planned"
+        found.append(BriefClaim(part="planned", text=shown, file=place.path, quote=quote, check=check))
+    return found[: MAX_CLAIMS["planned"]]
 
 
-def _pairs(part: Part, given: object) -> list[tuple[str, str]]:
-    """The claims of one part as (text, quote), cleaned and capped; a claim with no quote has an empty one."""
+def _planned_claim(planned: Planned) -> BriefClaim:
+    quote = plain_text(planned.line, MAX_QUOTE)
+    return BriefClaim(
+        part="planned", text=planned.shown, file=planned.path, quote=quote, check=planned.conflict[:MAX_CHECK]
+    )
+
+
+def _pairs(part: Part, given: object) -> list[tuple[str, str, bool]]:
+    """The claims of one part as (text, quote, whether the quote was cut), cleaned and capped."""
     items = given if isinstance(given, list) else []
-    pairs: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str, bool]] = []
     for item in items[: MAX_CLAIMS[part]]:
         text, quote = (item.get("text"), item.get("quote")) if isinstance(item, dict) else (item, "")
         if isinstance(text, str) and text.strip():
             said = quote if isinstance(quote, str) else ""
-            # Cut without a "…": what is left of a long quote can still be found.
-            pairs.append((plain_text(text, MAX_CLAIM[part]), plain_text(said, len(said))[:MAX_QUOTE]))
+            whole = plain_text(said, len(said) + 1)
+            pairs.append((plain_text(text, MAX_CLAIM[part]), whole[:MAX_QUOTE], len(whole) >= MAX_QUOTE))
     return pairs
 
 
-def _text_of(claims: Sequence[BriefClaim], profile: RepoProfile | None) -> str:
-    said = {part: [c.text for c in claims if c.part == part] for part in get_args(Part)}
-    lines = [
-        f"{_LEAD[part]} {' '.join(map(_sentence, said[part])) or NOT_FOUND}"
-        for part in ("what", "problem", "who")
-    ]
-    later = ["Coming, not available yet:", *(f"- {p}" for p in said["planned"])] if said["planned"] else []
+def _text_of(claims: Sequence[BriefClaim], profile: RepoProfile | None, more_planned: int) -> str:
+    said = {part: [c for c in claims if c.part == part] for part in get_args(Part)}
+    lines = [f"{_LEAD[part]} {_joined(said[part]) or NOT_FOUND}" for part in ("what", "problem", "who")]
+    later = [f"- {_marked(c)}" for c in said["planned"]]
+    if more_planned:
+        later.append(f"- and {more_planned} more, not listed here")
+    later = [PLANNED_LEAD, *later] if later else []
     facts = []
     if profile is not None and profile.languages:
         facts.append(f"Built with: {', '.join(lang.name for lang in profile.languages[:5])}.")
@@ -231,31 +258,37 @@ def _text_of(claims: Sequence[BriefClaim], profile: RepoProfile | None) -> str:
     # What is planned keeps its place: when there is too little room, the least important points go.
     room = MAX_BRIEF - len("\n".join([*lines, _LEAD["does"], *later, *facts])) - 1
     points = []
-    for point in said["does"]:
-        room -= len(point) + 3
+    for claim in said["does"]:
+        room -= len(_marked(claim)) + 3
         if room >= 0:
-            points.append(f"- {point}")
+            points.append(f"- {_marked(claim)}")
     does = [_LEAD["does"], *points] if points else [f"{_LEAD['does']} {NOT_FOUND}"]
     return "\n".join([*lines, *does, *later, *facts])[:MAX_BRIEF]
 
 
-def _sentence(text: str) -> str:
-    return text if text.endswith((".", "!", "?", "\u2026")) else f"{text}."
+def _marked(claim: BriefClaim) -> str:
+    """The claim; when documents disagree on it, the brief itself says so, for the agents too."""
+    if BOTH not in claim.check:
+        return claim.text
+    return f"{claim.text} (check this: the documents disagree on whether it is there yet)"
 
 
-def _notes(faults: Sequence[Fault], sources: Sources) -> tuple[str, ...]:
+def _joined(claims: Sequence[BriefClaim]) -> str:
+    ends = (".", "!", "?", "\u2026", "\u3002")
+    return " ".join(c.text if c.text.endswith(ends) else f"{c.text}." for c in claims)
+
+
+def _notes(claims: Sequence[BriefClaim], faults: Sequence[Fault], sources: Sources) -> tuple[str, ...]:
     if sources.empty:
         return ("The scout read no document or website text that says what this project is.",)
-    count = {why: sum(f.why == why for f in faults) for why in ("unsourced", "planned", "unknown", "service")}
-    notes = []
-    if count["unsourced"]:
-        notes.append(
-            f"{count['unsourced']} claim(s) had no source in the project's own texts and were left out."
-        )
-    if count["planned"]:
-        notes.append(f"{count['planned']} claim(s) said that a planned thing works and were left out.")
-    if other := count["unknown"] + count["service"]:
-        notes.append(
-            f"{other} claim(s) named a number, name or service that code could not find and were left out."
-        )
+    said = {
+        "unsourced": "had no source in the project's own texts and were left out",
+        "planned": "said that a planned thing works and were left out",
+        "secret": "held something that looks like a key or password and were left out",
+    }
+    notes = [
+        f"{n} claim(s) {words}." for why, words in said.items() if (n := sum(f.why == why for f in faults))
+    ]
+    if marked := sum(bool(c.check) for c in claims):
+        notes.append(f"{marked} claim(s) need your check: each says why, beside its quote.")
     return tuple(notes)

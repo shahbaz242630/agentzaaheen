@@ -1,20 +1,20 @@
-"""Whether a sentence says that a planned thing already works.
+"""Whether a sentence speaks of a planned thing by its name.
 
 A project plans "Guest Follow-up"; the model writes "it handles invoices, guest
-follow-ups and more". Agents that read that would promise it to customers. Code
-knows the planned names, so it can tell, whatever the project:
+follow-ups and more". Agents that read that would promise it to customers.
+:meth:`PlannedName.said_in` compares the words of the *whole* name; case,
+plurals, hyphens and "followup" for "follow-up" make no difference. It says
 
-- :func:`names_it`: does the text name the thing? Case, plurals, hyphens and
-  "followup" for "follow-up" make no difference. A name of three words or more
-  is also found in another order ("follows up your guests"). A name of one word
-  ("Calendar") is too little to go by: it counts only when it stands alone.
-- :func:`says_it_works`: does the text name it *without* saying that it is
-  planned? "Guest follow-up is coming" is fine; "it handles guest follow-ups, and
-  can eventually manage calls" is not: "eventually" speaks of the calls.
+- **works** when the name stands there and nothing beside it says that it is
+  still to come, or is not there;
+- **maybe** when something does, or when only the words are there in another
+  order ("follows up your guests");
+- **no** otherwise. A name of one word ("Calendar") is too little to go by: it
+  counts only when it is the whole text, or stands alone before a colon.
 
-These are word rules, not understanding. A planned thing said in quite other
-words is not found, and an unusual sentence can be read wrongly. The texts are
-short and every loop here is bounded by them, whatever they hold.
+"Works" is what a claim is taken out for, so it needs the name itself; "maybe"
+only marks it for a person. The few English words here can only turn "works"
+into "maybe". Texts and names are short, and every loop is bounded by them.
 """
 
 from __future__ import annotations
@@ -22,81 +22,92 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
+from functools import lru_cache
+from itertools import takewhile
+from typing import Literal
 
-_TOKEN = re.compile(r"\w+(?:['\u2019]\w+)*|&|[,;:()\u2013\u2014]|[.!?]+(?=\s|$)")
+Said = Literal["works", "maybe", "no"]
+
+# Chinese, Japanese, Thai, Lao, Khmer and Burmese put no space between words.
+UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+_TOKEN = re.compile(r"\w+(?:['\u2019]\w+)*|&|[,;:()\u2013\u2014\u3001\u3002]|[.!?]+(?=\s|$)")
 _WORD = re.compile(r"\w")
 _ARTICLES = frozenset({"a", "an", "the"})
 _LEAST_ANY_ORDER = 3  # words a name needs to be looked for in another order
 _EXTRA_WORDS = 2  # that may stand between them ("follows up all your guests")
-
-_LATER = frozenset(
-    {
-        "soon",
-        "coming",
-        "later",
-        "eventually",
-        "upcoming",
-        "forthcoming",
-        "planned",
-        "roadmap",
-        "future",
-        "yet",
-    }
-)
-_WISHES = frozenset({"plan", "plans", "aim", "aims", "intend", "intends", "hope", "hopes", "going"})  # + "to"
-_NOT = frozenset({"not", "no", "without", "cannot", "never"})
-_NOT_REACH = 4  # words before the name in which a "not" speaks of it
-_ONLY_PARTLY = frozenset({"basic", "simple", "manual", "limited"})  # a first version that works
-_STOPS = frozenset({";", "but", "while", "whereas", "today", "now", "already", "currently"})
-# What may follow a "later" word that ends its clause: "are coming later this year", "will arrive in spring".
-_CLOSING = _LATER | frozenset(
-    {
-        "a", "an", "the", "is", "are", "be", "as", "for", "in", "on", "our", "this", "next", "early", "late",
-        "arrive", "come", "follow", "launch", "launched", "added", "available", "released", "ship", "year",
-        "month", "quarter", "week", "release", "version", "spring", "summer", "autumn", "winter",
-    }
+_LEAST_UNSPACED = 4  # characters of a name in a script without spaces
+_COLONS = frozenset({":", "\u2013", "\u2014"})
+_ENDS_PIECE = frozenset({"and", "or", "but", "with", "while"})
+_TO_COME = frozenset(
+    {"soon", "coming", "later", "planned", "upcoming", "roadmap", "eventually", "future", "yet",
+     "not", "no", "without", "cannot", "basic", "simple", "limited"}
 )  # fmt: skip
 
 
-def names_it(name: str, text: str) -> bool:
-    """Whether ``text`` names the thing; a name of one word only when it stands alone, before any colon."""
-    words = _name_words(name)
-    if len(words) == 1:
-        return _name_words(re.split(r"[:\u2013\u2014]", text, maxsplit=1)[0]) == words
-    return bool(words) and next(iter(_mentions(_tokens(text), words)), None) is not None
+class PlannedName:
+    """A planned thing's name, read once and compared with many texts."""
 
+    def __init__(self, name: str) -> None:
+        tokens = [t for t in _tokens(name) if _WORD.match(t)]
+        while tokens and tokens[0] in _ARTICLES:
+            tokens.pop(0)
+        self.name = name
+        self.words = tuple(_singular(t) for t in tokens)
+        self.key = "".join(self.words)  # the same for names that differ only in spelling
+        self._roots = Counter(_root(t) for t in tokens)
+        self._unspaced = len(UNSPACED.findall(self.key)) >= _LEAST_UNSPACED
 
-def says_it_works(name: str, text: str, *, will_is_later: bool = True) -> bool:
-    """Whether ``text`` names the thing (two words or more) and does not say there that it is planned.
+    def said_in(self, text: str) -> Said:
+        """Whether the text speaks of the thing."""
+        tokens = _tokens(text)
+        if not self.key:
+            return "no"
+        if self._unspaced and self.key in "".join(map(_singular, tokens)):
+            return "works"
+        if len(self.words) == 1:
+            head = [_singular(t) for t in takewhile(lambda t: t not in _COLONS, tokens) if _WORD.match(t)]
+            return "works" if head == list(self.words) else "no"
+        spans = self._spans(tokens)
+        if any(not _to_come(tokens, at, end) for at, end in spans):
+            return "works"
+        return "maybe" if spans or self.words_in(tokens) else "no"
 
-    ``will_is_later``: "it will answer calls" speaks of the future. Not so in a role's reason, where
-    "will" tells what the agent does.
-    """
-    words = _name_words(name)
-    if len(words) < 2:
+    def words_in(self, tokens: Sequence[str] | str) -> bool:
+        """Whether all its words stand near each other in one clause, in any order (three words or more)."""
+        if isinstance(tokens, str):
+            tokens = _tokens(tokens)
+        if len(self.words) < _LEAST_ANY_ORDER:
+            return False
+        roots = [_root(t) if _WORD.match(t) else "" for t in tokens]
+        if self._roots - Counter(roots):
+            return False
+        size = self._roots.total() + _EXTRA_WORDS
+        for at, root in enumerate(roots):
+            if root in self._roots:
+                near = roots[at : at + size]
+                clause = near[: near.index("")] if "" in near else near
+                if not self._roots - Counter(clause):
+                    return True
         return False
-    tokens = _tokens(text)
-    return any(not _said_later(tokens, at, end, will_is_later) for at, end in _mentions(tokens, words))
+
+    def _spans(self, tokens: Sequence[str]) -> list[tuple[int, int]]:
+        """Where the name stands: first and one past the last token."""
+        found: list[tuple[int, int]] = []
+        for at in range(len(tokens)):
+            said = ""
+            for end in range(at, len(tokens)):
+                said += _singular(tokens[end]) if _WORD.match(tokens[end]) else "\0"
+                if said == self.key:
+                    found.append((at, end + 1))
+                if not self.key.startswith(said):
+                    break
+        return found
 
 
-def name_key(name: str) -> str:
-    """The same text for names that differ only in case, plural, spaces and hyphens; empty for no name."""
-    return "".join(_name_words(name))
-
-
-def _tokens(text: str) -> list[str]:
+@lru_cache(maxsize=256)  # one text is compared with every planned name
+def _tokens(text: str) -> tuple[str, ...]:
     said = re.sub(r"['\u2019]s\b", "", text.casefold())
-    return ["and" if t == "&" else t for t in _TOKEN.findall(said)]
-
-
-def _name_words(name: str) -> list[str]:
-    """The name's words in their plain form, without a leading article and without its own "coming soon"."""
-    words = [t for t in _tokens(name) if _WORD.match(t)]
-    while words and words[0] in _ARTICLES:
-        words.pop(0)
-    while words and words[-1] in _LATER:
-        words.pop()
-    return [_singular(w) for w in words]
+    return tuple("and" if t == "&" else t for t in _TOKEN.findall(said))
 
 
 def _singular(word: str) -> str:
@@ -109,7 +120,7 @@ def _singular(word: str) -> str:
 
 
 def _root(word: str) -> str:
-    """The singular without "-ing" or "-ed": only for names of several words, where the rest must fit too."""
+    """The singular without "-ing" or "-ed"."""
     word = _singular(word)
     for ending in ("ing", "ed"):
         if word.endswith(ending) and len(word) - len(ending) >= 4:
@@ -117,101 +128,17 @@ def _root(word: str) -> str:
     return word
 
 
-def _mentions(tokens: Sequence[str], words: Sequence[str]) -> list[tuple[int, int]]:
-    """Where the name stands in the text: first and one past the last token."""
-    wanted = "".join(words)
-    found: list[tuple[int, int]] = []
-    for at in range(len(tokens)):
-        said = ""
-        for end in range(at, len(tokens)):
-            if not _WORD.match(tokens[end]):
-                break
-            said += _singular(tokens[end])
-            if said == wanted:
-                found.append((at, end + 1))
-            if not wanted.startswith(said):
-                break
-    if not found and len(words) >= _LEAST_ANY_ORDER:
-        found = _in_any_order(tokens, Counter(_root(w) for w in words))
-    return found
+def _to_come(tokens: Sequence[str], at: int, end: int) -> bool:
+    """Whether the words right around the name, up to the next comma or "and", say it is not there yet."""
+    while at > 0 and not _ends_piece(tokens[at - 1]):
+        at -= 1
+    while end < len(tokens) and not _ends_piece(tokens[end]):
+        end += 1
+    return any(t in _TO_COME or t.endswith(("n't", "n\u2019t")) for t in tokens[at:end])
 
 
-def _in_any_order(tokens: Sequence[str], wanted: Counter[str]) -> list[tuple[int, int]]:
-    roots = [_root(t) if _WORD.match(t) else t for t in tokens]
-    if wanted - Counter(roots):
-        return []
-    size = wanted.total() + _EXTRA_WORDS
-    for at, root in enumerate(roots):
-        if root not in wanted:
-            continue
-        near = roots[at : at + size]
-        clause = near[: next((n for n, t in enumerate(near) if not _WORD.match(t)), len(near))]
-        if not wanted - Counter(clause):
-            return [(at, at + len(clause))]
-    return []
+def _ends_piece(token: str) -> bool:
+    return token in _ENDS_PIECE or not _WORD.match(token)
 
 
-def _said_later(tokens: Sequence[str], at: int, end: int, will: bool) -> bool:
-    before = _since_stop(tokens[:at])
-    if before and before[-1] in _ONLY_PARTLY:
-        return True
-    near = before[-_NOT_REACH:]
-    if any(_is_not(t) and near[n + 1 : n + 2] != ["only"] for n, t in enumerate(near)):
-        return True
-    if any(_is_later(before, n, will) for n in range(len(before))):
-        return True
-    after = _until_stop(tokens[end:])
-    return any(_is_later(after, n, will) and _speaks_back(after, n) for n in range(len(after)))
-
-
-def _since_stop(tokens: Sequence[str]) -> list[str]:
-    last = next((n for n in range(len(tokens) - 1, -1, -1) if _stops(tokens[n])), -1)
-    return list(tokens[last + 1 :])
-
-
-def _until_stop(tokens: Sequence[str]) -> list[str]:
-    return list(tokens[: next((n for n, t in enumerate(tokens) if _stops(t) or t == "with"), len(tokens))])
-
-
-def _stops(token: str) -> bool:
-    return token in _STOPS or token[0] in ".!?"
-
-
-def _is_not(token: str) -> bool:
-    return token in _NOT or token.endswith(("n't", "n\u2019t"))
-
-
-def _is_later(tokens: Sequence[str], n: int, will: bool) -> bool:
-    """Whether the word at ``n`` says "not there yet", and not something else ("as soon as", "coming in")."""
-    word = tokens[n]
-    before = tokens[n - 1] if n else ""
-    after = tokens[n + 1] if n + 1 < len(tokens) else ""
-    if word == "will":
-        return will
-    if word in _WISHES:
-        return after == "to"
-    if word == "yet":
-        return not after or not _WORD.match(after) or _is_not(before)
-    if word == "coming":
-        return (
-            before in {"is", "are"}
-            or not _WORD.match(after or ",")
-            or after in _CLOSING - {"in", "on", "for"}
-        )
-    other = (word == "soon" and before == "as") or (word == "future" and after == "proof")
-    return word in _LATER and not other
-
-
-def _speaks_back(after: Sequence[str], n: int) -> bool:
-    """Whether the "later" word at ``n`` speaks of what stands before it, not only of what comes next."""
-    between = after[:n]
-    if between[:1] == [","] and between[1:2] and between[1] in {"which", "that", "both"}:
-        return True
-    if not any(t in {"and", "or"} or not _WORD.match(t) for t in between):
-        return True
-    rest = after[n + 1 :]
-    clause = rest[: next((k for k, t in enumerate(rest) if not _WORD.match(t)), len(rest))]
-    return all(t in _CLOSING or t.isdigit() or t == "to" for t in clause)
-
-
-__all__ = ["name_key", "names_it", "says_it_works"]
+__all__ = ["UNSPACED", "PlannedName", "Said"]

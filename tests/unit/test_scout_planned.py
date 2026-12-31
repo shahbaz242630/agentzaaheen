@@ -1,4 +1,4 @@
-"""Code can tell a planned thing said to work from one said to be planned, whatever the product."""
+"""Whether a sentence speaks of a planned thing by its whole name, whatever the product."""
 
 from __future__ import annotations
 
@@ -6,7 +6,11 @@ import time
 
 import pytest
 
-from agentzaaheen.core.llm_gateway.scout_planned import name_key, names_it, says_it_works
+from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
+
+
+def said(name: str, text: str) -> str:
+    return PlannedName(name).said_in(text)
 
 
 @pytest.mark.parametrize(
@@ -14,46 +18,36 @@ from agentzaaheen.core.llm_gateway.scout_planned import name_key, names_it, says
     [
         ("Guest Follow-up", "It handles bookings, guest follow-ups, and can eventually manage calls."),
         ("Guest Follow-up", "Automates bookings, guest followup and more."),
-        ("Guest Follow-up", "It follows up your guests while you sleep."),
-        ("Guest Follow-up", "Following up with guests is done for you."),
+        ("Guest Follow-up", "No more hassle: guest follow-ups are sent for you."),
+        ("Guest Follow-up", "Without effort, guest follow-ups run at night."),
         ("Phone Reception", "It automates tasks like booking and phone reception."),
         ("Shared Lists", "Keep a SHARED LIST with your family; more is coming soon."),
         ("Shared Lists", "It now has shared lists. Voice will come later."),
-        ("Shared Lists", "It is not only shared lists."),
-        ("Shared Lists", "It sorts mail as soon as it lands, with shared lists."),
-        ("Shared Lists", "Future-proof shared lists."),
-        ("Shared Lists", "Shared lists today, with voice coming soon."),
-        ("Shared Lists", "It offers shared lists, and will add voice notes."),
+        ("Shared Lists", "It will remind you with shared lists."),  # "will" is said of things that work
         ("Tours & Tickets", "Sells tours and tickets."),
         ("Party Boxes", "Pack a party box."),
+        ("Calendar", "Calendars: every date in one place"),
+        ("音声メモ機能", "家族のための音声メモ機能を提供します。"),
     ],
 )
-def test_a_planned_thing_said_to_work_is_found(name: str, text: str) -> None:
-    assert names_it(name, text)
-    assert says_it_works(name, text)
+def test_the_whole_name_said_as_working(name: str, text: str) -> None:
+    assert said(name, text) == "works"
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("name", "text"),
     [
-        "Shared lists are coming soon.",
-        "Shared lists, voice notes and maps are coming later this year.",
-        "Shared lists, which will arrive in spring, are for families.",
-        "Shared lists, which will help big families.",
-        "Shared lists and maps are planned for 2031.",
-        "Shared lists (coming soon)",
-        "Coming later: maps and shared lists.",
-        "It will offer shared lists.",
-        "It plans to add shared lists.",
-        "It does not offer shared lists.",
-        "It doesn't have shared lists yet.",
-        "It has basic shared lists.",
-        "No shared lists.",
+        ("Shared lists", "Shared lists are coming soon."),
+        ("Shared lists", "It does not offer shared lists."),
+        ("Shared lists", "It doesn't have shared lists yet."),
+        ("Shared lists", "Homes without shared lists buy twice."),
+        ("Shared lists", "It has basic shared lists."),
+        ("Guest Follow-up", "It follows up your guests while you sleep."),  # the words, in another order
+        ("Guest Follow-up", "Following up with guests is done for you."),
     ],
 )
-def test_a_text_that_says_it_is_planned_is_fine(text: str) -> None:
-    assert names_it("Shared lists", text)
-    assert not says_it_works("Shared lists", text)
+def test_a_text_that_leaves_doubt_is_only_a_maybe(name: str, text: str) -> None:
+    assert said(name, text) == "maybe"
 
 
 @pytest.mark.parametrize(
@@ -61,40 +55,24 @@ def test_a_text_that_says_it_is_planned_is_fine(text: str) -> None:
     [
         ("Calendar", "It reads your calendar."),  # a common word: it may be another thing, that works
         ("Advanced reports", "It makes reports."),  # the basic one is live
+        ("Mobile app: offline maps", "Trip is a mobile app for walkers."),  # the area is not what is planned
         ("Shared lists", "Lists of shared flats."),
         ("Shared lists", "It is shared, lists everything."),
-        ("Pay by phone", "Pay the bill, then phone by noon tomorrow or the day after."),
         ("", "Anything."),
-        ("Coming soon", "Coming soon"),
     ],
 )
 def test_another_thing_is_not_it(name: str, text: str) -> None:
-    assert not says_it_works(name, text)
-
-
-def test_a_single_word_counts_only_alone() -> None:
-    assert names_it("Calendar", "Calendars: every date in one place")
-    assert not names_it("Calendar", "Reads your calendar")
-
-
-def test_in_a_roles_reason_will_tells_what_the_agent_does() -> None:
-    text = "The agent will write about shared lists."
-    assert not says_it_works("Shared lists", text)
-    assert says_it_works("Shared lists", text, will_is_later=False)
+    assert said(name, text) == "no"
 
 
 def test_names_that_differ_only_in_spelling_have_one_key() -> None:
-    assert (
-        name_key("The Guest Follow-ups") == name_key("guest followup") == name_key("Guest follow up (soon)")
-    )
-    assert name_key("Movies") == name_key("movie")
+    assert PlannedName("The Guest Follow-ups").key == PlannedName("guest followup").key
+    assert PlannedName("Movies").key == PlannedName("movie").key
 
 
-@pytest.mark.parametrize(
-    "piece", ["a ", "a a a ", "soon ", ", ", "shared ", "will ", "'", "a'", ".", "not a "]
-)
+@pytest.mark.parametrize("piece", ["a ", "a a a ", "soon ", ", ", "shared ", "'", "a'", ".", "not a "])
 def test_hostile_text_is_read_in_a_short_time(piece: str) -> None:
     began = time.perf_counter()
     for name in ("shared lists", "a a a a", piece * 40):
-        says_it_works(name, (piece * 3000)[:3000])
+        said(name, (piece * 3000)[:3000])
     assert time.perf_counter() - began < 5
