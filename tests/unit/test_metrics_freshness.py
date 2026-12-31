@@ -27,6 +27,14 @@ def test_freshness_bands(age: timedelta, expected: Freshness) -> None:
     assert freshness(NOW - age, HOUR, NOW) is expected
 
 
+@pytest.mark.parametrize(
+    ("minutes", "expected"),
+    [(20, Freshness.FRESH), (25, Freshness.FRESH), (26, Freshness.STALE), (31, Freshness.ALERT)],
+)
+def test_a_source_read_every_few_minutes_may_miss_three_reads(minutes: int, expected: Freshness) -> None:
+    assert freshness(NOW - timedelta(minutes=minutes), timedelta(minutes=5), NOW) is expected
+
+
 def test_never_synced_is_never_and_unusable() -> None:
     assert freshness(None, HOUR, NOW) is Freshness.NEVER
     assert not Freshness.NEVER.usable

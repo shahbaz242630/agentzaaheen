@@ -18,6 +18,7 @@ from datetime import datetime
 from agentzaaheen.core.sdk import (
     PROJECT_REF,
     BackendHealth,
+    BackendState,
     JsonReader,
     ProjectState,
     ServiceHealth,
@@ -82,6 +83,11 @@ class SupabaseSource:
             if state is ProjectState.HEALTHY or exc.code is SourceErrorCode.AUTH:
                 raise
             return ()
+
+    async def state(self, *, now: datetime) -> BackendState:
+        """Only the project's state, with one GET: read often, between full reads."""
+        found = mapping.state(await self._http.get_json(f"/v1/projects/{self._ref}", {}))
+        return BackendState(state=found, fetched_at=now)
 
     async def fetch(self, *, now: datetime) -> BackendHealth:
         """State, service health, disk and the last day's API requests, as of ``now``."""

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import pairwise
 from pathlib import Path
 
 import httpx
@@ -15,14 +17,17 @@ from agentzaaheen.core.api.backend import backend_card, failed_backend_card
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.sdk import BackendHealth, ProjectState, ServiceHealth, SourceError, SourceErrorCode
 from agentzaaheen.plugins.connectors.supabase import FakeSupabaseApi, SupabaseSource, mapping
-from tools import dashboard
+from tools import dashboard, dashboard_supabase
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_sources import ListNotUsableError
 from tools.dashboard_supabase import (
+    SUPABASE_SCHEDULE,
     SupabaseListError,
     SupabaseProject,
+    SupabaseReads,
     load_supabase,
     supabase_list,
+    supabase_maker,
     supabase_portfolio,
 )
 
@@ -385,7 +390,9 @@ def test_the_dashboard_shows_real_backend_cards(
     assert {u["project_id"] for u in connector["uses"]} == {"eva", "sandoq-kin"}
 
 
-def test_the_backend_card_is_read_again_every_hour(capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_backend_card_is_read_again_and_one_failed_read_keeps_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     clock = {"now": NOW}
     answers = healthy_api()
     healthy = {"ok": True}
@@ -420,10 +427,117 @@ def test_the_backend_card_is_read_again_every_hour(capsys: pytest.CaptureFixture
     asyncio.run(HourlyReads(reads).round())
     assert backend() == "fresh"
     assert '"failing": 1' in capsys.readouterr().err  # sandoq-kin has no token: counted, never hidden
-    healthy["ok"] = False  # the project now answers with a failure: the card says so, not the old numbers
+    healthy["ok"] = False
+    for missed in range(1, 4):  # three reads that fail: the last good one stays on show
+        clock["now"] = NOW + 7 * HOUR + missed * SUPABASE_SCHEDULE
+        asyncio.run(HourlyReads(reads).round())
+        assert backend() == "fresh"
+    assert '"failing": 2' in capsys.readouterr().err
+    clock["now"] += 3 * SUPABASE_SCHEDULE  # too old now: the card says why, not the old numbers
     asyncio.run(HourlyReads(reads).round())
     assert backend() == "never"
-    assert '"failing": 2' in capsys.readouterr().err
+
+
+# ---- the state every minute, the rest every five
+
+
+class Vendor:
+    """A pretend Supabase that counts what each project is asked, and may be slow or say "too many"."""
+
+    def __init__(self, *refs: str) -> None:
+        self.status = dict.fromkeys(refs, "ACTIVE_HEALTHY")
+        self.refuse = False
+        self.hang: str | None = None
+        self.asked: list[tuple[str, str]] = []
+        self.open: dict[str, int] = {}
+        self.together = 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.split("/")
+        ref, what = parts[3], "/".join(parts[4:]) or "state"
+        self.asked.append((ref, what))
+        self.open[ref] = self.open.get(ref, 0) + 1
+        assert self.open[ref] == 1  # one call at a time for one project
+        self.together = max(self.together, sum(self.open.values()))
+        if ref == self.hang:
+            await asyncio.sleep(3600)
+        await asyncio.sleep(0)
+        self.open[ref] -= 1
+        if self.refuse:
+            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, json={})
+        if what == "health":
+            return httpx.Response(200, json=[{"name": "db", "healthy": True}])
+        body: dict[str, object] = {"status": self.status[ref]} if what == "state" else {"result": []}
+        return httpx.Response(200, json=body)
+
+
+REFS = [f"project{n}{'x' * 12}" for n in range(6)]
+
+
+def ticking(vendor: Vendor, clock: dict[str, datetime]) -> SupabaseReads:
+    listed = {f"p{n}": SupabaseProject(ref=ref, token_env="SUPA_EVA") for n, ref in enumerate(REFS)}
+    return SupabaseReads(
+        listed, {"SUPA_EVA": TOKEN}, clock=lambda: clock["now"], transport=httpx.MockTransport(vendor)
+    )
+
+
+def test_between_full_reads_only_the_state_is_asked_well_inside_the_published_limits() -> None:
+    vendor, clock = Vendor(*REFS), {"now": NOW}
+    reads = ticking(vendor, clock)
+    for minute in range(10):
+        clock["now"] = NOW + timedelta(minutes=minute, seconds=minute % 3)  # ticks are never quite on time
+        before = len(vendor.asked)
+        asyncio.run(reads.tick())
+        now = vendor.asked[before:]
+        full = minute % 5 == 0
+        for ref in REFS:
+            mine = [what for asked, what in now if asked == ref]
+            assert mine == ["state"] if not full else len(mine) == 4
+    assert vendor.together > 1  # projects beside each other; never two calls for one (asserted above)
+
+
+def test_a_pause_is_known_at_the_next_minutes_read_and_shown_on_the_card() -> None:
+    vendor, clock = Vendor(*REFS), {"now": NOW}
+    reads = ticking(vendor, clock)
+    asyncio.run(reads.tick())
+    vendor.status[REFS[2]] = "INACTIVE"
+    clock["now"] += timedelta(minutes=1)
+    asyncio.run(reads.tick())
+    cards = {p: supabase_maker(partial(reads.of, p), lambda: clock["now"])() for p in ("p1", "p2")}
+    assert [e.text for e in cards["p2"].entries] == ["The Supabase project is paused"]
+    assert [e.text for e in cards["p1"].entries] == ["All 1 services healthy"]
+
+
+def test_too_many_requests_stops_every_read_with_that_token_longer_each_time() -> None:
+    vendor, clock = Vendor(*REFS), {"now": NOW}
+    reads = ticking(vendor, clock)
+    asyncio.run(reads.tick())
+    vendor.refuse = True
+    asked_at: list[int] = []
+    for minute in range(1, 60):
+        clock["now"] = NOW + timedelta(minutes=minute)
+        before = len(vendor.asked)
+        asyncio.run(reads.tick())
+        if len(vendor.asked) > before:
+            asked_at.append(minute)
+    assert [b - a for a, b in pairwise(asked_at)] == [1, 2, 4, 8, 15, 15]
+    vendor.refuse = False
+    clock["now"] += timedelta(minutes=15)
+    asyncio.run(reads.tick())
+    before = len(vendor.asked)
+    clock["now"] += timedelta(minutes=1)
+    asyncio.run(reads.tick())
+    assert len(vendor.asked) > before  # back to every minute at once
+
+
+def test_a_project_that_hangs_never_holds_up_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dashboard_supabase, "READ_LIMIT_S", 0.2)
+    vendor, clock = Vendor(*REFS), {"now": NOW}
+    vendor.hang = REFS[0]
+    reads = ticking(vendor, clock)
+    assert asyncio.run(reads.tick()) == 1
+    held = [reads.of(f"p{n}") for n in range(len(REFS))]
+    assert [h is not None and h.backend is not None for h in held] == [False, *[True] * 5]
 
 
 def test_a_broken_supabase_list_stops_the_start(

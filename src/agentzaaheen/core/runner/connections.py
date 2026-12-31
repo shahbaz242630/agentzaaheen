@@ -61,6 +61,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
+    BackendState,
     CardRecipe,
     Connectable,
     ConnectorBatch,
@@ -70,6 +71,7 @@ from agentzaaheen.core.sdk import (
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
+    QuickState,
     SharedItem,
     SharedSource,
     SourceError,
@@ -94,6 +96,12 @@ READ_PASSED = "probe.read_passed"
 READ_UNEXPECTED = "probe.read_unexpected"
 FAIL_AFTER = 3  # failed reads in a row before a connection is marked failing
 RECONCILE_EVERY = timedelta(seconds=60)
+STATE_EVERY = timedelta(minutes=1)  # how often only a backend's state is read, between full reads
+# For a connection whose state is read often: one read may take this long, so one that hangs never holds up
+# the next for longer.
+READ_LIMIT_S = 45.0
+STATE_LIMIT_S = 20.0
+SLOW_DOWN = tuple(timedelta(minutes=m) for m in (1, 2, 4, 8, 15))  # no reads after each "too many requests"
 MANAGER = "system:connector-manager"
 _UNKNOWN = "unknown"
 
@@ -150,6 +158,10 @@ class CardBoard(Protocol):
 
     def fail(self, project_id: str, connector: str, code: str) -> None:
         """A read failed: keep the last good one, or show why if there is none."""
+        ...
+
+    def saw_state(self, project_id: str, connector: str, state: BackendState) -> None:
+        """A backend's state was read alone, between full reads."""
         ...
 
     def hide(self, project_id: str, connector: str) -> None:
@@ -340,6 +352,9 @@ class _Watch:
         # A shared account (SharedSource): every item of its newest good read, in memory only.
         self.items: tuple[SharedItem, ...] | None = None
         self._unowned: int | None = None
+        self._reading = asyncio.Lock()  # one read of this connection at a time, whoever asked for it
+        self._slowed = 0  # "too many requests" in a row
+        self._quiet_until: datetime | None = None
 
     @property
     def project(self) -> str:
@@ -347,33 +362,96 @@ class _Watch:
         return self.slug or _UNKNOWN
 
     async def run(self) -> None:
-        """Read now and on schedule; re-check the key on its schedule; end if the key can now write."""
+        """Read now and on schedule; re-check the key on its schedule; end if the key can now write.
+
+        A backend's state is also read alone each :data:`STATE_EVERY` between two full reads. After "too
+        many requests" nothing is read until the pause is over.
+        """
         tools = self.tools
         next_read = tools.clock()
+        quick = isinstance(self.plug.connectable, QuickState) and self.plug.reread > STATE_EVERY
         next_check = self.row.last_probe_at + self.plug.recheck
+        next_state = next_read
         checks = tools.recheck is not None and not self.plug.keyless  # no key: nothing to re-check
         while True:
             if tools.clock() >= next_read:
                 await self.read_once()
-                next_read = tools.clock() + self.plug.reread
+                next_read = self._not_before(tools.clock() + self.plug.reread)
+                next_state = self._not_before(tools.clock() + STATE_EVERY)
+            elif quick and tools.clock() >= next_state:
+                await self.state_once()
+                next_state = self._not_before(tools.clock() + STATE_EVERY)
+                next_read = self._not_before(next_read)
             if checks and tools.clock() >= next_check:
                 if await self.check_once():
                     return
                 next_check = tools.clock() + self.plug.recheck
             due = min(next_read, next_check) if checks else next_read
+            due = min(due, next_state) if quick else due
             await tools.sleep(max((due - tools.clock()).total_seconds(), 0.0))
+
+    def _not_before(self, when: datetime) -> datetime:
+        """``when``, or the end of the pause the service asked for if that is later."""
+        return when if self._quiet_until is None else max(when, self._quiet_until)
+
+    def _paced(self, code: str | None) -> None:
+        """Take in how a read went: each "too many requests" in a row makes the pause longer."""
+        if code != SourceErrorCode.RATE_LIMITED.value:
+            self._slowed, self._quiet_until = 0, None
+            return
+        gap = SLOW_DOWN[min(self._slowed, len(SLOW_DOWN) - 1)]
+        self._slowed += 1
+        self._quiet_until = self.tools.clock() + gap
+        say(self._log, "connector_slowed", source=self.row.connector, project=self.project,
+            delay_s=int(gap.total_seconds()))  # fmt: skip
+
+    async def state_once(self) -> None:
+        """Only the backend's state, read alone. One that fails says nothing: the full read judges that."""
+        reader, now = self.plug.connectable, self.tools.clock()
+        if not isinstance(reader, QuickState):  # pragma: no cover  # run() asked already
+            return
+        async with self._reading:
+            try:
+                async with asyncio.timeout(STATE_LIMIT_S):
+                    key = await self.tools.open_key(self.row)
+                    async with self.tools.client_for(self.row.connector, key) as http:
+                        del key  # as in ``_read``: only the client's secret headers hold it
+                        state = await reader.read_state(http, _settings(self.row), now)
+            except Exception as exc:  # noqa: BLE001  # a state not read is read again in a minute
+                self._paced(exc.code.value if isinstance(exc, SourceError) else None)
+                say(self._log, "connector_state_unread", source=self.row.connector, project=self.project,
+                    kind=type(exc).__name__)  # fmt: skip
+            else:
+                self._paced(None)
+                if self.slug is not None:
+                    self.tools.board.saw_state(self.slug, self.row.connector, state)
 
     async def read_once(self) -> None:
         """One read: shown and written down when good; on failure the last good read stays."""
+        async with self._reading:
+            await self._read_in_full()
+
+    async def _read_in_time(self, now: datetime) -> ConnectorBatch:
+        if not isinstance(self.plug.connectable, QuickState):
+            return await self._read(now)  # a long history may take its time
+        try:
+            async with asyncio.timeout(READ_LIMIT_S):
+                return await self._read(now)
+        except TimeoutError:
+            raise SourceError(SourceErrorCode.UNAVAILABLE, "the read took too long") from None
+
+    async def _read_in_full(self) -> None:
         now = self.tools.clock()
         try:
-            batch = await self._read(now)
+            batch = await self._read_in_time(now)
             recipes = card_recipes(self.plug.connectable, batch)
         except SourceError as exc:
+            self._paced(exc.code.value)
             await self._failed(_safe_code(exc.reason_code), kind=None)
         except Exception as exc:  # noqa: BLE001  # one odd connector must never stop the manager
             await self._failed(READ_CRASHED, kind=type(exc).__name__)
         else:
+            self._paced(None)
             await self._worked(recipes, batch, now)
 
     @property

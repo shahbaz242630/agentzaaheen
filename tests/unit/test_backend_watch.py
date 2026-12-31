@@ -26,6 +26,7 @@ from agentzaaheen.core.net.push import MAX_LINES_BYTES
 from agentzaaheen.core.notify import Alert, BackendNews, backends_message
 from agentzaaheen.core.sdk import (
     BackendHealth,
+    BackendState,
     CardRecipe,
     Expect,
     FindingKind,
@@ -48,9 +49,19 @@ from agentzaaheen.plugins.agents.monitoring import Note, watch_backend
 from agentzaaheen.plugins.connectors import supabase
 from tests.unit.test_log_door_lines import lines
 from tools.dashboard import _held_by
-from tools.dashboard_backends import DAY, GAPS, QUIET, STATE_FILE, HeldReads, LaptopBackends, _Due, _groups
+from tools.dashboard_backends import (
+    DAY,
+    GAPS,
+    LOOK_EVERY_S,
+    QUIET,
+    STATE_FILE,
+    HeldReads,
+    LaptopBackends,
+    _Due,
+    _groups,
+)
 from tools.dashboard_reread import Reread
-from tools.dashboard_supabase import SUPABASE_SCHEDULE, SupabaseProject, supabase_portfolio
+from tools.dashboard_supabase import SUPABASE_SCHEDULE, TICK, SupabaseProject, supabase_portfolio
 
 START = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
 ACME = WorkspaceRow(UUID(int=1), "acme", "Acme")
@@ -507,6 +518,61 @@ def test_the_same_read_looked_at_twice_never_confirms_itself() -> None:
     mark, said = step(mark, again, START + FIVE)
     assert said is Stand.UNHEALTHY
     assert (mark.fine_at, mark.bad_at) == (START - FIVE, START)  # since the first of the two reads
+
+
+def state(now: ProjectState, at: datetime) -> BackendState:
+    return BackendState(state=now, fetched_at=at)
+
+
+def test_a_state_read_alone_tells_a_pause_but_only_a_full_read_says_all_is_well() -> None:
+    at = START + timedelta(minutes=1)
+    fine = Mark(Stand.FINE, fine_at=START)
+    full = health(ProjectState.HEALTHY)
+    assert step(fine, BackendLook(FIVE, full, state(ProjectState.PAUSED, at)), at)[1] is Stand.PAUSED
+    # Readable enough to know it is paused, whatever else fails.
+    failing = BackendLook(FIVE, full, state(ProjectState.PAUSED, at), failures=5, failing_since=START)
+    assert step(fine, failing, at)[1] is Stand.PAUSED
+    # Its state says healthy, but the rest could not be read: not known.
+    unread = BackendLook(FIVE, full, state(ProjectState.HEALTHY, at), failures=2, failing_since=START)
+    assert step(fine, unread, at)[1] is Stand.UNREAD
+    # Healthy again since the last full read, which was of a paused one: the next full read says the rest.
+    paused = Mark(Stand.PAUSED, fine_at=START - FIVE, bad_at=START)
+    since = BackendLook(FIVE, health(ProjectState.PAUSED), state(ProjectState.HEALTHY, at))
+    assert step(paused, since, at) == (paused, None)
+    assert step(fine, BackendLook(FIVE, full, state(ProjectState.STARTING, at)), at) == (fine, None)
+    # A service that is unhealthy is not confirmed by reading only the state again.
+    broken = BackendLook(FIVE, health(ProjectState.HEALTHY, broken=["auth"]))
+    mark, _ = step(fine, broken)
+    again = BackendLook(FIVE, health(ProjectState.HEALTHY, broken=["auth"]), state(ProjectState.HEALTHY, at))
+    assert step(mark, again, at)[1] is None
+
+
+def test_a_page_connections_card_and_watch_take_in_its_state_between_full_reads() -> None:
+    page = LivePortfolio(SamplePortfolio(START), names=lambda: {"bolt": "Bolt"}, clock=lambda: START)
+    page.saw_state("bolt", "supabase", state(ProjectState.PAUSED, START))
+    assert page.held("bolt", "supabase") is None  # never read in full: nothing to show yet
+    recipe = CardRecipe(card_id="supabase", title="Backend", source_label="Supabase")
+    page.show("bolt", "supabase", recipe, health(ProjectState.HEALTHY), read_at=START, schedule=FIVE)
+    page.saw_state("bolt", "supabase", state(ProjectState.PAUSED, START + timedelta(minutes=1)))
+    detail = page.project("bolt")
+    assert detail is not None
+    (card,) = [c for c in detail.cards if c.id == "supabase"]
+    assert [e.text for e in card.entries] == ["The Supabase project is paused"]
+
+
+def test_from_the_pause_to_the_phone_is_about_a_minute(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.now += timedelta(seconds=1)
+    app.outside.status["acme"] = "INACTIVE"  # a second after a read: the longest wait there is
+    paused_at, seconds = app.now, 0
+    while not app.outside.phone:
+        seconds += 1
+        app.now = paused_at + timedelta(seconds=seconds)
+        if (seconds + 1) % TICK.total_seconds() == 0:
+            app.reread_now()
+        if seconds % LOOK_EVERY_S == 0:
+            asyncio.run(app.backends.round())
+    assert seconds <= TICK.total_seconds() + LOOK_EVERY_S
 
 
 def test_reads_that_simply_stopped_are_unread_but_a_woken_machine_is_given_time() -> None:

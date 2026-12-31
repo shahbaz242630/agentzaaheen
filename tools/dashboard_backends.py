@@ -53,7 +53,7 @@ from agentzaaheen.core.notify import (
     backend_line,
     backends_message,
 )
-from agentzaaheen.core.sdk import BackendHealth, get_logger, say
+from agentzaaheen.core.sdk import BackendHealth, BackendState, get_logger, say
 from agentzaaheen.core.sdk.backend_watch import (
     BackendChange,
     BackendLook,
@@ -90,11 +90,17 @@ class HeldReads:
 
     def add(self, reads: Mapping[str, BackendHealth | str], at: datetime) -> None:
         """One round of reads: each project's health, or the reason code of its failure."""
-        now: dict[str, HeldRead] = {}
+        now = dict(self._held)
         for project, read in reads.items():
-            before = self._held.get(project, HeldRead(self._every))
+            before = now.get(project, HeldRead(self._every))
             now[project] = before.failed(read, at) if isinstance(read, str) else before.good(read)
         self._held = now
+
+    def saw(self, project: str, state: BackendState) -> None:
+        """``project``'s state, read alone between two full reads."""
+        before = self._held.get(project)
+        if before is not None:
+            self._held = {**self._held, project: before.saw(state)}
 
     def of(self, project: str, vendor: str) -> HeldRead | None:
         """``project``'s newest read from ``vendor`` (``None``: it is not on this list)."""
@@ -201,7 +207,9 @@ class LaptopBackends:
             held = next((h for of in self._held if (h := of(project, vendor.id)) is not None), None)
             if held is not None:
                 health = held.read if isinstance(held.read, BackendHealth) else None
-                look = BackendLook(held.schedule, health, held.failures, held.failing_since, held.code)
+                look = BackendLook(
+                    held.schedule, health, held.state, held.failures, held.failing_since, held.code
+                )
                 found.append((vendor, look))
         return tuple(found)
 

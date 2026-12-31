@@ -59,6 +59,7 @@ from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.scheduler import snapshot_from_rows
 from agentzaaheen.core.sdk import (
     BackendHealth,
+    BackendState,
     CardRecipe,
     CheckStatus,
     ConnectorBatch,
@@ -317,8 +318,10 @@ class LivePortfolio:
 
         def maker(one: CardRecipe) -> CardMaker:
             def make() -> Card:  # built on every request, so its freshness is judged when shown
+                held = self.held(project_id, connector) if isinstance(batch, BackendHealth) else None
+                newest = held.backend if held is not None else None  # with its state as read since
                 return build_card(
-                    one, batch, read_at=read_at, schedule=schedule, now=self._clock(), misses=misses
+                    one, newest or batch, read_at=read_at, schedule=schedule, now=self._clock(), misses=misses
                 )
 
             return make
@@ -348,6 +351,13 @@ class LivePortfolio:
             self._misses.pop((project_id, connector), None)
             self._held.pop((project_id, connector), None)
             self._cards = MappingProxyType(_without(self._cards, project_id, connector))
+
+    def saw_state(self, project_id: str, connector: str, state: BackendState) -> None:
+        """A backend's state was read alone, between full reads (nothing if it was never read in full)."""
+        with self._lock:
+            held = self._held.get((project_id, connector))
+            if held is not None:
+                self._held[(project_id, connector)] = held.saw(state)
 
     def held(self, project_id: str, connector: str) -> HeldRead | None:
         """``connector``'s newest health read on ``project_id``; ``None``: it is not connected there.

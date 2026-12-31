@@ -2358,6 +2358,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"The next round runs in 5 minutes. {_SEE_DASHBOARD}",
     ),
+    "connector_slowed": LogEvent(
+        "warning",
+        what="{source} said it was asked too often for {project}; nothing more is read there for {delay_s} "
+        "seconds.",
+        why="Its limit counts every reader of the same account, not only ours. The pause grows each time it "
+        "says so again.",
+        next="Nothing to do if it passes. If it goes on, see what else reads that account.",
+    ),
+    "connector_state_unread": LogEvent(
+        "info",
+        what="The state of {project} at {source} could not be read this time ({kind}).",
+        why="Only the state is read between full reads; one that fails is read again in a minute, and only "
+        "failed full reads count as not readable.",
+    ),
     "backend_changed": LogEvent(
         "info",
         what="The {source} backend of {project} changed: its newest reads say it is {status}.",
@@ -2406,7 +2420,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "reread_done": LogEvent(
         "info",
         what="Read {source} again: {failing} projects could not be read.",
-        why="Paddle, Stripe and GitHub are read again every hour and Supabase every 5 minutes, so their "
+        why="Paddle, Stripe and GitHub are read again every hour and Supabase every few minutes, so their "
         "cards never go out of date.",
     ),
     "reread_failed": LogEvent(

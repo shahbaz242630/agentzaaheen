@@ -440,7 +440,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     A connector in ``off`` (switched off on the Customize page) is not read at all, nor a flag's
     key already in the vault (``vaulted``: its connection serves the card, F21). GitHub reads
     ``repos`` (each project's saved repository; without it, ``GITHUB_REPOS``: none).
-    GitHub is read again every hour and Supabase every 5 minutes (``held`` keeps those reads for the
+    GitHub is read again every hour and Supabase every minute (``held`` keeps those reads for the
     backend watch); uptime has its own 5-minute watch. ``may_send`` is asked before an uptime alert goes
     to the phone (none in standby, ADR-047).
     """

@@ -1,4 +1,4 @@
-"""Paddle, GitHub (every hour) and Supabase (every 5 minutes) read again while the dashboard runs.
+"""Paddle and GitHub (every hour) and Supabase (every minute) read again while the dashboard runs.
 
 Each is read once at start (so the cards are real from the first page). Before
 this, nothing read them again: every card turned "unknown" two hours later and
@@ -37,6 +37,7 @@ class Reread:
     source: str
     read: Callable[[], Awaitable[int]]
     every: timedelta = REREAD
+    quiet: bool = False  # read so often that only a change in how many failed is logged
 
 
 def start_rereads(reads: Sequence[Reread]) -> None:
@@ -46,7 +47,7 @@ def start_rereads(reads: Sequence[Reread]) -> None:
         HourlyReads(due, interval_s=every.total_seconds()).start()
         minutes = int(every.total_seconds()) // 60
         names = ", ".join(read.source for read in due)
-        often = "hour" if minutes == 60 else f"{minutes} minutes"
+        often = {60: "hour", 1: "minute"}.get(minutes, f"{minutes} minutes")
         print(f"dashboard: {names} will be read again every {often}.")
 
 
@@ -57,6 +58,7 @@ class HourlyReads:
         self._reads = tuple(reads)
         self._interval_s = interval_s
         self._stop = threading.Event()
+        self._failing: dict[str, int] = {}
         self._log = get_logger("agentzaaheen.reread")
 
     async def round(self) -> None:
@@ -70,7 +72,9 @@ class HourlyReads:
                 except Exception as exc:  # noqa: BLE001  # one odd source must never stop the rest
                     say(self._log, "reread_crashed", source=reread.source, kind=type(exc).__name__)
                 else:
-                    say(self._log, "reread_done", source=reread.source, failing=failing)
+                    if not (reread.quiet and self._failing.get(reread.source) == failing):
+                        say(self._log, "reread_done", source=reread.source, failing=failing)
+                    self._failing[reread.source] = failing
 
     def start(self) -> threading.Thread:
         """Re-read in the background until :meth:`stop` (a daemon thread: it ends with the dashboard)."""

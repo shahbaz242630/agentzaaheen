@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from agentzaaheen.core.sdk.backend import BackendHealth, ProjectState
+from agentzaaheen.core.sdk.backend import BackendHealth, BackendState, ProjectState
 
 CONFIRM = 2  # failed tries in a row before "could not be read", as uptime confirms a failure
 OLDEST = timedelta(minutes=15)  # a read older than this (or three missed reads, if longer) is no read
@@ -58,6 +58,7 @@ class BackendLook:
 
     every: timedelta  # how often it is read
     health: BackendHealth | None = None
+    state: BackendState | None = None  # its state alone, when read since ``health``
     failures: int = 0
     failing_since: datetime | None = None
     code: str = ""  # the newest failure's reason code
@@ -150,8 +151,21 @@ _SURE = {
 }
 
 
+def _trouble(state: ProjectState, at: datetime) -> _Seen | None:
+    """What a state says by itself; ``None`` for healthy and for starting."""
+    sure = _SURE.get(state)
+    if sure is not None:
+        return _Seen(sure, at)
+    twice = {ProjectState.UNKNOWN: Stand.UNKNOWN, ProjectState.UNHEALTHY: Stand.UNHEALTHY}.get(state)
+    return None if twice is None else _Seen(twice, at, again_after=timedelta(0))
+
+
 def _seen(look: BackendLook, now: datetime) -> _Seen | None:  # noqa: PLR0911  # one return per answer
     """What the newest read says, or ``None`` when it settles nothing (one failed try, still starting)."""
+    if look.state is not None:
+        trouble = _trouble(look.state.state, look.state.fetched_at)
+        if trouble is not None:  # the state could be read, so it is known even when the rest cannot be
+            return trouble
     if look.failures >= CONFIRM:
         return _Seen(Stand.UNREAD, now)
     health = look.health
@@ -162,16 +176,15 @@ def _seen(look: BackendLook, now: datetime) -> _Seen | None:  # noqa: PLR0911  #
         return _Seen(Stand.UNREAD, now, again_after=look.every * 2)
     if look.failures:
         return None
-    sure = _SURE.get(health.state)
-    if sure is not None:
-        return _Seen(sure, health.fetched_at)
-    if health.state is ProjectState.STARTING:
-        return None
-    if health.state is ProjectState.UNKNOWN:
-        return _Seen(Stand.UNKNOWN, health.fetched_at, again_after=timedelta(0))
-    if health.state is ProjectState.UNHEALTHY or health.healthy_services < len(health.services):
+    if look.state is not None and look.state.state is not health.state:
+        return None  # starting, or healthy again since the full read: the next full read says the rest
+    trouble = _trouble(health.state, health.fetched_at)
+    if trouble is not None or health.state is ProjectState.STARTING:
+        return trouble
+    if health.healthy_services < len(health.services):
         return _Seen(Stand.UNHEALTHY, health.fetched_at, again_after=timedelta(0))
-    return _Seen(Stand.FINE, health.fetched_at, again_after=timedelta(0))  # after a trouble only
+    at = health.fetched_at if look.state is None else look.state.fetched_at
+    return _Seen(Stand.FINE, at, again_after=timedelta(0))  # after a trouble only
 
 
 def _part(value: Stand | datetime | None) -> str:
