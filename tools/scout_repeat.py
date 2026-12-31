@@ -311,7 +311,9 @@ def git_repo(folder: Path, rev: str) -> Repo:
 
     def git(*args: str) -> bytes:
         command = ["git", "-C", str(folder), *args]
-        done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603  # nosec B603
+        # Inside a git hook, git's own variables name the hook's repository and win over -C.
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        done = subprocess.run(command, capture_output=True, check=False, env=env)  # noqa: S603  # nosec B603
         if done.returncode:
             raise ValueError(f"git could not read {rev} in {folder}")
         return done.stdout

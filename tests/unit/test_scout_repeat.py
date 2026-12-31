@@ -428,7 +428,7 @@ def test_the_length_of_the_prompts_needs_no_model(capsys: pytest.CaptureFixture[
 
 
 def test_a_clone_is_read_at_a_commit_without_its_secrets(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def git(*args: str) -> None:
         who = ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
@@ -443,7 +443,9 @@ def test_a_clone_is_read_at_a_commit_without_its_secrets(
     (tmp_path / "tide.py").write_text("x = 1\n", encoding="utf-8")
     git("add", "tide.py")
     git("commit", "-q", "--no-verify", "-m", "two")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # as in a hook: another repository
     found = git_repo(tmp_path, "HEAD")
+    monkeypatch.delenv("GIT_DIR")
     assert found.name == f"local/{tmp_path.name}"
     assert {p: t.strip() for p, t in found.files.items()} == {
         ".env": "", "README.md": "A tide clock.", "tide.py": "",

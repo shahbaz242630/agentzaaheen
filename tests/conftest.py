@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Iterator
 
@@ -21,6 +22,11 @@ settings.register_profile("agentzaaheen", deadline=None)
 settings.load_profile("agentzaaheen")
 
 build_routes_untraced()
+
+# A push runs these tests inside a git hook, where git's own variables name OUR repository and win over
+# ``git -C``: a test that made a repository of its own wrote its commits into our branch (31 Dec 2026).
+for _name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[_name]
 
 
 @pytest.fixture(autouse=True)
