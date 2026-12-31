@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentzaaheen.core.registry.roles import load_roles
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.scheduler.start_times import Start
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.plugins import roles
@@ -23,8 +24,8 @@ EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
 SAGE = WorkspaceRow(UUID(int=78), "sage", "Sage")
 
 
-def ask(approved: dict[str, str] | None) -> LaptopAsk:
-    async def brief(workspace: WorkspaceRow) -> str | None:
+def ask(approved: dict[str, ProjectBrief] | None) -> LaptopAsk:
+    async def brief(workspace: WorkspaceRow) -> ProjectBrief | None:
         return None if approved is None else approved.get(workspace.slug)
 
     nothing: Any = None
@@ -35,8 +36,9 @@ def ask(approved: dict[str, str] | None) -> LaptopAsk:
 
 
 def test_an_agent_starts_from_its_own_projects_approved_brief() -> None:
-    desk = ask({"eva": "Approved words."})
-    assert asyncio.run(desk._brief(EVA)) == "Approved words."
+    approved = ProjectBrief("Approved words.", ("Maps",), ("Walls",))
+    desk = ask({"eva": approved})
+    assert asyncio.run(desk._brief(EVA)) == approved
     assert asyncio.run(desk._brief(SAGE)) == "the file of sage"  # nothing approved there: its file
 
 

@@ -31,6 +31,7 @@ from agentzaaheen.core.policy.project_setup import (
     setup_purpose,
 )
 from agentzaaheen.core.registry.roles import load_roles
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_text
 from agentzaaheen.core.scheduler.start_times import Start
 from agentzaaheen.core.store import (
     AgentSchedules,
@@ -39,9 +40,21 @@ from agentzaaheen.core.store import (
     ProjectSetup,
     ProjectSetups,
     WorkspaceRow,
+    migrate,
 )
+from agentzaaheen.core.store.migrations import MIGRATIONS
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
-from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tests.integration.conftest import APP as DB_APP
+from tests.integration.conftest import OWNER as DB_OWNER
+from tests.integration.conftest import (
+    ScratchDb,
+    add_workspaces,
+    connect_as,
+    drop_database,
+    empty_database,
+    open_db,
+    run,
+)
 from tests.integration.test_agent_chains import CAFE, ROLES, SHOP, TENANT, Clock, Hello, signed
 from tests.unit.test_registry_roles import pack
 from tools import dashboard_setup
@@ -330,13 +343,86 @@ def test_the_database_holds_a_setup_to_its_shape(test_db: ScratchDb) -> None:
             await ProjectSetups(db.scoped(TENANT, SHOP)).put(ProjectSetup("A shop.", (), "user:x", now, now))
         conn = await connect_as(test_db.app_url, TENANT, SHOP)
         try:
-            for change in ("brief = ''", "set_by = 'system:board'", "documents = ARRAY[NULL]::text[]"):
+            for change in (
+                "brief = ''",
+                "set_by = 'system:board'",
+                "documents = ARRAY[NULL]::text[]",
+                "planned = ARRAY[NULL]::text[]",
+                "unclear = array_fill('x'::text, ARRAY[13])",
+            ):
                 with pytest.raises(asyncpg.CheckViolationError):
                     await conn.execute(f"UPDATE agentzaaheen.project_setups SET {change}")  # noqa: S608
         finally:
             await conn.close()
 
     run(body())
+
+
+def test_what_may_not_work_is_kept_and_signed_apart_from_the_brief(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    hidden = "\u202eMaps\u202c \u200bof walks"
+    lists = replace(WANTED, planned=(hidden, " - Walls ", ""), unclear=("Answers\ncalls",))
+
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            desk = Desk(db, tmp_path)
+            assert await desk.approve(lists) is SetupVerdict.DONE
+            kept = await desk.rules.approved(SHOP)
+            assert kept is not None
+            assert (kept.planned, kept.unclear) == (("Maps of walks", "Walls"), ("Answers calls",))
+            assert await desk.approve(replace(WANTED, unclear=("x",) * 13)) is SetupVerdict.BAD_LISTS
+            secret = replace(WANTED, unclear=("Use ghp_" + "a1B2" * 9,))
+            assert await desk.approve(secret) is SetupVerdict.BRIEF_HOLDS_SECRET
+
+    run(body())
+    assert setup_purpose(SHOP, lists) != setup_purpose(SHOP, WANTED)
+    assert setup_purpose(SHOP, lists) != setup_purpose(SHOP, replace(lists, planned=("Maps of walks",)))
+
+
+def test_a_setup_approved_before_0081_reads_as_before_with_both_lists_empty(test_db: ScratchDb) -> None:
+    server, name = test_db.server, empty_database(test_db.server)
+    words = "What it is: a shop.\nComing, not available yet:\n- Maps\nBuilt with: Python."
+    at = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+    old = ProjectSetup(words, ("README.md", "docs/pricing.md"), "user:x", at, at)
+
+    async def body() -> None:
+        async with open_db(server.url(DB_OWNER, server.owner_password, name)) as db:
+            await migrate(db, tuple(m for m in MIGRATIONS if m.version < 81))
+            async with db.transaction() as conn:  # as an install of before kept it
+                await conn.execute("ALTER TABLE agentzaaheen.project_setups NO FORCE ROW LEVEL SECURITY")
+                await conn.execute("ALTER TABLE agentzaaheen.project_setups DISABLE TRIGGER USER")
+                for fk in await conn.fetch(
+                    "SELECT conname FROM pg_constraint WHERE contype = 'f' "
+                    "AND conrelid = 'agentzaaheen.project_setups'::regclass"
+                ):
+                    await conn.execute(
+                        f'ALTER TABLE agentzaaheen.project_setups DROP CONSTRAINT "{fk["conname"]}"'
+                    )
+                await conn.execute(
+                    "INSERT INTO agentzaaheen.project_setups "
+                    "(tenant_id, project_id, brief, documents, set_by, set_at, step_up_at) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    TENANT, SHOP, old.brief, list(old.documents), old.set_by, at, at,
+                )  # fmt: skip
+                await conn.execute("ALTER TABLE agentzaaheen.project_setups FORCE ROW LEVEL SECURITY")
+            assert await migrate(db, tuple(m for m in MIGRATIONS if m.version <= 81)) == [81]
+        async with open_db(server.url(DB_APP, server.app_password, name)) as db:
+            here = ProjectSetups(db.scoped(TENANT, SHOP))
+            assert await here.get() == old
+            assert (old.planned, old.unclear) == ((), ())
+            assert await ProjectSetups(db.scoped(TENANT, CAFE)).get() is None  # the wall still stands
+            newer = replace(old, brief="A shop.", planned=("Maps",), unclear=("Answers calls",))
+            await here.put(newer)  # the app may change the two new columns
+            assert await here.get() == newer
+
+    try:
+        run(body())
+    finally:
+        drop_database(server, name)
+    shown = brief_text(ProjectBrief(old.brief, old.planned, old.unclear))
+    assert shown == brief_text(old.brief)
+    assert "What it is: a shop.\nBuilt with: Python." in shown
 
 
 def test_the_purpose_names_the_project() -> None:

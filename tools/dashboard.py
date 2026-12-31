@@ -176,6 +176,7 @@ from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkBoard, WorkspaceTools
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.email_triage import MODEL_TIMEOUT_S, ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
@@ -1527,7 +1528,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
     briefs: ProjectBriefs | None = None,
-    approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
+    approved_brief: Callable[[WorkspaceRow], Awaitable[ProjectBrief | None]] | None = None,
     clock: Callable[[], datetime],
     workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
     phone: Phone | None = None,

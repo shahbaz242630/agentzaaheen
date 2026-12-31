@@ -17,6 +17,7 @@ const REASON: Record<string, string> = {
   "setup.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
   "setup.bad_brief": "The brief must be 1 to 4,000 characters.",
   "setup.brief_holds_secret": "The brief holds something that looks like a key or password. Take it out first.",
+  "setup.bad_lists": "Each list of things that may not work can hold 12 at most.",
   "setup.bad_documents": "One of the documents cannot be read. Untick it and try again.",
   "setup.bad_agents": "One of the agents is not in the library any more. Untick it and try again.",
   "setup.bad_schedule": "One of the schedules is not complete: it needs a time, a day and a task.",
@@ -130,6 +131,9 @@ interface Props {
   brief: string;
   // What the draft's sentences were read from, and which of them need a person's eye.
   claims?: readonly BriefClaim[];
+  // What the scout found planned, and what it could not tell is there yet: apart from the brief's own words.
+  planned?: readonly string[];
+  unclear?: readonly string[];
   documents: readonly string[];
   // The agents ticked above that the project does not have yet.
   agents: readonly PickedAgent[];
@@ -175,15 +179,61 @@ const PART: Record<BriefClaim["part"], string> = {
   who: "Who it is for",
   does: "What it does",
   planned: "Coming",
+  unclear: "Not clear if it works yet",
 };
+
+const MAX_THINGS = 12;
+const listed = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+const same = (text: string, things: readonly string[]): boolean => listed(text).join("\n") === things.join("\n");
+
+interface ThingListProps {
+  id: string;
+  label: string;
+  help: string;
+  value: string;
+  onChange: (value: string) => void;
+}
+
+function ThingList({ id, label, help, value, onChange }: ThingListProps) {
+  return (
+    <div className="mt-3">
+      <label htmlFor={id} className="text-[13px] font-semibold text-ink">
+        {label}
+      </label>
+      <p id={`${id}-help`} className="mb-1 text-xs text-muted">
+        {help}
+      </p>
+      <textarea
+        id={id}
+        aria-describedby={`${id}-help`}
+        value={value}
+        maxLength={2400}
+        rows={Math.min(Math.max(value.split("\n").length, 2), 8)}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+        className={`${FIELD} block w-full`}
+      />
+    </div>
+  );
+}
 
 // Where the draft's sentences come from: the ones to check are always in view, the rest one click away. A quote
 // shows that the words are in the repository, not that the sentence follows from them: that is for the reader.
-function ClaimSources({ claims }: { claims: readonly BriefClaim[] }) {
+function ClaimSources({ claims, newDraft }: { claims: readonly BriefClaim[]; newDraft: boolean }) {
   const doubtful = claims.filter((claim) => claim.check !== "");
   const others = claims.filter((claim) => claim.check === "");
   return (
     <div className="mt-2 flex flex-col gap-2 text-xs text-muted">
+      {newDraft && (
+        <p className="font-medium text-ink">
+          These notes belong to the scout's new draft, not to the brief shown above, which you approved before.
+        </p>
+      )}
       {doubtful.length > 0 && (
         <div>
           <p className="font-medium text-ink">Check these before you approve</p>
@@ -218,11 +268,13 @@ function ClaimList({ claims, label }: { claims: readonly BriefClaim[]; label: st
   );
 }
 
-function SetupForm({ slug, name, brief, claims = [], documents, agents, capMinor, busy, onApproved, setup }: Props & { setup: SetupOut }) {
+function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [], documents, agents, capMinor, busy, onApproved, setup }: Props & { setup: SetupOut }) {
   const ids = useId();
   const approved = setup.approved;
   const found = [...new Set([...(approved?.documents ?? []), ...documents])];
   const [words, setWords] = useState(approved?.brief ?? brief);
+  const [coming, setComing] = useState((approved === null ? planned : (approved.planned ?? [])).join("\n"));
+  const [doubtful, setDoubtful] = useState((approved === null ? unclear : (approved.unclear ?? [])).join("\n"));
   const [docs, setDocs] = useState<readonly string[]>(approved?.documents ?? documents);
   const [plans, setPlans] = useState<Record<string, Plan>>({});
   const [capText, setCapText] = useState(capMinor === null ? DEFAULT_CAP : String(capMinor / 100));
@@ -257,9 +309,12 @@ function SetupForm({ slug, name, brief, claims = [], documents, agents, capMinor
   const badPlan = agents
     .map((agent) => ({ agent, plan: planOf(agent) }))
     .find(({ plan }) => plan.byItself && (plan.task.trim() === "" || whenProblem(plan.time, plan.days) !== null));
+  const newer = approved !== null && brief !== "" && (words !== brief || !same(coming, planned) || !same(doubtful, unclear));
   const why =
     words.trim() === ""
       ? "Write what the project is, in a few sentences."
+      : Math.max(listed(coming).length, listed(doubtful).length) > MAX_THINGS
+        ? `Keep each list to ${String(MAX_THINGS)} things.`
       : badPlan !== undefined
         ? `${badPlan.agent.title} needs a time, a day and a task.`
         : cap === "bad" || cap === null || cap === 0
@@ -271,6 +326,8 @@ function SetupForm({ slug, name, brief, claims = [], documents, agents, capMinor
     const wanted: ProjectSetupIn = {
       brief: words.trim(),
       documents: found.filter((path) => docs.includes(path)),
+      ...(listed(coming).length > 0 && { planned: listed(coming) }),
+      ...(listed(doubtful).length > 0 && { unclear: listed(doubtful) }),
       agents: agents.map((agent) => {
         const plan = planOf(agent);
         return {
@@ -327,18 +384,34 @@ function SetupForm({ slug, name, brief, claims = [], documents, agents, capMinor
           }}
           className={`${FIELD} block w-full`}
         />
-        {approved !== null && brief !== "" && words !== brief && (
+        <ThingList
+          id={`${ids}-planned`}
+          label="Coming, not available yet"
+          help="One thing on each line. Agents never promise these."
+          value={coming}
+          onChange={setComing}
+        />
+        <ThingList
+          id={`${ids}-unclear`}
+          label="Not clear if it works yet"
+          help="Settle each one: move it into the brief if it works, to the list above if it is only planned, or delete it. For what stays here, agents say neither that it works nor that it does not."
+          value={doubtful}
+          onChange={setDoubtful}
+        />
+        {newer && (
           <button
             type="button"
             className={`${BTN} mt-2`}
             onClick={() => {
               setWords(brief);
+              setComing(planned.join("\n"));
+              setDoubtful(unclear.join("\n"));
             }}
           >
             Use the scout's new draft
           </button>
         )}
-        {claims.length > 0 && <ClaimSources claims={claims} />}
+        {claims.length > 0 && <ClaimSources claims={claims} newDraft={newer} />}
       </div>
 
       {found.length > 0 && (

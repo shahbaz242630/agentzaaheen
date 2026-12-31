@@ -395,7 +395,15 @@ export type AgentSchedulesOut = z.infer<typeof AgentSchedulesOut>;
 // the person asking may do. Mirrors core/api/project_setup.py.
 export const SetupOut = z.strictObject({
   connected: z.boolean(),
-  approved: z.strictObject({ brief: z.string(), documents: z.array(z.string()), set_at: time }).nullable(),
+  approved: z
+    .strictObject({
+      brief: z.string(),
+      documents: z.array(z.string()),
+      planned: z.array(z.string()).optional(),
+      unclear: z.array(z.string()).optional(),
+      set_at: time,
+    })
+    .nullable(),
   may_approve: z.boolean(),
   may_board: z.boolean(), // the owner's alone
   claude_key: z.boolean(), // the Board works with one
@@ -412,6 +420,9 @@ export type SetupOut = z.infer<typeof SetupOut>;
 export interface ProjectSetupIn {
   brief: string;
   documents: string[];
+  // What may not work, one thing each; left out when there is none. Agents read them marked untrusted.
+  planned?: string[];
+  unclear?: string[];
   agents: { role_id: string; schedule: AgentScheduleIn | null }[];
   cap_minor: number;
   board: boolean;
@@ -1254,7 +1265,7 @@ export type RoleAdvice = z.infer<typeof RoleAdvice>;
 // One thing the scout's brief says and the words it was read from; `check` says why a person should look at it.
 // The limits are double the server's: an emoji is one character there and two here.
 export const BriefClaim = z.strictObject({
-  part: z.enum(["what", "problem", "who", "does", "planned"]),
+  part: z.enum(["what", "problem", "who", "does", "planned", "unclear"]),
   text: z.string().max(340),
   file: repoPath,
   quote: z.string().max(200),
@@ -1272,7 +1283,10 @@ export const ScoutReport = z.strictObject({
   // The draft brief and the product documents code picked; empty in advice saved before 23 Dec 2026.
   brief: z.string().max(2500),
   // What each claim in the brief was read from; none in advice saved before January 2027.
-  claims: z.array(BriefClaim).max(19).optional(),
+  claims: z.array(BriefClaim).max(27).optional(),
+  // Apart from the brief: what is planned, and what is not clear to work yet (the repository's words).
+  planned: z.array(z.string().max(400)).max(9).optional(),
+  unclear: z.array(z.string().max(400)).max(9).optional(),
   documents: z.array(repoPath).max(12),
 });
 export type ScoutReport = z.infer<typeof ScoutReport>;

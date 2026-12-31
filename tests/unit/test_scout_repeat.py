@@ -108,15 +108,40 @@ def shape_for(name: str) -> ScoutShape:
 # ---- the second try
 
 
-def test_faulty_claims_go_back_once_and_what_is_still_wrong_is_left_out() -> None:
-    shape = shape_for("planned-mixed")
+def test_a_claim_with_no_source_goes_back_once_and_is_then_left_out() -> None:
+    shape = shape_for("clear-readme")
     with pytest.raises(ShapeRefusal) as refused:
-        shape.check(reply("planned-mixed", careless=True))
+        shape.check(reply("clear-readme", careless=True))
     assert refused.value.code == FAULTY_CLAIMS
-    assert "brief.what, item 2" in refused.value.tell
-    assert "Shared Lists" in refused.value.tell
+    assert "brief.who, item 2" in refused.value.tell
+    report = shape.check(reply("clear-readme", careless=True))
+    assert "Garden centres." not in report.model_dump_json()
+
+
+def test_a_claim_on_a_planned_thing_needs_no_second_answer_and_waits_for_the_owner() -> None:
+    shape = shape_for("planned-mixed")
     report = shape.check(reply("planned-mixed", careless=True))
     assert report.summary == "Keeps track of the food in a kitchen."
+    assert report.unclear == ("It has shared lists and recipe follow-ups.",)
+
+
+def test_two_answers_are_placed_anew_when_joined() -> None:
+    """What one answer read as planned and the other as working is not clear, whichever came first."""
+    planned, works = json.loads(reply("clear-readme")), json.loads(reply("clear-readme"))
+    quote = "See which plants are thirsty today"
+    planned["brief"] |= {
+        "planned": [{"quote": quote, "text": "A list of thirsty plants"}],
+        "who": [{"quote": "never said anywhere", "text": "Everyone."}],
+    }
+    works["brief"]["does"].append({"quote": quote, "text": "Shows a list of thirsty plants"})
+    works["brief"]["who"] = [{"quote": "never said anywhere", "text": "Everyone."}]
+    for first, second in ((planned, works), (works, planned)):
+        shape = shape_for("clear-readme")
+        with pytest.raises(ShapeRefusal):
+            shape.check(json.dumps(first))
+        report = shape.check(json.dumps(second))
+        assert report.unclear == ("Shows a list of thirsty plants",)
+        assert "thirsty" not in report.brief
 
 
 def test_a_second_answer_that_is_unusable_or_poorer_never_costs_the_first() -> None:
@@ -191,7 +216,8 @@ def test_careful_and_careless_runs_end_with_the_same_facts(
     assert asyncio.run(repeat(model, [repo(name)], ROLES, 3, show=True))
     said = capsys.readouterr().out
     assert "DIFFERS" not in said
-    assert CARELESS[name][1][1] not in said
+    works = said.split("not clear if it works yet:")[0]  # what a run says works comes first
+    assert f"- {CARELESS[name][1][1]}" not in works
 
 
 def test_the_samples_hold_what_they_are_for() -> None:

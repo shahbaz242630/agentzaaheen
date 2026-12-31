@@ -169,7 +169,7 @@ def _suspects(report: ScoutReport, texts: Sequence[RepoFile]) -> tuple[str, ...]
     planned = [line for line in lines if line.startswith(MARK)]
     found: list[str] = []
     for claim in report.claims:
-        if claim.part == "planned" or claim.check:
+        if claim.part in {"planned", "unclear"} or claim.check:
             continue
         others = [n for n in lines if n not in planned and _letters(claim.quote) not in _letters(n)]
         rare = _stems(claim.text) - set().union(*map(_stems, others))
@@ -185,7 +185,7 @@ def facts_of(
     """The report's facts, with its claims looked up and compared once more."""
     texts = product_files(bundle)
     shown = _letters(_NOT_WORDS.sub("", " ".join(f.text for f in texts)))
-    others = [c for c in report.claims if c.part != "planned"]
+    others = [c for c in report.claims if c.part not in {"planned", "unclear"}]
     sure = [c.text for c in report.claims if c.part == "planned" and not c.check]
     names = {n: _letters(n) for n in sure if len(n.split()) > 1}
     said = [c.text for c in others if not c.check] + [r.reason for r in report.roles]
@@ -197,7 +197,11 @@ def facts_of(
         missing=tuple(p for p in ("what", "problem", "who", "does") if all(c.part != p for c in others)),
         what=report.summary,
         live=tuple(sorted({_line_of(c.quote, texts) for c in others if c.part == "does"})),
-        unsupported=tuple(c.text for c in others if _letters(c.quote) not in shown or not _letters(c.quote)),
+        unsupported=tuple(
+            c.text
+            for c in report.claims
+            if c.part != "planned" and (_letters(c.quote) not in shown or not _letters(c.quote))
+        ),
         contradictions=tuple(
             f"{n}: {text}" for text in said for n, key in names.items() if key in _letters(text)
         ),
@@ -267,6 +271,8 @@ def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
 def shown(report: ScoutReport) -> list[str]:
     """The brief, and under it each claim beside its quote, for a person to judge."""
     lines = [f"    | {line}" for line in report.brief.splitlines()]
+    lines += [f"    | planned: {thing}" for thing in report.planned]
+    lines += [f"    | not clear if it works yet: {thing}" for thing in report.unclear]
     lines += [
         f'    {c.part}: {c.text}\n      from {c.file}: "{c.quote}"{f" CHECK: {c.check}" if c.check else ""}'
         for c in report.claims

@@ -23,12 +23,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+from agentzaaheen.core.llm_gateway.scout_text import plain_text, visible
 from agentzaaheen.core.policy.access import Channel, Operation, Role
 from agentzaaheen.core.policy.agent_schedules import (
     AgentScheduleControl,
@@ -55,6 +56,8 @@ from agentzaaheen.core.sdk import (
 from agentzaaheen.core.store import Database, ProjectSetup, ProjectSetups
 
 MAX_BRIEF = 4_000  # as an agent reads it (core.runner.brief)
+MAX_THINGS = 12  # in each list of things that may not work
+MAX_THING = 200  # characters of one
 MAX_AGENTS = 40
 MAX_PATH = 200
 MAX_CAP_MINOR = 100_000_00  # a typing mistake, not a real monthly cap
@@ -69,6 +72,7 @@ class SetupVerdict(StrEnum):
     PASSKEY_FAILED = "setup.passkey_failed"
     BAD_BRIEF = "setup.bad_brief"  # 1 to 4,000 characters
     BRIEF_HOLDS_SECRET = "setup.brief_holds_secret"  # noqa: S105  # nosec B105  # a verdict, not a password
+    BAD_LISTS = "setup.bad_lists"  # more than 12 things planned, or not clear
     BAD_DOCUMENTS = "setup.bad_documents"
     BAD_AGENTS = "setup.bad_agents"  # too many, a role twice, or one not in the library
     BAD_SCHEDULE = "setup.bad_schedule"
@@ -94,10 +98,17 @@ class WantedSetup:
     agents: tuple[WantedAgent, ...]
     cap_minor: int
     board: bool
+    planned: tuple[str, ...] = ()  # the repository's words, as the person left them: one thing each
+    unclear: tuple[str, ...] = ()
 
     def cleaned(self) -> WantedSetup:
-        """The same, with the space around the brief taken off."""
-        return WantedSetup(self.brief.strip(), self.documents, self.agents, self.cap_minor, self.board)
+        """The same, without characters nobody sees, the space around the brief and empty things."""
+        return replace(
+            self,
+            brief=visible(self.brief).strip(),
+            planned=_things(self.planned),
+            unclear=_things(self.unclear),
+        )
 
 
 def setup_purpose(workspace_id: UUID, wanted: WantedSetup) -> str:
@@ -110,6 +121,7 @@ def setup_purpose(workspace_id: UUID, wanted: WantedSetup) -> str:
             [[a.role_id, _exact(a.schedule)] for a in wanted.agents],
             wanted.cap_minor,
             wanted.board,
+            [list(wanted.planned), list(wanted.unclear)],
         ],
         separators=(",", ":"),
     )
@@ -219,7 +231,15 @@ class SetupControl:
     ) -> bool:
         """Keep each part, the project's own switch last; ``False`` at the first one refused."""
         await self._rows(workspace_id).put(
-            ProjectSetup(wanted.brief, wanted.documents, principal.actor, self._clock(), signed)
+            ProjectSetup(
+                wanted.brief,
+                wanted.documents,
+                principal.actor,
+                self._clock(),
+                signed,
+                wanted.planned,
+                wanted.unclear,
+            )
         )
         for agent in wanted.agents:
             if not await self._agent(workspace_id, agent, wanted.cap_minor, signed, principal, zone):
@@ -299,6 +319,8 @@ class SetupControl:
                     "agents": len(wanted.agents),
                     "scheduled": sum(a.schedule is not None for a in wanted.agents),
                     "documents": len(wanted.documents),
+                    "planned": len(wanted.planned),
+                    "unclear": len(wanted.unclear),
                     "chars": len(wanted.brief),
                     "cap_minor": wanted.cap_minor,
                     "board": wanted.board,
@@ -307,12 +329,22 @@ class SetupControl:
         )
 
 
+def _things(given: tuple[str, ...]) -> tuple[str, ...]:
+    """The things, each on one line without its bullet; empty ones go."""
+    lines = (plain_text(thing, MAX_THING).removeprefix("- ").strip() for thing in given)
+    return tuple(line for line in lines if line)
+
+
 def _wrong(wanted: WantedSetup, role_ids: frozenset[str]) -> SetupVerdict | None:
     """What is not usable in this setup, or ``None``."""
     roles = [a.role_id for a in wanted.agents]
     checks = (
         (SetupVerdict.BAD_BRIEF, not 1 <= len(wanted.brief) <= MAX_BRIEF),
-        (SetupVerdict.BRIEF_HOLDS_SECRET, contains_secret(wanted.brief)),
+        (SetupVerdict.BAD_LISTS, max(len(wanted.planned), len(wanted.unclear)) > MAX_THINGS),
+        (
+            SetupVerdict.BRIEF_HOLDS_SECRET,
+            contains_secret("\n".join([wanted.brief, *wanted.planned, *wanted.unclear])),
+        ),
         (SetupVerdict.BAD_DOCUMENTS, not _usable(wanted.documents)),
         (
             SetupVerdict.BAD_AGENTS,
@@ -341,6 +373,8 @@ def _usable(documents: tuple[str, ...]) -> bool:
 __all__ = [
     "MAX_AGENTS",
     "MAX_BRIEF",
+    "MAX_THING",
+    "MAX_THINGS",
     "SetupControl",
     "SetupVerdict",
     "WantedAgent",
