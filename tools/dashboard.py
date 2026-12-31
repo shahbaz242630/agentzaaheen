@@ -1904,9 +1904,8 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     async def close() -> None:
         # The schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            hosted, publish_looks, lessons, schedules, agent_schedules, asking, fact_sheets, timeline, reembed,
-            names,
-            retest, folders, company, drift, docs, sweep, monitoring, summaries, scout,
+            hosted, publish_looks, lessons, schedules, agent_schedules, asking, fact_sheets, timeline,
+            reembed, names, retest, folders, company, drift, docs, sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:
