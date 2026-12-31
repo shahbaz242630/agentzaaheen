@@ -16,9 +16,13 @@ the runs are compared by facts, not by wording:
 - **shown only**: what the product does, by the quotes it was read from, and
   the claims marked for a person. These may differ.
 
-It cannot tell whether a claim really follows from its quote: read those with
-``--show``. **Nothing is saved**: no run, no report, no file. The model sees
-only the repository's text, as in a real run.
+**It proves that the runs agree, not that they are right.** Three runs can tell
+the same wrong thing from the same line. It lists what looks like a planned thing
+told in other words, and counts the claims marked for a person; whether a claim
+follows from its quote only a person can say: read them with ``--show``.
+
+**Nothing is saved**: no run, no report, no file. The model sees only the
+repository's text, as in a real run.
 
 Usage:
     uv run python -m tools.scout_repeat --size                                # how long the prompts are
@@ -34,7 +38,7 @@ unless ``--sample`` names one. The database is only read, over a connection that
 cannot write: nothing is set up or migrated. A run takes minutes on a CPU,
 and other agents wait longer for the model meanwhile. The laptop's own small
 model (``tools.local_model``) has too little room for the scout's prompt.
-Exit code 1: something differed, was not sound or failed.
+Exit code 1: something differed, held a fault that code sees, or failed.
 """
 
 from __future__ import annotations
@@ -66,6 +70,7 @@ from agentzaaheen.core.registry.roles import load_roles
 from agentzaaheen.core.runner import AgentFailedError, CheckedModel
 from agentzaaheen.core.sdk import (
     RepoBundle,
+    RepoFile,
     RepoProfile,
     SourceError,
     pick_code,
@@ -74,6 +79,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.code import REPO_PATTERN
 from agentzaaheen.core.sdk.repo_files import MAX_FILE_BYTES, is_secret_path
+from agentzaaheen.core.sdk.site_status import MARK
 from agentzaaheen.core.store import Database, DatabaseSettings, ModelHostRows, StoreError
 from agentzaaheen.core.vault import Keyring
 from agentzaaheen.plugins.roles import STARTER_ROLES
@@ -84,6 +90,7 @@ from tools.model_check import VaultSlots
 from tools.scout_samples import SAMPLES, Files, bundle_of, profile_of
 
 TIMEOUT_S = 900.0  # one answer
+AGREE_IS_NOT_RIGHT = "That says nothing on whether they are right: read each claim beside its quote (--show)."
 MUST_MATCH = ("services", "suggested", "planned", "roles", "missing")
 LEAST_ALIKE = 0.15  # of the letter groups of two runs' "what it is"; other words for one thing share more
 Work = Callable[[ChatModel], Coroutine[Any, Any, bool]]
@@ -116,13 +123,14 @@ class Facts:
     unsupported: tuple[str, ...] = ()
     contradictions: tuple[str, ...] = ()
     marked: tuple[str, ...] = ()  # claims a person should check, with why
+    suspects: tuple[str, ...] = ()  # claims without a mark that share words with a planned line
     faults: tuple[tuple[str, int], ...] = ()  # of the first usable answer, by kind
     answers: int = 0
     readable: bool = True  # the repository has a text that could say what it is
     failed: str | None = None
 
     @property
-    def sound(self) -> bool:
+    def clean(self) -> bool:
         """Whether the run says what the product is (if a text does), and nothing false that code sees."""
         silent = self.readable and "what" in self.missing
         return self.failed is None and not (silent or self.unsupported or self.contradictions)
@@ -141,6 +149,27 @@ def _alike(one: str, other: str) -> float:
     """How much two texts share, from 0 to 1, by groups of three letters: it works in any language."""
     groups = [{t[i : i + 3] for i in range(max(len(t) - 2, 1))} for t in map(_letters, (one, other))]
     return len(groups[0] & groups[1]) / max(len(groups[0] | groups[1]), 1)
+
+
+def _stems(text: str) -> set[str]:
+    """The longer words by their first letters: rough, but not the scout's own way of comparing."""
+    return {w[:4] for w in re.findall(r"[^\W\d_]{4,}", text.casefold())}
+
+
+def _suspects(report: ScoutReport, texts: Sequence[RepoFile]) -> tuple[str, ...]:
+    """Claims without a mark that share two words with a line marked as planned, and with no other line."""
+    lines = [line for f in texts for line in f.text.splitlines()]
+    planned = [line for line in lines if line.startswith(MARK)]
+    found: list[str] = []
+    for claim in report.claims:
+        if claim.part == "planned" or claim.check:
+            continue
+        others = [n for n in lines if n not in planned and _letters(claim.quote) not in _letters(n)]
+        rare = _stems(claim.text) - set().union(*map(_stems, others))
+        found += [
+            f'{claim.text} | planned: "{line[:120]}"' for line in planned if len(rare & _stems(line)) > 1
+        ]
+    return tuple(found)
 
 
 def facts_of(
@@ -166,6 +195,7 @@ def facts_of(
             f"{n}: {text}" for text in said for n, key in names.items() if key in _letters(text)
         ),
         marked=tuple(f"{c.text} ({c.check})" for c in report.claims if c.check),
+        suspects=_suspects(report, texts),
         faults=tuple(sorted(Counter(f.why for f in shape.read[0].faults).items())),
         answers=answers,
         readable=bool(texts),
@@ -188,9 +218,9 @@ async def one_run(
 
 
 def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
-    """What to print of these runs, and whether they agree and are all sound."""
+    """What to print of these runs, and whether they agree and hold no fault code sees."""
     lines: list[str] = []
-    good = all(r.sound for r in runs)
+    good = all(r.clean for r in runs)
     done = [r for r in runs if r.failed is None]
     for name in MUST_MATCH if done else ():
         seen = Counter(getattr(r, name) for r in done)
@@ -208,7 +238,7 @@ def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
         good = good and least >= LEAST_ALIKE
         lines.append(f"  what it is: {'alike' if least >= LEAST_ALIKE else 'DIFFERS'} ({least:.0%} at least)")
     for n, run in enumerate(runs, start=1):
-        end = f"FAILED ({run.failed})" if run.failed else "sound" if run.sound else "NOT SOUND"
+        end = f"FAILED ({run.failed})" if run.failed else "no fault that code sees" if run.clean else "FAULTY"
         faults = ", ".join(f"{count} {why}" for why, count in run.faults) or "none"
         lines.append(
             f"  run {n}: {end}; {run.answers} answer(s); faults in the first: {faults};"
@@ -216,7 +246,10 @@ def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
         )
         lines += [f"    no source: {text}" for text in run.unsupported]
         lines += [f"    contradiction: {text}" for text in run.contradictions]
-        lines += [f"    to check: {text}" for text in run.marked]
+        lines += [f"    check this: {text}" for text in run.marked]
+        lines += [f"    may be planned: {text}" for text in run.suspects]
+    to_read = sum(len(r.marked) + len(r.suspects) for r in runs)
+    lines.append(f"  to read by a person: {to_read} claim(s) marked or suspected in {len(runs)} run(s)")
     return lines, good
 
 
@@ -234,7 +267,7 @@ def shown(report: ScoutReport) -> list[str]:
 async def repeat(
     model: ChatModel, repos: Sequence[Repo], roles: tuple[RoleBrief, ...], runs: int, *, show: bool
 ) -> bool:
-    """Every repository ``runs`` times, one answer at a time; whether all runs agree and are sound."""
+    """Every repository ``runs`` times, one answer at a time; whether all runs agree and hold no fault."""
     fine = True
     for repo in repos:
         bundle, profile = repo.read()
@@ -371,7 +404,7 @@ def _options(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> int:
-    """Run and compare; 0 when every run agrees and is sound."""
+    """Run and compare; 0 when every run agrees and holds no fault that code sees."""
     ns = _options(argv)
     names = ns.sample or ([] if ns.folder else list(SAMPLES))
     repos = [Repo(f"sample/{n}", SAMPLES[n]) for n in names]
@@ -398,9 +431,8 @@ def main(argv: Sequence[str] | None = None, *, transport: httpx.AsyncBaseTranspo
     if isinstance(ended, str):
         print(f"scout-repeat: {ended}.")
         return 2
-    print(
-        "scout-repeat: every run agrees and is sound." if ended else "scout-repeat: see what differs above."
-    )
+    said = "the runs agree with each other" if ended else "the runs differ or hold faults: see above"
+    print(f"scout-repeat: {said}. {AGREE_IS_NOT_RIGHT}")
     return 0 if ended else 1
 
 

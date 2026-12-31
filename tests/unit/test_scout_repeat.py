@@ -137,6 +137,25 @@ def test_what_the_product_is_weighs_most_and_roles_come_from_the_answer_that_has
     assert (len(report.roles), report.not_reviewed) == (len(ROLES), ())
 
 
+def test_what_only_one_of_two_answers_found_is_filled_in_from_the_other() -> None:
+    first = json.loads(reply("clear-readme"))
+    first["brief"]["who"] = [{"quote": "never said anywhere", "text": "Everyone."}]
+    second = json.loads(reply("clear-readme"))
+    second["brief"]["problem"] = []
+    second["brief"]["does"] = [
+        {"quote": "See which plants are thirsty today", "text": "Shows thirsty plants"}
+    ]
+    shape = shape_for("clear-readme")
+    with pytest.raises(ShapeRefusal):
+        shape.check(json.dumps(first))
+    report = shape.check(json.dumps(second))
+    parts = [c.part for c in report.claims]
+    assert parts == ["what", "problem", "who", "does", "does"]
+    assert "- Logs each watering" in report.brief
+    assert "- Shows thirsty plants" in report.brief
+    assert "Plants die when watering is forgotten." in report.brief
+
+
 def test_the_last_try_is_never_refused_for_its_claims() -> None:
     shape = shape_for("clear-readme")
     for _ in range(2):
@@ -149,7 +168,7 @@ def test_a_model_that_goes_away_when_asked_again_leaves_the_first_answer() -> No
     name, gone = "clear-readme", SourceError(SourceErrorCode.UNAVAILABLE, "down")
     bundle, profile = repo(name).read()
     facts, report = asyncio.run(one_run(Model(reply(name, careless=True), gone), bundle, profile, ROLES))
-    assert facts.sound
+    assert facts.clean
     assert report is not None
     facts, report = asyncio.run(one_run(Model(gone), bundle, profile, ROLES))
     assert (facts.failed, report) == ("source.unavailable", None)
@@ -188,7 +207,7 @@ def test_the_samples_hold_what_they_are_for() -> None:
     assert "could not find" in facts["only-code"].summary
 
 
-def test_a_report_that_is_not_sound_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_faulty_report_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
     """The check looks again with code of its own, so a fault in the scout's own look-up is seen."""
     (bundle, profile), shape = repo("planned-mixed").read(), shape_for("planned-mixed")
     good = shape.check(reply("planned-mixed"))
@@ -220,6 +239,19 @@ def test_runs_must_tell_the_same_thing_and_say_what_it_is(one: Facts, other: Fac
     assert compared([one, other])[1] is fine
 
 
+def test_a_plan_told_in_other_words_is_listed_and_marks_are_counted() -> None:
+    (bundle, profile), shape = repo("planned-mixed").read(), shape_for("planned-mixed")
+    report = shape.check(reply("planned-mixed"))
+    told = report.claims[1].model_copy(update={"text": "Ideas for cooking food that is left."})
+    marked = report.claims[0].model_copy(update={"check": "no text of the project holds 40"})
+    facts = facts_of(report.model_copy(update={"claims": (marked, told)}), bundle, profile, shape, 1)
+    lines, _ = compared([facts, facts])
+    assert any("may be planned: Ideas for cooking" in line for line in lines)
+    assert any("check this: Keeps track" in line for line in lines)
+    assert lines[-1] == "  to read by a person: 4 claim(s) marked or suspected in 2 run(s)"
+    assert not any("sound" in line for line in lines)
+
+
 def test_runs_that_differ_or_fail_are_said() -> None:
     lines, fine = compared([Facts(planned=("maps",)), Facts(planned=("maps",)), Facts()])
     assert not fine
@@ -244,7 +276,10 @@ def test_one_command_runs_it_against_a_model_server(
     monkeypatch.setenv("SOME_KEY", "made-up")
     argv = ["--model-url", "http://127.0.0.1:8766", "--model-key-env", "SOME_KEY", "--runs", "2"]
     assert main([*argv, "--sample", "small-library"], transport=httpx.MockTransport(server)) == 0
-    assert "every run agrees and is sound" in capsys.readouterr().out
+    assert (
+        "the runs agree with each other. That says nothing on whether they are right"
+        in capsys.readouterr().out
+    )
     down = httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": []}))
     assert main([*argv, "--sample", "only-code"], transport=down) == 1
 
