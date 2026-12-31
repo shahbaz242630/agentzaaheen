@@ -35,19 +35,24 @@ def test_the_whole_name_said_as_working(name: str, text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "text"),
+    "text",
     [
-        ("Shared lists", "Shared lists are coming soon."),
-        ("Shared lists", "It does not offer shared lists."),
-        ("Shared lists", "It doesn't have shared lists yet."),
-        ("Shared lists", "Homes without shared lists buy twice."),
-        ("Shared lists", "It has basic shared lists."),
-        ("Guest Follow-up", "It follows up your guests while you sleep."),  # the words, in another order
-        ("Guest Follow-up", "Following up with guests is done for you."),
+        "Shared lists are coming soon.",
+        "It does not offer shared lists.",
+        "It doesn't have shared lists yet.",
+        "Homes without shared lists buy twice.",
+        "It has basic shared lists.",
     ],
 )
-def test_a_text_that_leaves_doubt_is_only_a_maybe(name: str, text: str) -> None:
-    assert said(name, text) == "maybe"
+def test_a_name_beside_a_not_or_a_soon_is_only_hedged(text: str) -> None:
+    assert said("Shared lists", text) == "hedged"
+
+
+@pytest.mark.parametrize(
+    "text", ["It follows up your guests while you sleep.", "Following up with guests is done for you."]
+)
+def test_the_words_in_another_order_are_only_a_maybe(text: str) -> None:
+    assert said("Guest Follow-up", text) == "maybe"
 
 
 @pytest.mark.parametrize(

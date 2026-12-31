@@ -68,9 +68,11 @@ from agentzaaheen.core.llm_gateway.scout_brief import (
     MAX_CLAIMS,
     MAX_QUOTE,
     BriefClaim,
+    CheckedBrief,
     Fault,
     Part,
     check_brief,
+    filled,
     tell,
 )
 from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
@@ -200,7 +202,10 @@ for, or which problem it solves, write [] for that part.
 similar one. Name the first market or group it is for, if a text says so, and what it says it is NOT.
 "problem": the situation somebody is in when they need the product. It is about the product's customers,
 never about the people who build it: notes on how to install, test, deploy or watch the code say nothing
-about it. "does": four to six things its users can do, the most important first.
+about it. Few texts say it straight out. A line on what the product takes off people's hands shows it
+too: quote that line, and say what they do by hand or miss without it.
+"does": five or six things its users can do, the most important first, each from another line. Read the
+product texts to their end before you choose: steps, lists and questions tell as much as the headline.
 Never write that the product does something it does not do yet: its agents would promise it to customers.
 In the website's words, a line that starts with [planned] is an item the page shows as not available
 yet, its name first; " | " stands between texts that are next to each other. Documents say the same with
@@ -414,7 +419,9 @@ class ReadAnswer:
     report: ScoutReport
     faults: tuple[Fault, ...]
     tell: str | None
-    role_notes: tuple[str, ...] = ()  # the report's notes that are about its roles
+    role_notes: tuple[str, ...]  # the report's notes that are about its roles
+    brief: CheckedBrief
+    profile: RepoProfile | None
 
     @property
     def worth(self) -> tuple[bool, int, int]:
@@ -422,13 +429,19 @@ class ReadAnswer:
         parts = {c.part for c in self.report.claims}
         return "what" in parts, len(parts), len(self.report.claims)
 
-    def with_roles_of(self, other: ReadAnswer) -> ScoutReport:
-        """This report; with the other's advice on the roles when that one reviewed more of them."""
-        if len(other.report.roles) <= len(self.report.roles):
+    def with_help_of(self, other: ReadAnswer) -> ScoutReport:
+        """This report, with what only the other answer has: parts of the brief, and advice on more roles."""
+        if other is self:
             return self.report
-        own_notes = [n for n in self.report.notes if n not in self.role_notes]
-        advice = {"roles": other.report.roles, "not_reviewed": other.report.not_reviewed}
-        return self.report.model_copy(update=advice | {"notes": (*other.role_notes, *own_notes)})
+        change: dict[str, object] = {}
+        role_notes = self.role_notes
+        if len(other.report.roles) > len(self.report.roles):
+            role_notes = other.role_notes
+            change |= {"roles": other.report.roles, "not_reviewed": other.report.not_reviewed}
+        brief = filled(self.brief, other.brief, self.profile)
+        change |= {"brief": brief.text, "claims": brief.claims, "notes": (*role_notes, *brief.notes)}
+        change |= {"summary": plain_text(brief.said("what"), MAX_SUMMARY)}
+        return self.report.model_copy(update=change)
 
 
 def check_answer(
@@ -460,7 +473,8 @@ def read_answer(
         claims=brief.claims,
         documents=pick_documents(bundle.paths),
     )
-    return ReadAnswer(report, brief.faults, None if sources.empty else tell(brief.faults), role_notes)
+    again = None if sources.empty else tell(brief.faults)
+    return ReadAnswer(report, brief.faults, again, role_notes, brief, profile)
 
 
 def _advice(

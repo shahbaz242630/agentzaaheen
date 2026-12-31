@@ -22,7 +22,7 @@ once more (:class:`Fault`).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -86,6 +86,7 @@ class CheckedBrief:
     notes: tuple[str, ...]
     faults: tuple[Fault, ...]
     planned: tuple[PlannedName, ...]  # what no other text may say works
+    more_planned: int = 0  # planned things there is no room for
 
     def said(self, part: Part) -> str:
         """The part as one text; it says so when nothing was found."""
@@ -107,13 +108,29 @@ def check_brief(given: object, sources: Sources, profile: RepoProfile | None) ->
     if not any(c.part == "what" for c in kept) and not any(f.where.startswith("brief.what") for f in faults):
         faults.append(Fault("brief.what", "missing"))
     names = tuple(p.name for p in sources.planned if not p.conflict)
-    return CheckedBrief(
-        _text_of(claims, profile, sources.more_planned + max(len(sources.planned) - len(planned), 0)),
-        claims,
-        _notes(claims, faults, sources),
-        tuple(faults),
-        names,
-    )
+    more = sources.more_planned + max(len(sources.planned) - len(planned), 0)
+    notes = _notes(claims, faults, empty=sources.empty)
+    return CheckedBrief(_text_of(claims, profile, more), claims, notes, tuple(faults), names, more)
+
+
+def filled(brief: CheckedBrief, other: CheckedBrief, profile: RepoProfile | None) -> CheckedBrief:
+    """``brief`` with what only the ``other`` answer found: a part it lacks, and more things it does.
+
+    Every claim of both was checked, so nothing unchecked comes in. Each line is used once.
+    """
+    parts = {part: [c for c in brief.claims if c.part == part] for part in get_args(Part)}
+    for part in ("what", "problem", "who"):
+        parts[part] = parts[part] or [c for c in other.claims if c.part == part]
+    quotes = {c.quote.casefold() for c in parts["does"]}
+    texts = {PlannedName(c.text).key for c in parts["does"]}
+    parts["does"] += [
+        c for c in other.claims
+        if c.part == "does" and c.quote.casefold() not in quotes and PlannedName(c.text).key not in texts
+    ]  # fmt: skip
+    parts["does"] = parts["does"][: MAX_CLAIMS["does"]]
+    claims = tuple(c for claims in parts.values() for c in claims)
+    return replace(brief, claims=claims, text=_text_of(claims, profile, brief.more_planned),
+                   notes=_notes(claims, brief.faults, empty=False))  # fmt: skip
 
 
 def tell(faults: Sequence[Fault]) -> str | None:
@@ -127,7 +144,8 @@ def tell(faults: Sequence[Fault]) -> str | None:
     ]
     return (
         "some of what it says is not backed by the product texts. " + " ".join(lines) + " Correct these, "
-        "or leave them out if the product texts do not say them. Keep the rest."
+        "or leave them out if the product texts do not say them. Keep the rest. For each thing that goes out "
+        'of "does", give another thing that works today, from another line, if there is one.'
     )
 
 
@@ -154,34 +172,60 @@ def _claims(part: Part, given: object, sources: Sources) -> tuple[list[BriefClai
         place = sources.find(quote, text, cut=cut)
         if place is None:
             faults.append(Fault(where, "unsourced"))
-        elif contains_secret(f"{text}\n{quote}"):
+            continue
+        if contains_secret(f"{text}\n{quote}"):
             faults.append(Fault(where, "secret"))
-        elif (fault := _against_plans(part, text, place, sources, where)) and fault.why == "planned":
-            faults.append(fault)
-        elif all(text.casefold() != c.text.casefold() for c in good):
-            doubts = [place.doubt, *sources.doubts(text, quote, place.line)]
-            if fault is not None:
-                faults += [fault] if fault.why == "perhaps" and not _conflicts(text, place, sources) else []
-                doubts.insert(0, _conflicts(text, place, sources) or f"it may be planned: {fault.named[0]}")
+            continue
+        against = _against_plans(part, text, quote, place, sources)
+        if against.why is not None:
+            faults.append(Fault(where, against.why, against.named))
+        if against.why != "planned" and all(text.casefold() != c.text.casefold() for c in good):
+            doubts = [against.check, place.doubt, *sources.doubts(text, quote, place.line)]
             check = plain_text("; ".join(d for d in doubts if d), MAX_CHECK)
             good.append(BriefClaim(part=part, text=text, file=place.path, quote=quote, check=check))
     return good, faults
 
 
-def _against_plans(part: Part, text: str, place: Place, sources: Sources, where: str) -> Fault | None:
+@dataclass(frozen=True)
+class _Against:
+    """How a claim stands to what is planned: a fault, or only a doubt to show (``check``)."""
+
+    why: Literal["planned", "perhaps"] | None = None
+    named: tuple[str, ...] = ()
+    check: str = ""
+
+
+def _against_plans(part: Part, text: str, quote: str, place: Place, sources: Sources) -> _Against:
     """Whether the claim says that a planned thing works (``planned``), or perhaps does."""
-    if part == "problem":  # it tells what people lack, so a planned thing may well be named in it
-        named = [p.shown for p in sources.planned if p.name.said_in(text) == "works"]
-        return Fault(where, "perhaps", tuple(named)) if named else None
-    if _conflicts(text, place, sources):
-        return Fault(where, "perhaps", (place.line,))
+    if part != "problem" and (disagree := _conflicts(text, place, sources)):
+        return _Against(check=disagree)
     said = {p.shown: p.name.said_in(text) for p in sources.planned}
-    if works := [name for name, how in said.items() if how == "works"]:
-        return Fault(where, "planned", tuple(works))
+    works = tuple(name for name, how in said.items() if how == "works")
+    if part == "problem":  # it tells what people lack, so a planned thing may well be named in it
+        return _Against("perhaps", works, f"it may be planned: {works[0]}") if works else _Against()
+    if works:
+        return _Against("planned", works)
     if place.status is Status.PLANNED:  # said in other words, but read from a planned line
-        return Fault(where, "planned", (place.line,))
-    perhaps = [name for name, how in said.items() if how == "maybe"]
-    return Fault(where, "perhaps", tuple(perhaps)) if perhaps else None
+        return _Against("planned", (place.line,))
+    if hedged := tuple(name for name, how in said.items() if how == "hedged"):
+        return _Against("perhaps", hedged, f"it may be planned: {hedged[0]}")
+    return _told_otherwise(text, quote, place, sources, [n for n, how in said.items() if how == "maybe"])
+
+
+def _told_otherwise(
+    text: str, quote: str, place: Place, sources: Sources, perhaps: Sequence[str]
+) -> _Against:
+    """Whether the claim, or its quote, tells in other words what a planned thing is said to do."""
+    described = sources.described(text, quote, place)
+    if described is not None and described[1]:
+        return _Against("planned", (described[0].line,))
+    if perhaps:
+        return _Against("perhaps", tuple(perhaps), f"it may be planned: {perhaps[0]}")
+    described = described or sources.described(quote, quote, place)
+    if described is None:
+        return _Against()
+    line = plain_text(described[0].line, 120)
+    return _Against(check=f'it may be planned: {described[0].path} says "{line}"')
 
 
 def _conflicts(text: str, place: Place, sources: Sources) -> str:
@@ -278,8 +322,8 @@ def _joined(claims: Sequence[BriefClaim]) -> str:
     return " ".join(c.text if c.text.endswith(ends) else f"{c.text}." for c in claims)
 
 
-def _notes(claims: Sequence[BriefClaim], faults: Sequence[Fault], sources: Sources) -> tuple[str, ...]:
-    if sources.empty:
+def _notes(claims: Sequence[BriefClaim], faults: Sequence[Fault], *, empty: bool) -> tuple[str, ...]:
+    if empty:
         return ("The scout read no document or website text that says what this project is.",)
     said = {
         "unsourced": "had no source in the project's own texts and were left out",

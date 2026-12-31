@@ -307,10 +307,10 @@ class ScoutShape:
     """The scout's answer shape for one run: the checked report, or a refusal the model is told about.
 
     An answer with faulty claims is sent back once, with each fault named. It is kept: when the next
-    answer is unusable, or has a source for less of the brief, the first one stands, without its faulty
-    claims (:meth:`best`). So asking again never makes a run worse: also not when its time ends or the
-    dashboard stops meanwhile (``LaptopScout`` then saves the best answer). ``read`` holds every usable
-    answer, for the repeatability check (``tools.scout_repeat``).
+    answer is unusable, the first one stands, without its faulty claims; of two usable ones the better is
+    filled in from the other (:meth:`best`). So asking again never makes a run worse: also not when its
+    time ends or the dashboard stops meanwhile (``LaptopScout`` then saves the best answer). ``read``
+    holds every usable answer, for the repeatability check (``tools.scout_repeat``).
     """
 
     def __init__(self, bundle: RepoBundle, profile: RepoProfile | None, roles: tuple[RoleBrief, ...]) -> None:
@@ -342,12 +342,12 @@ class ScoutShape:
     def best(self) -> ScoutReport | None:
         """The answer that says most of the project, the newest of equals; ``None`` if none was usable.
 
-        Its roles come from the answer that reviewed most of them.
+        What it lacks and the other answer found is filled in: every claim of both was checked.
         """
         if not self.read:
             return None
         chosen = max(reversed(self.read), key=lambda r: r.worth)
-        return chosen.with_roles_of(max(self.read, key=lambda r: len(r.report.roles)))
+        return chosen.with_help_of(next((r for r in self.read if r is not chosen), chosen))
 
 
 async def ask_scout(

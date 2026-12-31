@@ -444,14 +444,106 @@ def test_what_code_only_suspects_stays_and_is_marked_for_the_owner(text: str, qu
     assert found.tell is None  # a suspicion alone is not worth minutes of the model
 
 
+CAFE = (
+    "The cafe desk takes your orders and answers your calls.",
+    "Takes orders at every table and sends them to the kitchen.",
+    "[planned] Phone Desk | Calls answered, messages taken, tables booked while you cook.",
+)
+TUTOR = (
+    "Tutor Tree finds a teacher, plans lessons and marks homework.",
+    "Finds a teacher near your home by subject.",
+    "[planned] Red Pen | Homework marked overnight, with a note on each mistake.",
+)
+GARDEN = (
+    "Bed Book knows your soil and warns of frost.",
+    "Draw each bed and write down what grows in it.",
+    "[planned] Night Watch | A warning on your phone before frost comes.",
+)
+
+
+@pytest.mark.parametrize(
+    ("page", "quote", "text"),
+    [
+        (CAFE, "answers your calls", "It can answer phone calls"),
+        (CAFE, "takes your orders and answers your calls", "Takes orders and answers calls"),
+        (TUTOR, "plans lessons and marks homework", "Marks homework"),
+        (GARDEN, "knows your soil and warns of frost", "Knows your soil, warns of frost"),
+    ],
+)
+def test_a_headline_that_sells_what_the_same_page_only_plans_is_no_proof(
+    page: tuple[str, ...], quote: str, text: str
+) -> None:
+    found = read_answer(answer(brief=brief(does=[claim(text, quote)])), site_bundle(*page), None, ROLES)
+    assert all(c.part != "does" for c in found.report.claims)
+    assert ("brief.does, item 1", "planned") in [(f.where, f.why) for f in found.faults]
+    assert found.tell is not None
+    assert page[2].split(" | ")[0] in found.tell
+
+
+@pytest.mark.parametrize(
+    ("page", "quote", "text"),
+    [
+        (CAFE, "Takes orders at every table", "Takes orders at the table"),  # one word shared with the plan
+        (TUTOR, "Finds a teacher near your home", "Finds a teacher near home"),
+        (GARDEN, "Draw each bed and write down", "Draw beds and note what grows"),
+    ],
+)  # fmt: skip
+def test_a_live_feature_that_shares_ordinary_words_with_a_plan_stays_unmarked(
+    page: tuple[str, ...], quote: str, text: str
+) -> None:
+    report = check_answer(answer(brief=brief(does=[claim(text, quote)])), site_bundle(*page), None, ROLES)
+    assert [(c.text, c.check) for c in report.claims if c.part == "does"] == [(text, "")]
+
+
+def test_in_another_file_or_only_in_the_quote_it_is_marked_with_both_lines() -> None:
+    readme = RepoFile(path="README.md", text="It answers your calls at night.", cut=False)
+    page = site_bundle(*CAFE)
+    bundle = page.model_copy(update={"files": (readme, *page.files)})
+    given = brief(
+        what=[claim("A desk for cafes.", "takes your orders and answers your calls")],
+        does=[claim("Answers calls", "answers your calls at night")],
+    )
+    kept = {c.part: c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims}
+    other_line = 'it may be planned: web/app/page.tsx says "[planned] Phone Desk | Calls answered'
+    assert kept["does"].check.startswith(other_line)
+    assert kept["does"].quote == "answers your calls at night"
+    assert kept["what"].check.startswith(other_line)
+
+
+def test_two_shared_words_that_live_lines_hold_too_only_mark() -> None:
+    page = (
+        "Shopping list from what is missing.",
+        "Print your shopping list.",
+        "[planned] Shared Lists | One shopping list for the whole house.",
+    )
+    given = brief(does=[claim("Prints a shopping list", "Print your shopping list")])
+    report = check_answer(answer(brief=given), site_bundle(*page), None, ROLES)
+    assert "Shared Lists" in next(c.check for c in report.claims if c.part == "does")
+
+
 def test_a_claim_that_may_speak_of_a_planned_thing_stays_but_is_asked_again() -> None:
-    page = ("[planned] Guest Follow-up", "The desk follows up your guests at night.")
-    given = brief(what=[claim("It follows up guests.", "follows up your guests at night")])
-    found = read_answer(answer(brief=given), site_bundle(*page), None, ROLES)
+    page = ("## Roadmap\n- Guest Follow-up", "## Today\nThe desk follows up your guests at night.")
+    readme = RepoFile(path="README.md", text="\n".join(page), cut=False)
+    given = brief(what=[claim("It has basic guest follow-up.", "follows up your guests at night")])
+    found = read_answer(answer(brief=given), BUNDLE.model_copy(update={"files": (readme,)}), None, ROLES)
     (what, *_) = found.report.claims
     assert what.check == "it may be planned: Guest Follow-up"
     assert found.tell is not None
     assert "may speak of something that is only planned" in found.tell
+
+
+def test_documents_that_disagree_are_named_wherever_the_quote_stands() -> None:
+    files = {
+        "README.md": "Your reports leave as files.\n\n- Export to PDF",
+        "docs/product.md": "- Export to PDF (soon)",
+    }
+    read = tuple(RepoFile(path=p, text=t, cut=False) for p, t in files.items())
+    bundle = BUNDLE.model_copy(update={"paths": tuple(files), "files": read})
+    given = brief(does=[claim("Export to PDF", "Your reports leave as files")])
+    report = check_answer(answer(brief=given), bundle, None, ROLES)
+    assert [c.check for c in report.claims if c.part == "does"] == [
+        "README.md lists it as working, docs/product.md as planned"
+    ]
 
 
 @pytest.mark.parametrize("other", ["- Export to PDF", "- Export your reports to PDF at any time"])

@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import accumulate
 from pathlib import PurePosixPath
 
-from agentzaaheen.core.llm_gateway.scout_planned import UNSPACED, PlannedName
+from agentzaaheen.core.llm_gateway.scout_planned import UNSPACED, PlannedName, pieces
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
 from agentzaaheen.core.sdk import RepoBundle, RepoFile, RepoProfile, contains_secret
 from agentzaaheen.core.sdk.doc_status import Block, Status, read_document, without_markup
@@ -40,6 +41,8 @@ from agentzaaheen.core.sdk.site_words import is_site_file, planned_names
 BOTH = " lists it as working, "  # in the words for two documents that disagree
 MAX_NAMES = 40  # planned things looked at: more would keep the dashboard waiting
 MAX_NAME = 80  # characters of one, as it is shown
+_ORDINARY = 2  # lines on what works that may hold a telling word; with more it is an ordinary one
+_SHARED = 2  # telling words that make a claim and a planned line speak of one thing
 _MAX_PLACES = 100  # places of one quote looked at
 _THIN_WORDS, _THIN_LETTERS, _THIN_UNSPACED = 3, 12, 6  # a quote with less says very little
 
@@ -87,6 +90,11 @@ class Planned:
     path: str
     line: str
     live_in: str = ""
+
+    @cached_property
+    def telling(self) -> frozenset[str]:
+        """The telling words of its whole line: its name and what the page says of it."""
+        return frozenset().union(*pieces(self.line))
 
     @property
     def conflict(self) -> str:
@@ -177,6 +185,30 @@ class Sources:
                 return rule.name
         return None
 
+    def described(self, text: str, quote: str, place: Place) -> tuple[Planned, bool] | None:
+        """The planned thing whose *description* the text tells in other words, if any, and how sure that is.
+
+        "It answers calls" may be read from a headline, while the planned "Phone desk" is described as
+        "Calls answered, messages taken". A clause must share two telling words with the planned line;
+        words that several lines on what works hold are ordinary and do not count. It is sure when most of
+        the clause is that, no other line on what works holds those words (the same headline said twice
+        does not count), and both stand in one file, whose own marks say what works; never when the quote
+        is a listed thing of its own.
+        """
+        said = _form(quote)
+        others = Counter(w for form, words in self._live_lines if said not in form for w in words)
+        found: tuple[Planned, bool] | None = None
+        for words in pieces(text):
+            telling = {w for w in words if others[w] <= _ORDINARY}
+            for planned in self.planned:
+                shared = telling & planned.telling
+                if len(shared) >= _SHARED and planned.line != place.line:
+                    alone = sum(others[w] == 0 for w in shared) >= _SHARED and 2 * len(shared) > len(words)
+                    if alone and planned.path == place.path and not place.listed:
+                        return planned, True
+                    found = found or (planned, False)
+        return found
+
     def _read_planned(self, bundle: RepoBundle) -> tuple[tuple[Planned, ...], int]:
         """What code found to be planned, each once, and how many more there are than are looked at."""
         itself = PlannedName(bundle.repo.rpartition("/")[2]).key  # the project is no feature of itself
@@ -199,6 +231,16 @@ class Sources:
     def _holds(self, name: str) -> bool:
         parts = [p for p in re.split(r"[-.]", name.casefold()) if p]
         return all(p in _COMMON or p in self._words or p.removesuffix("s") in self._words for p in parts)
+
+    @cached_property
+    def _live_lines(self) -> list[tuple[str, frozenset[str]]]:
+        """The lines on what works, each with its telling words."""
+        return [
+            (form, frozenset().union(*pieces(block.text)))
+            for text in self._texts
+            for block, form in zip(text.blocks, text.forms, strict=True)
+            if block.status is not Status.PLANNED
+        ]
 
     @cached_property
     def _words(self) -> frozenset[str]:
