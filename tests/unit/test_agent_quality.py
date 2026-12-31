@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from agentzaaheen.core.runner.chain_review import (
     ANSWER_SHAPE,
     NO_SOURCE_POINT,
     RESTATED_POINT,
+    OutsideFacts,
     Review,
     capped,
 )
@@ -205,7 +207,7 @@ def test_a_page_is_asked_for_before_the_shape_is_judged() -> None:
 
 # ---- C: the Board reviewer ------------------------------------------------------------------------
 
-READY = Review(ReviewVerdict.READY, "It answers the task.", ())
+READY = Review(ReviewVerdict.READY, "It answers the task.", (), OutsideFacts.NONE)
 
 
 def test_ready_with_research_tools_but_no_source_is_lowered_with_a_point_first() -> None:
@@ -224,7 +226,11 @@ def test_a_later_step_that_used_no_tool_and_cites_nothing_is_lowered() -> None:
 @pytest.mark.parametrize(
     ("review", "steps", "found"),
     [
-        (READY, 2, [_finding(links=1, tools=(WEB_SEARCH,))]),  # it cites a page
+        (
+            replace(READY, outside=OutsideFacts.LINKED),
+            2,
+            [_finding(links=1, tools=(WEB_SEARCH,))],
+        ),  # cites it
         (READY, 1, [_finding()]),  # a one-step chain with no tool: nothing to restate
         (READY, 2, [_finding(tools=("github.read",))]),  # its own tool's numbers, no web research
         (READY, 2, []),  # no answers at all: the reviewer judges
@@ -244,7 +250,7 @@ def test_the_reviewer_is_told_the_rule() -> None:
 
 
 def test_a_kept_review_says_needs_changes_when_the_model_said_ready() -> None:
-    ready = '{"verdict": "ready", "summary": "It answers the task.", "points": []}'
+    ready = '{"verdict": "ready", "summary": "It answers the task.", "points": [], "outside_facts": "none"}'
     data = Data([_finding(tools=(WEB_SEARCH, WEB_READ))])
     kept = asyncio.run(
         reviewer(data, Claude(ready), rules=PACK).review(SPACE, CHAIN, TASK, UUID(int=10), tainted=False)

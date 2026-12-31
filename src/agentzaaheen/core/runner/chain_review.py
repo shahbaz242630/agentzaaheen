@@ -21,7 +21,8 @@ the Board accepts it where code allows (below).
   answers (titles and bodies, capped at :data:`MAX_REVIEWED_CHARS`), fenced as
   untrusted text the way the tool loop fences outside text.
 - **Its output** is strict JSON: ``verdict`` (``ready``, ``needs_changes``,
-  ``do_not_use``), ``summary`` (≤ 300 characters) and ``points`` (≤ 5, each
+  ``do_not_use``), ``summary`` (≤ 300 characters), ``outside_facts`` (for
+  :func:`capped` only, never kept) and ``points`` (≤ 5, each
   ≤ 200). One that is only too long is shortened at a word, its verdict never
   touched. An answer of another shape gets one more try (the log says what was
   wrong with it, as a code), then the note says "Review failed"
@@ -62,7 +63,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -103,6 +104,7 @@ _NAME_HEAD = "## The project's name"
 _BRIEF_HEAD = "## The project's brief"
 _FENCE = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.DOTALL | re.IGNORECASE)
 _KEYS = frozenset({"verdict", "summary", "points"})
+_OUTSIDE_KEY = "outside_facts"
 
 VERDICT_WORDS: Mapping[ReviewVerdict, str] = {
     ReviewVerdict.READY: "Ready",
@@ -115,13 +117,26 @@ EXCEPTION = (
     "The only exception: code's sections show that not one of its tools has anything to answer from, or "
     "code's record shows that every tool it tried had a real outage, and it claims nothing else."
 )
+OWN_NOTE = (
+    "A report whose last lines hold code's note 'This answer rests on what ... answered in this run', with "
+    "one tool named, has named its place that way: no bracket is missing in it."
+)
+OUTSIDE = (
+    "Facts from outside the project are those that stand neither in its brief nor in what its own tools "
+    "read. Prices, competitors, market numbers, laws and other people's opinions are always such facts. "
+    "Research work is never 'none', unless it says that it found nothing."
+)
 ANSWER_SHAPE = (
     "## Your answer\n"
     "Answer with one JSON object and nothing else, in exactly this shape:\n"
-    '{"verdict": "ready" | "needs_changes" | "do_not_use", "summary": "...", "points": ["...", "..."]}\n'
+    '{"verdict": "ready" | "needs_changes" | "do_not_use", "summary": "...", "points": ["...", "..."], '
+    '"outside_facts": "none" | "linked" | "unlinked"}\n'
     f"- summary: one or two plain sentences, at most {MAX_SUMMARY} characters.\n"
     f"- points: at most {MAX_POINTS}, each at most {MAX_POINT} characters, most important first; [] when "
     "there is nothing to point out.\n"
+    f"- outside_facts: whether the result states facts from outside the project. {OUTSIDE} none: it states "
+    "no such fact, like a post that stays within the brief. linked: each one has its web link. unlinked: at "
+    "least one has none; such a result is never ready.\n"
     "- ready: it answers the task as far as this project's sources allow, and can be used as it is. "
     "needs_changes: a fault makes it wrong, misleading, unsafe or incomplete, and your points name the "
     "change that mends it. do_not_use: wrong, unsafe or off the task.\n"
@@ -139,8 +154,8 @@ ANSWER_SHAPE = (
     "says of the product itself needs no other source where the brief supports it. A claim that goes beyond "
     "the brief needs its source like any other.\n"
     f"- {PLACE_RULE} So in a report never ask to take such brackets or a tool's name out: only a missing "
-    "place is a fault there. The lines in brackets at the very end of an answer are code's own notes, and a "
-    "list of claims apart from the text is for the reviewer: neither is part of the text.\n"
+    f"place is a fault there. {OWN_NOTE} The lines in brackets at the very end of an answer are code's own "
+    "notes, and a list of claims apart from the text is for the reviewer: neither is part of the text.\n"
     "- The section 'What its tools did in this run' is code's record of the run. A result that says a source "
     "is missing or could not be read is honest when either section shows it, and an outage, also one that "
     "comes back day after day, is never a reason to send a result back. It is a fault when neither section, "
@@ -152,8 +167,8 @@ ANSWER_SHAPE = (
     "up, a severity its evidence does not carry, an outside fact with no source, a secret, or someone's "
     "personal data. With no such section, do not guess what is connected.\n"
     "- Never ready, at most needs_changes with a point saying why: a result whose answers cite 0 web links "
-    "while the task needed outside facts (a factual task), one that mostly restates the previous step's "
-    f"result in other words, and one that read nothing. {EXCEPTION}\n"
+    "while it states facts from outside the project or the task needed them, one that mostly restates the "
+    f"previous step's result in other words, and one that read nothing. {EXCEPTION}\n"
     "- Code says above each answer which tools it read. What an agent read with its own tools (the project's "
     "code, numbers, checks, the team's findings) has no web link: never ask for one there; ask for the "
     "number, name, file or date instead.\n"
@@ -170,13 +185,22 @@ RETRY_WORDS = (
 )
 
 
+class OutsideFacts(StrEnum):
+    """Whether a result states facts from outside its project, as the reviewer read it."""
+
+    NONE = "none"
+    LINKED = "linked"
+    UNLINKED = "unlinked"  # also what an answer that does not say counts as
+
+
 @dataclass(frozen=True)
 class Review:
-    """A well-formed answer of the reviewer."""
+    """A well-formed answer of the reviewer. ``outside`` is only for :func:`capped`: it is never kept."""
 
     verdict: ReviewVerdict
     summary: str
     points: tuple[str, ...]
+    outside: OutsideFacts = OutsideFacts.UNLINKED
 
 
 class ShapeFault(StrEnum):
@@ -201,7 +225,8 @@ def read_review(text: str) -> Review | ShapeFault:
     """The reviewer's answer, or what is wrong with its shape.
 
     One of the right shape that is only too long is shortened: too long a text at a word, too many points to
-    the first ones (the most important come first). Its verdict stays what it was.
+    the first ones (the most important come first). Its verdict stays what it was. One that does not say
+    whether it holds outside facts, or says it in another word, counts as holding some with no link.
     """
     raw = text.strip()
     fenced = _FENCE.match(raw)
@@ -211,9 +236,14 @@ def read_review(text: str) -> Review | ShapeFault:
         found = json.loads(raw)
     except (ValueError, RecursionError):  # RecursionError: an answer nested thousands deep
         return ShapeFault.NOT_JSON
-    if not isinstance(found, dict) or set(found) != _KEYS:
+    if not isinstance(found, dict) or set(found) - {_OUTSIDE_KEY} != _KEYS:
         return ShapeFault.KEYS
-    return _shaped(found["verdict"], found["summary"], found["points"])
+    review = _shaped(found["verdict"], found["summary"], found["points"])
+    if isinstance(review, ShapeFault):
+        return review
+    said = found.get(_OUTSIDE_KEY)  # not said, or said in another word: the strictest reading
+    outside = next((o for o in OutsideFacts if o.value == said), OutsideFacts.UNLINKED)
+    return replace(review, outside=outside)
 
 
 def _shaped(verdict: object, summary: object, points: object) -> Review | ShapeFault:
@@ -244,30 +274,46 @@ def shortened(text: str, most: int) -> str:
 RESEARCH_TOOLS = frozenset({"tool:web.search", "tool:web.read"})  # the evidence a web-research run leaves
 NO_SOURCE_POINT = "It cites no web source although it used web research tools: check its claims before use."
 UNREAD_POINT = "It used none of its tools, so nothing in it was checked: read them, then answer."
+OUTSIDE_POINT = "It may state a fact from outside the project without a link: link each one, or take it out."
 RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
 
 
-def capped(review: Review, steps: int, findings: Sequence[Finding], *, unable: bool = False) -> Review:
+def capped(
+    review: Review, steps: int, findings: Sequence[Finding], *, unable: bool = False, brief: bool = False
+) -> Review:
     """``review`` with a ``ready`` verdict lowered to ``needs_changes`` when its result rests on nothing.
 
     That is a last step whose answers cite no web link, when it used web research tools, or (in a chain of
     two or more steps) used no tool at all. Its point goes first; the others follow, up to the limit. Two
     results with nothing read are left as judged, as the rules say: ``unable``, code knows that none of its
     tools has anything to answer from; and every tool it tried had an outage (:attr:`RunRecord.all_down`).
+
+    A result that used the web and cites nothing passes only when the reviewer says it states no fact from
+    outside the project and was shown the project's brief (``brief``), which such a text can rest on. One
+    with an outside fact and no link is always lowered.
     """
-    if review.verdict is not ReviewVerdict.READY or not findings or any(_web_links(f) for f in findings):
+    if review.verdict is not ReviewVerdict.READY or not findings:
         return review
+    linked = any(_web_links(f) for f in findings)
+    none = review.outside is OutsideFacts.NONE
     read = {e.metric_id for f in findings for e in f.evidence if (e.metric_id or "").startswith("tool:")}
-    if any(f"({NOTHING_READ})" in f.body for f in findings):  # code's own note: it had tools and used none
+    if linked:
+        if review.outside is not OutsideFacts.UNLINKED:
+            return review
+        point = OUTSIDE_POINT
+    elif any(f"({NOTHING_READ})" in f.body for f in findings):  # code's own note: it had tools and used none
         point = UNREAD_POINT
-    elif read & RESEARCH_TOOLS:
+    elif read & RESEARCH_TOOLS and not (none and brief):
         point = NO_SOURCE_POINT
     elif steps > 1 and not read and not unable and not _record(findings).all_down:
         # A chain's later step: the one before it exists.
         point = RESTATED_POINT
+    elif not none:
+        point = OUTSIDE_POINT
     else:
         return review
-    return Review(ReviewVerdict.NEEDS_CHANGES, review.summary, (point, *review.points)[:MAX_POINTS])
+    points = (point, *review.points)[:MAX_POINTS]
+    return replace(review, verdict=ReviewVerdict.NEEDS_CHANGES, points=points)
 
 
 def rules_text(pack: Mapping[str, str]) -> str:
@@ -655,7 +701,8 @@ class BoardReviewer:
                     chars=len(reply.text))  # fmt: skip
             else:
                 unable = sources is not None and sources.unable
-                kept = capped(found, len(chain.steps), findings, unable=unable)
+                shown = any(p.text.startswith(_BRIEF_HEAD) for p in parts)  # the gate may have kept it here
+                kept = capped(found, len(chain.steps), findings, unable=unable, brief=shown)
                 if kept is not found:
                     say(self._log, "board_review_capped", verdict=kept.verdict.value, count=len(findings))
                 return _Asked(kept, None, model, cost)

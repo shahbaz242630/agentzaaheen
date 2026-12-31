@@ -60,7 +60,10 @@ from tests.unit.test_log_door_lines import lines
 FIRST = UUID(int=11)  # the first step's task
 NEEDS = '{"verdict": "needs_changes", "summary": "One claim has no source.", "points": ["Cite page two."]}'
 STILL = '{"verdict": "needs_changes", "summary": "Not yet.", "points": ["Add a date.", "Shorten it."]}'
-READY = '{"verdict": "ready", "summary": "It answers the task with sources.", "points": []}'
+READY = (
+    '{"verdict": "ready", "summary": "It answers the task with sources.", "points": [], '
+    '"outside_facts": "none"}'
+)
 NEVER = '{"verdict": "do_not_use", "summary": "Off the task.", "points": ["Start again."]}'
 LINK = ChainLink(CHAIN.chain_id, RUN, 1, FIRST)
 

@@ -15,6 +15,7 @@ from agentzaaheen.core.runner.agent import FindingDraft
 from agentzaaheen.core.runner.chain_review import (
     ANSWER_SHAPE,
     UNREAD_POINT,
+    OutsideFacts,
     Review,
     capped,
     reviewed_parts,
@@ -169,7 +170,7 @@ def test_the_reviewer_sees_what_was_read_and_never_asks_a_link_for_it() -> None:
 
 
 def test_an_answer_that_read_nothing_is_never_ready() -> None:
-    ready = Review(ReviewVerdict.READY, "Fine.", ())
+    ready = Review(ReviewVerdict.READY, "Fine.", (), OutsideFacts.NONE)
     unread = _finding(f"All up.\n\n({NOTHING_READ})", "agent_run:x")
     lowered = capped(ready, 1, [unread])
     assert (lowered.verdict, lowered.points) == (ReviewVerdict.NEEDS_CHANGES, (UNREAD_POINT,))

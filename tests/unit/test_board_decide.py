@@ -44,8 +44,13 @@ from tests.unit.test_chain_review import (
 from tests.unit.test_log_door_lines import lines
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
-READY = '{"verdict": "ready", "summary": "It answers the task with sources.", "points": []}'
-READY_WITH_POINT = '{"verdict": "ready", "summary": "Fine.", "points": ["Shorten the title."]}'
+READY = (
+    '{"verdict": "ready", "summary": "It answers the task with sources.", "points": [], '
+    '"outside_facts": "none"}'
+)
+READY_WITH_POINT = (
+    '{"verdict": "ready", "summary": "Fine.", "points": ["Shorten the title."], "outside_facts": "none"}'
+)
 NAMES = KnownNames.of(["Fatima Example"], lambda text: text.encode())
 MODEL = "claude-sonnet-5-5"
 

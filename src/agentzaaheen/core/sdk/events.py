@@ -919,10 +919,10 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # task, the answers or the reviewer's words)
     "board_review_capped": LogEvent(
         "info",
-        what="The Board reviewer said ready for a chain result whose {count} answer(s) cite no web source; "
-        "code made it {verdict}.",
-        why="A last step that used web research but cites nothing, or that used no tool after another step, "
-        "may only restate what it was given: code never lets that be ready.",
+        what="The Board reviewer said ready for a result of {count} answer(s) that rests on nothing code can "
+        "see; code made it {verdict}.",
+        why="A result with outside facts and no link, web research that cites nothing, or a last step that "
+        "used no tool is never ready.",
         next="An owner or admin reads the point that says why and accepts the result or sets it aside.",
     ),
     "chain_reviewed": LogEvent(

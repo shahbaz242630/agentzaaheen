@@ -52,7 +52,10 @@ def _workspaces(test_db: ScratchDb) -> None:
     run(add_workspaces(test_db.app_url, RIG_TENANT, EVA, ZAAHEEN))
 
 
-GOOD = '{"verdict": "ready", "summary": "It answers the task with sources.", "points": []}'
+GOOD = (
+    '{"verdict": "ready", "summary": "It answers the task with sources.", "points": [], '
+    '"outside_facts": "none"}'
+)
 
 
 async def _finished_run(db: Database, tmp_path: Path) -> tuple[UUID, UUID]:

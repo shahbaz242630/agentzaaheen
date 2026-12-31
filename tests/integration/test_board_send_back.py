@@ -333,7 +333,10 @@ def test_reviews_and_tasks_kept_before_rounds_are_round_one(test_db: ScratchDb) 
 # ---- a whole run on the laptop
 
 NEEDS = '{"verdict": "needs_changes", "summary": "One claim has no source.", "points": ["Cite page two."]}'
-READY = '{"verdict": "ready", "summary": "It answers the task with sources.", "points": []}'
+READY = (
+    '{"verdict": "ready", "summary": "It answers the task with sources.", "points": [], '
+    '"outside_facts": "none"}'
+)
 
 
 class Claude:

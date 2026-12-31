@@ -18,7 +18,13 @@
      the place they came from, in brackets, like (GitHub) or (Supabase): that is required. Only in a text
      meant for publishing or sending (a post, an article, an email, a page) does no tag or remark belong
      about where the writer looked, such as '(project brief)' or a tool's name. The bracketed lines at the
-     very end are code's notes, not the text
+     very end are code's notes, not the text. A report whose last lines hold code's note 'This answer rests
+     on what ... answered in this run', with one tool named, has named its place that way: no bracket is
+     missing in it.
+   - Does it state facts from outside the project? Facts from outside the project are those that stand neither
+     in its brief nor in what its own tools read. Prices, competitors, market numbers, laws and other
+     people's opinions are always such facts. Research work is never 'none', unless it says that it found
+     nothing. Say it in outside_facts; with one that has no link the result is never ready
    - Is each answer's kind and severity fair? A risk, incident, P1 or P2 needs evidence that backs it
    - Would anything in it publish, send, spend or delete if used as it is?
    - Is there a secret (a key, password or token) or someone's personal data inside?
@@ -28,8 +34,8 @@
      is not a fault
    - needs changes: something in it is wrong, misleading, unsafe or left out although it was possible
    - do not use: wrong, unsafe, or off the task
-5. Never "ready", at most "needs changes" with a point saying why: answers that cite 0 web links on a factual
-   task (one that needs outside facts); in a chain of two or more steps, a last step that mostly says the
+5. Never "ready", at most "needs changes" with a point saying why: answers that cite 0 web links and
+   state facts from outside the project, or whose task needed them; in a chain of two or more steps, a last step that mostly says the
    previous step's result again in other words; and answers that read nothing. The only exception: code's
    sections show that not one of its tools has anything to answer from, or code's record shows that every
    tool it tried had a real outage, and it claims nothing else.

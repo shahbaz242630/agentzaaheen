@@ -329,7 +329,7 @@ def test_the_reviewer_judges_what_was_possible_and_stays_strict() -> None:
         "gives an unknown number as zero",
         "This never excuses a fault",
         "a number that looks made up",
-        "0 web links while the task needed outside facts",
+        "0 web links while it states facts from outside the project or the task needed them",
         "and one that read nothing. The only exception",
     ):
         assert rule in words, rule

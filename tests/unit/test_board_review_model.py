@@ -39,7 +39,7 @@ from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SUM
 from tests.fixtures.name_prints import PRINTER
 
 DEC = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
-ANSWER = '{"verdict": "ready", "summary": "It answers the task.", "points": []}'
+ANSWER = '{"verdict": "ready", "summary": "It answers the task.", "points": [], "outside_facts": "none"}'
 REPLY = ClaudeReply(
     text=ANSWER,
     stop_reason="end_turn",

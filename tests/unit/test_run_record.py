@@ -39,6 +39,7 @@ from agentzaaheen.core.runner.chain_review import (
     EXCEPTION,
     NO_SOURCE_POINT,
     RESTATED_POINT,
+    OutsideFacts,
     Review,
     capped,
     reviewed_parts,
@@ -60,7 +61,7 @@ from tests.unit.test_supabase import REF, healthy_api
 from tools.dashboard_web import READ_SPEC, SEARCH_SPEC, web_runs
 
 READY, NOT_SET_UP = SourceState.READY, SourceState.NOT_SET_UP
-FINE = Review(ReviewVerdict.READY, "Fine.", ())
+FINE = Review(ReviewVerdict.READY, "Fine.", (), OutsideFacts.NONE)
 DOWN = call_mark(SUPABASE_READ, "source.unavailable")
 
 
