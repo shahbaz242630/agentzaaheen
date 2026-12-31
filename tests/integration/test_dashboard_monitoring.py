@@ -22,6 +22,7 @@ from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.sdk import (
+    BackendHealth,
     CheckStatus,
     Expect,
     ExpiryCheck,
@@ -29,10 +30,12 @@ from agentzaaheen.core.sdk import (
     ExpiryReport,
     HeartbeatCheck,
     HeartbeatReport,
+    ProjectState,
     SiteCheck,
     TargetStanding,
     UptimeReport,
 )
+from agentzaaheen.core.sdk.backend_watch import BackendLook, BackendVendor
 from agentzaaheen.core.store import (
     AgentRow,
     AuditRows,
@@ -54,7 +57,14 @@ from agentzaaheen.plugins.agents.monitoring import (
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_policy_agents import ME
 from tests.unit.test_registry_roles import pack
-from tools.dashboard_monitoring import MONITORING_TOOLS, ROLE, DatesWatch, LaptopMonitoring, TargetsReader
+from tools.dashboard_monitoring import (
+    MONITORING_TOOLS,
+    ROLE,
+    Backends,
+    DatesWatch,
+    LaptopMonitoring,
+    TargetsReader,
+)
 
 TENANT = UUID("00000000-0000-4000-8000-0000000000d1")
 EVA = UUID("00000000-0000-4000-8000-0000000000d2")
@@ -129,6 +139,8 @@ class Rounds:
         checks: Mapping[str, tuple[str, ...]] | None = None,
         dates: Sequence[DatesWatch] = (),
         targets: TargetsReader | None = None,
+        backends: Backends | None = None,
+        uptime: bool = True,
     ) -> None:
         self.latest: dict[str, UptimeReport] = {}
         self.broken: set[UUID] = set()
@@ -154,6 +166,8 @@ class Rounds:
             checks=checks,
             dates=dates,
             targets=targets,
+            backends=backends,
+            uptime=uptime,
             every_s=0.01,
         )
 
@@ -446,3 +460,55 @@ def test_an_uptime_target_missed_is_written_once_then_back_once_with_its_own_boo
     ]
     assert mark[TARGETS_BOOKMARK] == "up"
     assert refreshed == 3  # once per round, for every project
+
+
+# ---- a hosted backend that pauses (30 Dec 2026)
+
+VENDOR = BackendVendor("otherbase", "Otherbase", "press Start in its console")
+
+
+class Hosted:
+    """Each project's own backend, as the test sets its state; one not named has none."""
+
+    def __init__(self, **states: ProjectState) -> None:
+        self.states = states
+
+    def __call__(self, project: str) -> tuple[tuple[BackendVendor, BackendLook], ...]:
+        if project not in self.states:
+            return ()
+        health = BackendHealth(
+            source="otherbase",
+            project_ref="refrefref",
+            state=self.states[project],
+            services=(),
+            fetched_at=NOW,
+        )
+        return ((VENDOR, BackendLook(timedelta(minutes=5), health)),)
+
+
+def test_a_paused_backend_is_written_once_also_after_a_restart_and_its_end_once(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def body() -> tuple[list[asyncpg.Record], list[asyncpg.Record], list[int]]:
+        async with open_db(test_db.app_url) as db:
+            await _give(db, library, EVA)
+            await _give(db, library, ZAAHEEN)
+            hosted = Hosted(eva=ProjectState.HEALTHY)
+            started = []
+            for state in (
+                ProjectState.HEALTHY, ProjectState.PAUSED, ProjectState.PAUSED, ProjectState.HEALTHY,
+            ):  # fmt: skip
+                hosted.states["eva"] = state
+                # A new job each time: what it knows comes from the bookmark, as after a restart. No uptime
+                # list on this machine: only the project with something to compare is woken.
+                rounds = Rounds(db, library, listed=frozenset(), backends=hosted, uptime=False)
+                started.append(await rounds.job.round())
+            return await rounds.findings(), await rounds.findings(ZAAHEEN), started
+
+    eva, zaaheen, started = run(body())
+    assert sorted(((f["title"], f["severity"]) for f in eva), reverse=True) == [
+        ("Eva: the Otherbase backend is paused", "P2"),
+        ("Eva: the Otherbase backend is healthy again", "P3"),
+    ]
+    assert zaaheen == []
+    assert started == [1, 1, 1, 1]

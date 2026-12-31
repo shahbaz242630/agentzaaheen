@@ -106,6 +106,17 @@ def test_each_project_status_maps_to_a_state(status: str, state: ProjectState) -
     assert fetch(FakeSupabaseApi(healthy_api(**{BASE: {"status": status}}))).state is state
 
 
+def test_a_state_that_is_not_healthy_is_never_hidden_by_a_health_check_that_fails() -> None:
+    down = {f"{BASE}/health": SourceErrorCode.UNAVAILABLE}
+    failed = fetch(FakeSupabaseApi(healthy_api(**{BASE: {"status": "RESTORE_FAILED"}}, **down)))
+    assert (failed.state, failed.services) == (ProjectState.FAILED, ())
+    with pytest.raises(SourceError):  # said to be healthy, but not shown to be: could not be read
+        fetch(FakeSupabaseApi(healthy_api(**down)))
+    refused = {f"{BASE}/health": SourceErrorCode.AUTH}
+    with pytest.raises(SourceError):  # a refused key is always said
+        fetch(FakeSupabaseApi(healthy_api(**{BASE: {"status": "RESTORE_FAILED"}}, **refused)))
+
+
 def test_services_we_did_not_ask_about_are_ignored() -> None:
     entries = [{"name": "db", "healthy": False}, {"name": "pg_bouncer", "healthy": True}]
     assert mapping.services(entries) == (ServiceHealth(name="db", healthy=False),)

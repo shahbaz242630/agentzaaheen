@@ -1,4 +1,4 @@
-"""Paddle, GitHub and Supabase read again every hour while the dashboard runs.
+"""Paddle, GitHub (every hour) and Supabase (every 5 minutes) read again while the dashboard runs.
 
 Each is read once at start (so the cards are real from the first page). Before
 this, nothing read them again: every card turned "unknown" two hours later and
@@ -36,6 +36,18 @@ class Reread:
 
     source: str
     read: Callable[[], Awaitable[int]]
+    every: timedelta = REREAD
+
+
+def start_rereads(reads: Sequence[Reread]) -> None:
+    """Start reading every source again, each as often as it asks: one thread for each interval."""
+    for every in sorted({read.every for read in reads}):
+        due = [read for read in reads if read.every == every]
+        HourlyReads(due, interval_s=every.total_seconds()).start()
+        minutes = int(every.total_seconds()) // 60
+        names = ", ".join(read.source for read in due)
+        often = "hour" if minutes == 60 else f"{minutes} minutes"
+        print(f"dashboard: {names} will be read again every {often}.")
 
 
 class HourlyReads:

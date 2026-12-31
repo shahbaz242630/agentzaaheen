@@ -2358,11 +2358,36 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"The next round runs in 5 minutes. {_SEE_DASHBOARD}",
     ),
+    "backend_changed": LogEvent(
+        "info",
+        what="The {source} backend of {project} changed: it is now {status}, and the owner was told once.",
+        why="The newest reads of its state were compared with how it stood when he was last told. Nothing "
+        "more is sent while it stays that way, also after a restart.",
+    ),
+    "backend_look_failed": LogEvent(
+        "warning",
+        what="One look at the projects' backends could not run.",
+        why="It stopped with an unexpected {kind} error, so a paused backend could go unnoticed meanwhile.",
+        next="The next look is in a minute. " + _SEE_DASHBOARD,
+    ),
+    "backend_state_unreadable": LogEvent(
+        "warning",
+        what="How each project's backend last stood could not be read ({kind}); starting without it.",
+        why="It is kept so a restart does not repeat an alert; without it, a backend still paused or broken "
+        "may be reported to the phone once more.",
+        next="Nothing to do: the file is written again after the next look.",
+    ),
+    "backend_state_not_saved": LogEvent(
+        "warning",
+        what="How each project's backend stands could not be saved ({kind}).",
+        why="It is kept so a restart does not repeat an alert; after the next restart one may repeat.",
+        next="Check that the log folder can be written to.",
+    ),
     "reread_done": LogEvent(
         "info",
         what="Read {source} again: {failing} projects could not be read.",
-        why="Paddle, Stripe, GitHub and Supabase are read again every hour, so their cards never go "
-        "out of date.",
+        why="Paddle, Stripe and GitHub are read again every hour and Supabase every 5 minutes, so their "
+        "cards never go out of date.",
     ),
     "reread_failed": LogEvent(
         "warning",

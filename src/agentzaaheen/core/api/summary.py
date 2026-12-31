@@ -505,12 +505,15 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     claude: Sequence[str] = (),
     stops: Sequence[str] = (),
     board: Mapping[str, str] | None = None,
+    backends: Sequence[str] = (),
 ) -> tuple[str, tuple[str, ...]]:
     """The Board's morning message: a title and its lines (one per workspace, worst first), no links.
 
     ``keys`` are the keys that end within 14 days or have ended (``tools.key_dates``), and
     ``claude`` the Board's Claude lines (runs that did not run, caps at 80%), written by
     ``llm_gateway.claude_lines`` from fixed templates; both come right after the count line, keys first.
+    ``backends`` are the hosted backends that changed since the last briefing (paused, healthy again), in
+    ``core.notify.backend_line``'s fixed words, right after the stop switches.
     ``stops`` are the stop switches that are on (:func:`stop_lines`): they come first of all.
     The email line (:func:`email_line`) comes after them; a project it covers leaves its emails out
     of its own line, so nothing is said twice. ``board`` is what the Board decided by itself, in words
@@ -530,6 +533,7 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     else:
         lines.append("No project has a summary today.")
     lines.extend(stops)
+    lines.extend(backends)
     lines.extend(keys)
     lines.extend(claude)
     email = email_line(summaries)

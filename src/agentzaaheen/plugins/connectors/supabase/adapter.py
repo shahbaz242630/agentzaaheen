@@ -73,6 +73,16 @@ class SupabaseSource:
             for s in services
         )
 
+    async def _health(self, base: str, state: ProjectState) -> tuple[ServiceHealth, ...]:
+        """Each service's health. One that cannot be read never hides a state that is already not healthy."""
+        try:
+            health = await self._http.get_json_list(f"{base}/health", {"services": ",".join(self._services)})
+            return await self._confirmed(base, mapping.services(health, self._services))
+        except SourceError as exc:
+            if state is ProjectState.HEALTHY or exc.code is SourceErrorCode.AUTH:
+                raise
+            return ()
+
     async def fetch(self, *, now: datetime) -> BackendHealth:
         """State, service health, disk and the last day's API requests, as of ``now``."""
         base = f"/v1/projects/{self._ref}"
@@ -83,8 +93,7 @@ class SupabaseSource:
         # A paused project has no services or disk to ask about: Supabase refuses both (seen live 28 Oct 2026,
         # "No active services available"), which read as "could not read" instead of "paused".
         if state is not ProjectState.PAUSED:
-            health = await self._http.get_json_list(f"{base}/health", {"services": ",".join(self._services)})
-            services = await self._confirmed(base, mapping.services(health, self._services))
+            services = await self._health(base, state)
             try:
                 used, size = mapping.disk(await self._http.get_json(f"{base}/config/disk/util", {}))
             except SourceError as exc:

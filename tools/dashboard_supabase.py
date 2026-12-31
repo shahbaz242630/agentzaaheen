@@ -1,4 +1,4 @@
-"""Supabase on this laptop: read the local list, read each project hourly, show Backend cards (F03 slice 6).
+"""Supabase on this laptop: each listed project read every 5 minutes, shown as Backend cards (F03 slice 6).
 
 The list lives in ``projects/supabase.yaml`` (git-ignored and path-guarded,
 Rulebook §7b). Each project names its Supabase project ref and the
@@ -40,11 +40,15 @@ from agentzaaheen.core.sdk import (
     say,
 )
 from agentzaaheen.plugins.connectors import supabase
+from tools.dashboard_backends import HeldReads
 from tools.dashboard_reread import Latest, Reread
 from tools.dashboard_sources import ListNotUsableError
 
-# Read at start, then again every hour (``tools.dashboard_reread``): "unknown" after two hours without a read.
-SUPABASE_SCHEDULE = timedelta(hours=1)
+# Read at start, then again every 5 minutes (``tools.dashboard_reread``): a project can pause by itself, and
+# an hour was too slow to hear of it. A read is about five requests; Supabase allows 120 a minute for each
+# endpoint, user and project (30 for the usage counts). The card is "unknown" after ten minutes without a
+# read, the same as for a project that connected Supabase on the Customize page.
+SUPABASE_SCHEDULE = timedelta(minutes=5)
 MAX_LIST_BYTES = 16 * 1024
 SOURCE_LABEL = "Supabase (live)"
 
@@ -124,6 +128,17 @@ async def read_supabase(
     return out
 
 
+def _held(results: Mapping[str, BackendHealth | SourceError | _Missing]) -> dict[str, BackendHealth | str]:
+    """Each result as the backend watch keeps it: the health, or why there is none."""
+    out: dict[str, BackendHealth | str] = {}
+    for project, result in results.items():
+        if isinstance(result, _Missing):
+            out[project] = SourceErrorCode.AUTH.value
+        else:
+            out[project] = result.reason_code if isinstance(result, SourceError) else result
+    return out
+
+
 def supabase_maker(result: BackendHealth | SourceError | _Missing, clock: Clock) -> CardMaker:
     """Builds one project's Backend card, judging freshness each time it is shown."""
 
@@ -145,13 +160,16 @@ def supabase_portfolio(  # noqa: PLR0913  # the base, the list, and the injectab
     clock: Clock,
     transport: httpx.AsyncBaseTransport | None = None,
     reads: list[Reread] | None = None,
+    held: HeldReads | None = None,
 ) -> Portfolio:
     """``base`` with each listed project's real Backend card, after saying how each one stood.
 
-    Given ``reads``, its hourly re-read is added there.
+    Given ``reads``, its 5-minute re-read is added there; ``held`` keeps each read for the backend watch.
     """
     print(f"dashboard: reading {len(listed)} Supabase projects (read-only)...")
     results = asyncio.run(read_supabase(listed, env, clock(), transport))
+    if held is not None:
+        held.add(_held(results), clock())
     for project, result in results.items():
         if isinstance(result, _Missing):
             print(
@@ -168,9 +186,11 @@ def supabase_portfolio(  # noqa: PLR0913  # the base, the list, and the injectab
 
         async def reread() -> int:
             latest.value = await read_supabase(listed, env, clock(), transport)
+            if held is not None:
+                held.add(_held(latest.value), clock())
             return sum(1 for result in latest.value.values() if not isinstance(result, BackendHealth))
 
-        reads.append(Reread("Supabase", reread))
+        reads.append(Reread("Supabase", reread, every=SUPABASE_SCHEDULE))
     makers = {(project, CARD_ID): _latest_backend(latest, project, clock) for project in results}
     return OverlayPortfolio(base, makers)
 

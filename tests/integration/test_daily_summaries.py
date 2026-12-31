@@ -12,6 +12,7 @@ Healthchecks check once; a briefing that was not sent never does.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -112,6 +113,7 @@ def job(  # the database, the clock, the phone, and what the job may count
     workspaces: tuple[WorkspaceRow, ...] = (SHOP, CAFE),
     claude: ClaudeLines | None = None,
     key_dates: tuple[KeyDate, ...] = (),
+    backends: Callable[[datetime], Sequence[str]] | None = None,
 ) -> LaptopSummaries:
     control = SummaryControl(db, TENANT, clock)
 
@@ -131,6 +133,7 @@ def job(  # the database, the clock, the phone, and what the job may count
         topic=topic,
         ping=ping,
         transport=(phone or Phone()).transport(),
+        backends=backends,
     )
 
 
@@ -422,3 +425,27 @@ def test_the_briefing_warns_about_a_key_that_ends_soon(test_db: ScratchDb) -> No
     assert text.splitlines()[1].startswith("Key ends in 3 days (")
     assert "Claude key (laptop vault). Renew: make a new one" in text
     assert "Paddle" not in text
+
+
+def test_a_backends_change_is_in_the_next_briefing_counted_from_the_last_one(test_db: ScratchDb) -> None:
+    said = "Shop: its Supabase backend is paused."
+    changed_at = NOW + timedelta(hours=1)
+    asked: list[datetime] = []
+
+    def backends(since: datetime) -> tuple[str, ...]:
+        asked.append(since)
+        return (said,) if changed_at >= since else ()
+
+    async def body() -> list[str]:
+        clock, phone = Clock(NOW + timedelta(hours=2)), Phone()
+        async with open_db(test_db.app_url) as db:
+            work = job(db, clock, phone, backends=backends)
+            await work.tick()
+            clock.at += timedelta(days=1)
+            await work.tick()
+        return [request.content.decode() for request in phone.seen]
+
+    first, second = run(body())
+    assert said in first.splitlines()
+    assert said not in second
+    assert asked[1] == NOW + timedelta(hours=2)  # when the first briefing was made

@@ -191,6 +191,7 @@ class LaptopSummaries:
         inbox: Inbox | None = None,
         email_report: EmailMorning | None = None,
         board_digest: BoardDigests | None = None,
+        backends: Callable[[datetime], Sequence[str]] | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -215,6 +216,7 @@ class LaptopSummaries:
         self._inbox = inbox
         self._email_report = email_report  # when given, it makes the inbox counts (and the report)
         self._board_digest = board_digest
+        self._backends = backends  # the lines of the hosted backends that changed since a time
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -509,17 +511,24 @@ class LaptopSummaries:
         ]
         return stop_lines(facts, self._schedule.zone)
 
+    @staticmethod
+    async def _last_briefed(control: SummaryControl, due: Plan) -> datetime:
+        """When the last briefing that reached the owner was made: one that never arrived is covered again.
+
+        Reached: sent, or kept on the dashboard for want of a phone topic.
+        """
+        rows = await control.briefings(until=due.day - timedelta(days=1), days=7)
+        reached = [r.made_at for r in rows if r.state == "sent" or r.reason == NO_TOPIC]
+        return reached[0] if reached else rows[-1].made_at if rows else due.window_start
+
     async def _board_lines(self, control: SummaryControl, due: Plan) -> dict[str, str]:
         """What the Board decided since the last briefing, in words, by project address.
 
-        Since the last one that reached the owner (sent, or kept on the dashboard for want of a phone
-        topic): one that never arrived is covered again. Left out: the Board is off there, or did nothing.
+        Left out: the Board is off there, or did nothing.
         """
         if self._board_digest is None:
             return {}
-        rows = await control.briefings(until=due.day - timedelta(days=1), days=7)
-        reached = [r.made_at for r in rows if r.state == "sent" or r.reason == NO_TOPIC]
-        since = reached[0] if reached else rows[-1].made_at if rows else due.window_start
+        since = await self._last_briefed(control, due)
         said: dict[str, str] = {}
         for workspace in self._directory.all():
             try:
@@ -557,6 +566,9 @@ class LaptopSummaries:
                 claude=await self._claude_lines(),
                 stops=await self._stop_lines(),
                 board=await self._board_lines(control, due),
+                backends=()
+                if self._backends is None
+                else self._backends(await self._last_briefed(control, due)),
             )
             await control.open_briefing(due.day, title=title, message="\n".join(lines))
         saved = (await control.briefings(until=due.day, days=1))[0]

@@ -45,7 +45,7 @@ def probes(read: ProbeAnswer, write: ProbeAnswer) -> tuple[ProbeResult, ProbeRes
 def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert CONNECTABLE.source == "supabase"
     assert SPEC.cards == (RECIPE.card_id,)
-    assert SPEC.reread == SUPABASE_SCHEDULE == timedelta(hours=1)
+    assert SPEC.reread == SUPABASE_SCHEDULE == timedelta(minutes=5)
     assert SPEC.expiry_kind == "ask"
     assert [setting.name for setting in SPEC.settings] == ["ref", "unused"]
     assert SPEC.probe_routes(SETTINGS) == (
@@ -112,7 +112,7 @@ def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
     batch = asyncio.run(CONNECTABLE.reader(api, SETTINGS, NOW))
     assert isinstance(batch, BackendHealth)
     assert batch.project_ref == REF
-    later = NOW + timedelta(minutes=20)
+    later = NOW + timedelta(minutes=8)
     live = build_card(CONNECTABLE.card(batch), batch, read_at=NOW, schedule=SPEC.reread, now=later)
     assert live == supabase_maker(batch, lambda: later)()
     assert live.id == "supabase"
