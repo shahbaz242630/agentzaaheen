@@ -25,6 +25,7 @@ from agentzaaheen.core.sdk import Evidence
 from agentzaaheen.core.store import (
     Again,
     AgentChains,
+    AgentRows,
     AgentTask,
     AgentTasks,
     ChainLink,
@@ -49,7 +50,8 @@ from tests.integration.test_store_records import finding, run_record
 from tests.unit.test_registry_roles import pack
 from tools import dev_db, laptop_db, project_scorecard
 from tools.project_scorecard import read_all
-from tools.project_scorecard_count import Cell, Result
+from tools.project_scorecard_cells import Cell
+from tools.project_scorecard_count import Result
 
 SECRET_WORDS = "Ask Mrs Example about her order"
 NEW = UUID("00000000-0000-4000-8000-0000000000e9")  # a project added a moment ago: no agents yet
@@ -173,10 +175,12 @@ def test_each_project_shows_its_own_jobs_only(test_db: ScratchDb) -> None:
     assert writer.verdicts == {(1, "needs_changes"): 1, (2, "ready"): 1}
     assert (writer.board_cost_micro, writer.tools) == (4_000, {"web.read": 1})
     assert (coder.cell, coder.passed, coder.tested, coder.missing) == (Cell.FAIL, 1, 2, ())
-    assert coder.by_person.failure_codes == {"model.unreachable": 1}  # and not the one before the window
+    assert coder.by_person.codes == {
+        Result.FAILED: {"model.unreachable": 1}
+    }  # and not the one before the window
     assert (coder.by_itself.finished, coder.by_itself.failed) == (1, 0)
     assert (found["cafe"]["writer"].cell, found["cafe"]["coder"].cell) == (Cell.NOT_TESTED, Cell.CANNOT_RUN)
-    assert found["cafe"]["writer"].not_judged == {"persons_own_task": 1}
+    assert found["cafe"]["writer"].by_person.codes == {Result.NOT_JUDGED: {"persons_own_task": 1}}
     assert found["cafe"]["writer"].tools == {"an added tool": 1}
 
 
@@ -204,7 +208,95 @@ def test_a_chain_is_read_as_its_steps(test_db: ScratchDb, team: Path) -> None:
     run(body())
     cafe = _read(test_db, "cafe")["cafe"]
     assert cafe["writer"].by_person.results[Result.FIRST_TRY] == 1
-    assert cafe["coder"].not_judged == {"earlier_chain_step": 1}
+    assert cafe["coder"].by_person.codes == {Result.NOT_JUDGED: {"earlier_chain_step": 1}}
+
+
+def test_a_chain_that_never_reached_its_last_step_says_so(test_db: ScratchDb, team: Path) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            cafe = Project(db, CAFE, team)
+            view = await AgentControl(db, TENANT, load_roles(team), lambda: NOW).view(CAFE)
+            cafe.agents = {v.agent.role_id: v.agent.agent_id for v in view.agents}
+            chain = _chain((cafe.agents["coder"], cafe.agents["writer"]))
+            await AgentChains(cafe.scope).add(chain)
+            begun = await cafe.add("coder", by=WHO, chain=ChainLink(chain.chain_id, uuid4(), 0))
+            await cafe.end(begun)
+            (step,) = [t for t in await JobTasks(cafe.scope).between(*WINDOW) if t.in_chain]
+            assert step.chain_steps == 2
+
+    run(body())
+    coder = _read(test_db, "cafe")["cafe"]["coder"]
+    assert coder.by_person.codes == {Result.NOT_JUDGED: {"chain_stopped_early": 1}}
+
+
+def test_runs_no_task_asked_for_are_counted_apart(
+    test_db: ScratchDb, team: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            scope = db.scoped(TENANT, SHOP)
+            writer = next(a.agent_id for a in await AgentRows(scope).agents() if a.role_id == "writer")
+            mine = {"tenant_id": TENANT, "project_id": SHOP}
+            for n, outcome in enumerate(("nothing_found", "nothing_found", "ok")):
+                at = NOW + timedelta(minutes=5 * n)
+                await Records(scope).add_run(
+                    run_record(**mine, id=uuid4(), agent=str(writer), outcome=outcome, started_at=at)
+                )
+            early = NOW - timedelta(days=9)  # before the window
+            await Records(scope).add_run(run_record(**mine, id=uuid4(), agent=str(writer), started_at=early))
+            await Records(scope).add_run(
+                run_record(**mine, id=uuid4(), agent="scout", started_at=NOW)
+            )  # no agent of theirs
+
+    before = _read(test_db, "shop")["shop"]
+    assert not before["writer"].watch_runs  # its tasks' own runs are no watch runs
+    run(body())
+    after = _read(test_db, "shop")["shop"]
+    assert set(after) == set(before)
+    assert after["writer"].watch_runs == {"nothing_found": 2, "ok": 1}
+    assert (after["writer"].passed, after["writer"].tested) == (1, 1)
+    assert _main(test_db, "--workspace", "shop", "--since", "2026-12-17") == 0
+    assert (
+        "its own watch runs (no task, nobody judges them): nothing_found x2, ok x1" in capsys.readouterr().out
+    )
+
+
+def test_a_step_tried_again_is_shown(
+    test_db: ScratchDb, team: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            cafe = Project(db, CAFE, team)
+            view = await AgentControl(db, TENANT, load_roles(team), lambda: NOW).view(CAFE)
+            cafe.agents = {v.agent.role_id: v.agent.agent_id for v in view.agents}
+            chain = _chain((cafe.agents["coder"], cafe.agents["writer"]))
+            await AgentChains(cafe.scope).add(chain)
+            link = ChainLink(chain.chain_id, uuid4(), 0)
+            begun = await cafe.add("coder", by=WHO, chain=link)
+            await cafe.end(begun)
+            last, by = replace(link, step=1, after_task=begun.task_id), f"system:chain-{chain.chain_id}"
+            bad = await cafe.add("writer", by=by, chain=last)
+            await cafe.end(bad, ok=False, outcome="could_not_run", code="run.needs_a_look")
+            good = await cafe.add("writer", by=by, chain=last, asked_at=NOW + timedelta(minutes=1))
+            await cafe.end(good)
+            assert await cafe.reviews.add(
+                ChainReview(uuid4(), chain.chain_id, link.chain_run, good.task_id, NOW, READY, "Good.")
+            )
+
+    run(body())
+    assert _main(test_db, "--workspace", "cafe") == 0
+    text = capsys.readouterr().out
+    assert "chain steps tried again: 1 (passed only then: 1)" in text
+    assert "writer: pass 1/1, 1 on a retry, 1 not judged (small sample)" in text
+
+
+def test_the_help_says_what_it_does_not_cover(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        project_scorecard.main(["--help"])
+    text = capsys.readouterr().out
+    assert "Known limits:" in text
+    assert "leaves only an audit entry" in text
+    assert "Usage:\n" not in text
 
 
 def test_a_read_only_database_refuses_every_write(test_db: ScratchDb) -> None:
@@ -250,8 +342,8 @@ def test_the_table_and_the_json_say_the_same_and_no_words(
 ) -> None:
     assert _main(test_db, "--workspace", "shop", "--workspace", "cafe", "--since", "2026-12-17") == 0
     text = capsys.readouterr().out
-    assert "  coder: fails in shop; cannot run in cafe" in text
-    assert "  writer: passes only in shop; not tested in cafe" in text
+    assert "  coder: fails in shop (small sample); cannot run in cafe (github not connected)" in text
+    assert "  writer: passes only in shop (small sample); not tested in cafe" in text
     assert "failure codes: model.unreachable x1" in text
     assert "Board, round 2: ready x1" in text
     assert "Board cost: USD 0.0040" in text
@@ -261,7 +353,7 @@ def test_the_table_and_the_json_say_the_same_and_no_words(
     said = json.loads(raw)
     assert said["projects"] == ["shop", "cafe", "new"]
     writer = said["roles"]["writer"]
-    assert writer["verdict"] == "passes only in shop; not tested in cafe, new"
+    assert writer["verdict"] == "passes only in shop (small sample); not tested in cafe, new"
     assert writer["projects"]["shop"]["board_rounds"] == {"1": {"needs_changes": 1}, "2": {"ready": 1}}
     assert writer["projects"]["shop"]["small_sample"] is True
     for words in (SECRET_WORDS, "example", "Cite", "Good."):

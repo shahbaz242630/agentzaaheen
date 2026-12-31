@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -10,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentzaaheen.core.policy.agents import SKIPPED_REASONS, RunRefusal
+from agentzaaheen.core.registry.roles import load_roles
 from agentzaaheen.core.sdk import RunOutcome
 from agentzaaheen.core.store import (
     TASK_DECLINED,
@@ -20,8 +22,10 @@ from agentzaaheen.core.store import (
     ReviewVerdict,
     TaskState,
 )
+from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import project_scorecard_count as count
-from tools.project_scorecard_count import Cell, Job, Result, RoleCard, cell_words, jobs_of, verdict_of
+from tools.project_scorecard_cells import Cell, RoleCard, cell_words, verdict_of
+from tools.project_scorecard_count import Job, Result, jobs_of
 
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
 AGENT = UUID(int=7)
@@ -96,8 +100,22 @@ def test_a_job_the_board_wrote_itself_is_tested_but_no_pass_and_its_cost_counts(
         ([task(state=TaskState.QUEUED, outcome=None)], [], Result.GOING, "no_code"),
         ([task(), task(round=2, state=TaskState.RUNNING, outcome=None)], [review(NEEDS, decision=SENT)],
          Result.GOING, "no_code"),
-        # The fix ended and its review is not kept yet: the first round's verdict is not its verdict.
-        ([task(), task(round=2)], [review(NEEDS, decision=SENT)], Result.NOT_JUDGED, "no_review_kept"),
+        # Judged not ready, and then no verdict on the fix: that is never "nobody judged it".
+        ([task(), task(round=2)], [review(NEEDS, decision=SENT)], Result.TO_PERSON, "no_review_kept"),
+        *(
+            ([task(), task(round=2)], [review(None, 2, skipped=code), review(NEEDS, decision=SENT)],
+             Result.TO_PERSON, code)
+            for code in ("review.daily_cap", "review.no_budget", "review.unreachable", "review.cut_off")
+        ),
+        # Ready, but with points or put aside by a person: the Board itself would not accept it either.
+        ([task()], [review(READY, points=("Add a date.",))], Result.TO_PERSON, "ready_with_points"),
+        ([task()], [review(READY, decision=ResultDecision.SET_ASIDE)], Result.TO_PERSON,
+         "set_aside_by_person"),
+        # The app stopped while it worked: nothing the agent did.
+        ([task(state=TaskState.FAILED, outcome=None, code="task.interrupted")], [], Result.INTERRUPTED,
+         "task.interrupted"),
+        ([task(), task(round=2, state=TaskState.FAILED, outcome=None, code="task.interrupted")],
+         [review(NEEDS, decision=SENT)], Result.TO_PERSON, "task.interrupted"),
         # Judged not ready once, then a fix that gave nothing: never "not tested".
         ([task(), task(round=2, outcome="declined")], [review(None, 2, skipped="review.fix_stopped")],
          Result.TO_PERSON, "declined"),
@@ -144,6 +162,35 @@ def test_a_chains_last_step_is_judged_and_a_retry_is_the_same_job() -> None:
     assert (scout.verdicts, wrote.verdicts) == ((), ((1, "ready"),))
 
 
+def test_a_step_that_passed_on_its_second_try_is_one_job_and_says_so() -> None:
+    last = uuid4()
+    tasks = [
+        task(in_chain=True),
+        task(in_chain=True, step=1, **FAILED),
+        task(in_chain=True, step=1, task_id=last),
+        task(in_chain=True, step=1, round=2),
+    ]
+    first, wrote = jobs_of(tasks[:3], {PIECE: [review(READY, last=last)]}, {})
+    assert (first.retries, wrote.retries, wrote.result) == (0, 1, Result.FIRST_TRY)
+    made = RoleCard(here=True)
+    made.add(wrote)
+    assert cell_words(made) == "pass 1/1, 1 on a retry (small sample)"
+    # Done again for the Board is a round, not a retry.
+    assert jobs_of(tasks, {PIECE: [review(READY, 2)]}, {})[1].retries == 1
+
+
+@pytest.mark.parametrize(
+    ("got_to", "steps", "code"),
+    [(0, 3, "chain_stopped_early"), (0, 0, "chain_stopped_early"), (1, 3, "chain_stopped_early"),
+     (1, 2, "no_review_kept")],
+)  # fmt: skip
+def test_a_chain_that_stopped_half_way_says_so(got_to: int, steps: int, code: str) -> None:
+    tasks = [task(in_chain=True, step=n, chain_steps=steps) for n in range(got_to + 1)]
+    *earlier, last = jobs_of(tasks, {}, {})
+    assert (last.result, last.code) == (Result.NOT_JUDGED, code)
+    assert {j.code for j in earlier} <= {"earlier_chain_step"}
+
+
 def test_words_in_a_codes_place_and_a_customers_tool_name_are_never_shown() -> None:
     job = one([task(outcome="Dear Sir, call me", tools=("web.read", "mcp.my-shop.stock"))])
     assert job.code == "unreadable_code"
@@ -158,7 +205,10 @@ def test_words_in_a_codes_place_and_a_customers_tool_name_are_never_shown() -> N
 def card(*results: Result, **how: Any) -> RoleCard:
     made = RoleCard(**{"here": True, "switched_on": True, **how})
     for result in results:
-        done = None if result is Result.GOING else result not in {Result.FAILED, Result.CANNOT_RUN}
+        done = None if result is Result.GOING else result not in {
+            Result.FAILED, Result.CANNOT_RUN, Result.NOT_STARTED, Result.INTERRUPTED,
+        }  # fmt: skip
+
         made.add(Job(AGENT, False, result, done, "some.code"))
     return made
 
@@ -173,6 +223,17 @@ GOOD = [Result.FIRST_TRY] * 5
         (card(Result.AFTER_FIX), Cell.PASS, "pass 1/1 (small sample)"),
         (card(*GOOD, Result.FAILED), Cell.FAIL, "fail 5/6"),
         (card(*GOOD, Result.CANNOT_RUN), Cell.PASS, "pass 5/5, 1 could not run"),
+        (card(*GOOD, *[Result.NOT_JUDGED] * 40), Cell.PASS, "pass 5/5, 40 not judged"),
+        (card(*GOOD, Result.INTERRUPTED), Cell.PASS, "pass 5/5, 1 cut off by a restart"),
+        (card(Result.INTERRUPTED), Cell.NOT_TESTED, "not tested (1 job, none judged)"),
+        (card(*[Result.FAILED] * 5, missing=("github",)), Cell.FAIL, "fail 0/5 (github not connected)"),
+        (card(*GOOD, missing=("github",)), Cell.PASS, "pass 5/5 (github not connected)"),
+        (card(missing=("github",)), Cell.NOT_TESTED, "not tested (no jobs; github not connected)"),
+        (
+            card(watch_runs=Counter(nothing_found=287, ok=1)),
+            Cell.NOT_TESTED,
+            "not tested (288 watch runs, none judged)",
+        ),
         (card(Result.NOT_JUDGED), Cell.NOT_TESTED, "not tested (1 job, none judged)"),
         (card(Result.GOING, Result.NOT_STARTED), Cell.NOT_TESTED, "not tested (2 jobs, none judged)"),
         (card(), Cell.NOT_TESTED, "not tested (no jobs)"),
@@ -195,17 +256,58 @@ def test_a_cell_always_says_what_it_rests_on(made: RoleCard, cell: Cell, words: 
 def test_passes_everywhere_needs_every_project_tested_and_passed() -> None:
     good, few = card(*GOOD), card(Result.FIRST_TRY)
     assert verdict_of({"cafe": good, "shop": good}) == "passes everywhere"
-    assert verdict_of({"cafe": good, "shop": few}) == "passes everywhere (small sample)"
+    assert verdict_of({"cafe": good, "shop": few}) == "passes everywhere (shop: small sample)"
+    many = card(*GOOD, *[Result.NOT_JUDGED] * 6)
+    bare = card(*GOOD, missing=("github",))
+    assert verdict_of({"cafe": many, "shop": bare}) == (
+        "passes everywhere (cafe: 6 not judged, 5 tested; shop: github not connected)"
+    )
+    assert verdict_of({"cafe": bare, "shop": card(Result.FAILED, missing=("github",))}) == (
+        "fails in shop (small sample, github not connected); passes only in cafe (github not connected)"
+    )
     assert verdict_of({"cafe": good}) == "passes in the one project named"
     assert verdict_of({"cafe": good, "shop": card()}) == "passes only in cafe; not tested in shop"
     others = {"cafe": card(Result.FAILED), "shop": card(Result.CANNOT_RUN), "farm": good}
-    assert verdict_of(others) == "fails in cafe; passes only in farm; cannot run in shop"
+    assert verdict_of(others) == "fails in cafe (small sample); passes only in farm; cannot run in shop"
 
 
 def test_what_a_role_misses_is_told_by_its_tools() -> None:
     tools = {"github.read", "revenue.read", "web.search"}
     assert count.missing_for(tools, {"stripe"}) == ("github",)
     assert count.missing_for(tools, set()) == ("github", "paddle or revenuecat or stripe")
-    assert not count.lacks_all(tools, {"stripe"})
-    assert count.lacks_all(tools, {"gmail"})
-    assert not count.lacks_all({"web.search"}, set())
+
+
+@pytest.mark.parametrize(
+    ("role", "connected", "cannot"),
+    [
+        ("revenue-tracker", (), True),  # the team's notes are no source of numbers
+        ("revenue-tracker", ("stripe",), False),
+        ("code-reviewer", (), True),
+        ("support-triage", (), False),  # its folders may hold what it needs
+        ("developer", (), False),
+        ("cost-watcher", (), False),
+        ("monitoring", (), False),  # it watches with tools no connection here can speak for
+        ("content-writer", (), False),
+        ("head-of-operations", (), False),
+        ("analytics", (), True),
+        ("analytics", ("github",), False),
+    ],
+)
+def test_a_role_cannot_run_only_when_every_source_on_its_card_is_unserved(
+    role: str, connected: tuple[str, ...], cannot: bool
+) -> None:
+    pack = load_roles(STARTER_ROLES).get(role)
+    assert pack is not None
+    assert count.lacks_all(pack.tools, connected) is cannot
+
+
+def test_every_tool_a_starter_card_names_is_known_as_our_own() -> None:
+    named = {tool for pack in load_roles(STARTER_ROLES).packs for tool in pack.tools}
+    assert {"uptime.read", "targets.read"} <= named
+    assert named <= count.OUR_TOOLS
+    assert set(count.NEEDS) <= count.OUR_TOOLS
+
+
+def test_a_job_refused_before_it_began_is_not_counted_as_failed() -> None:
+    made = card(Result.FAILED, Result.NOT_STARTED, Result.INTERRUPTED)
+    assert made.by_itself.failed == 1
