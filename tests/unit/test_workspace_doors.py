@@ -38,6 +38,9 @@ DOORS = {
     # The timeline (V1 review 5): the workspace comes from the server's own list (the timeline job) or the
     # API door; each change is kept and read behind that workspace's wall.
     "src/agentzaaheen/core/policy/timeline.py",
+    # Fact sheets (0081): the workspace comes from the server's own list (the hourly job) or a task's own
+    # saved record (a run); each sheet is kept, read and removed only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/fact_sheets.py",
     # Laptop folders (F18): the workspace comes from the API door or the index job's own list.
     "src/agentzaaheen/core/policy/folders.py",
     # Name fingerprints: the customer-data check reads every workspace's, one at a time (tenant-wide).

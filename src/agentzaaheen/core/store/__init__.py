@@ -8,7 +8,7 @@ What it does:
     (subscriptions, payments, refunds), each collector's sync state, the
     tenants and workspaces (archived, brought back or deleted for good, and the
     GitHub repository each reads, the scout's runs and checked advice, and each
-    workspace's daily summaries with the Board's morning briefings and its
+    workspace's daily summaries, its fact sheets, the Board's morning briefings and its
     timeline of what changed and when, the tasks given to its agents (worked
     in the background), what each
     Claude call cost, and our customers' names as keyed fingerprints only),
@@ -115,6 +115,7 @@ from agentzaaheen.core.store.custom_plugins import (
 )
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
+from agentzaaheen.core.store.fact_sheets import FactSheetRows, SheetRow
 from agentzaaheen.core.store.folders import FolderRow, HostTie, IndexedFile, LeftLaptop, LeftRow, LocalFolders
 from agentzaaheen.core.store.invites import InviteRole, InviteRow, InviteRows, Joiner
 from agentzaaheen.core.store.knowledge import (
@@ -289,6 +290,7 @@ __all__ = [
     "Database",
     "DatabaseSettings",
     "EngagedSwitch",
+    "FactSheetRows",
     "FailureCount",
     "FolderRow",
     "GivenMcpTool",
@@ -363,6 +365,7 @@ __all__ = [
     "Sealer",
     "SendBack",
     "SettingsRow",
+    "SheetRow",
     "Shelf",
     "SlotKey",
     "StateChange",
