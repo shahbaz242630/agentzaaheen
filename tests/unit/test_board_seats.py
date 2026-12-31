@@ -22,10 +22,17 @@ from agentzaaheen.core.policy.board import (
     seat_for,
 )
 from agentzaaheen.core.runner.agent import MessageDraft
-from agentzaaheen.core.runner.shape import ShapeRefusal
-from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
+from agentzaaheen.core.runner.shape import MAX_RETRIES, ShapeRefusal
+from agentzaaheen.core.runner.tool_loop import (
+    MAX_CALLS,
+    NOTE_FAULTS,
+    Answer,
+    StepShape,
+    board_text,
+    messages_for,
+)
 from agentzaaheen.core.store import Board, BoardChannel, BoardKind, BoardMessage
-from agentzaaheen.core.store.board import MAX_READ
+from agentzaaheen.core.store.board import MAX_MESSAGE_CHARS, MAX_READ
 from tests.fixtures.principals import OWNER
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
@@ -222,14 +229,32 @@ def test_words_before_the_note_say_where_it_goes(words: str, channel: BoardChann
     assert (posted.channel, posted.kind, posted.body) == (channel, kind, "who can check it?")
 
 
-@pytest.mark.parametrize("words", ["board: the heads should know", "team: hello"])
-def test_a_channel_the_role_has_no_seat_in_is_sent_back(words: str) -> None:
+def fault(text: str, checker: StepShape) -> str:
+    """What was wrong with the note of an answer that is kept all the same."""
+    step = checker.check(answer(f"board: {text}", "The answer."))
+    assert isinstance(step, Answer)
+    assert step.body == "The answer."
+    return step.board_fault
+
+
+@pytest.mark.parametrize("words", ["board: the heads should know", "team: the heads should know"])
+def test_a_channel_the_role_has_no_seat_in_becomes_the_project_channel(words: str) -> None:
+    """30 Dec 2026: a finished review was refused until it was lost, for its note's channel alone."""
     no_team = shape("a-role", pack=card("CEO", LOCAL))
-    with pytest.raises(ShapeRefusal) as refused:
-        note(words, no_team)
-    assert refused.value.code == "loop.board_channel"
-    assert "project (the default), help" in refused.value.tell
-    assert "board (" not in refused.value.tell
+    posted = note(words, no_team)
+    assert posted is not None
+    assert (posted.channel, posted.reply_to) == (BoardChannel.PROJECT, None)
+    assert posted.body == "the heads should know"
+    assert fault(words, no_team) == "loop.board_channel"
+
+
+def test_a_note_too_long_is_left_out_never_cut() -> None:
+    checker = shape("monitoring")
+    assert note("x" * (MAX_MESSAGE_CHARS + 1), checker) is None
+    assert fault("x" * (MAX_MESSAGE_CHARS + 1), checker) == "loop.long_board"
+    whole = note("x" * MAX_MESSAGE_CHARS, checker)
+    assert whole is not None
+    assert len(whole.body) == MAX_MESSAGE_CHARS
 
 
 def test_a_head_may_post_in_board() -> None:
@@ -239,13 +264,18 @@ def test_a_head_may_post_in_board() -> None:
     assert (posted.channel, posted.kind) == (BoardChannel.BOARD, BoardKind.REQUEST)
 
 
-def test_a_head_shown_customer_side_words_cannot_post_in_board() -> None:
+@pytest.mark.parametrize("role", ["project-lead", "a-role"])  # with a seat in board, and without one
+def test_a_run_shown_customer_side_words_cannot_post_in_board(role: str) -> None:
     shown = message("a customer complaint").model_copy(update={"customer_side": True})
-    local_lead = shape("project-lead", shown, pack=card("CEO", LOCAL))
-    with pytest.raises(ShapeRefusal) as refused:
-        note("board: heads, look", local_lead)
-    assert refused.value.code == "loop.board_customer_side"
-    posted = note("help: who can look?", local_lead)
+    tainted = shape(role, shown, pack=card("CEO", LOCAL))
+    for _ in range(MAX_RETRIES):
+        with pytest.raises(ShapeRefusal) as refused:
+            note("board: heads, look", tainted)
+        assert refused.value.code == "loop.board_customer_side"
+    step = tainted.check(answer("board: board: heads, look", "The answer."))  # the last try
+    assert isinstance(step, Answer)
+    assert (step.body, step.board, step.board_fault) == ("The answer.", None, "loop.board_customer_side")
+    posted = note("help: who can look?", shape(role, shown, pack=card("CEO", LOCAL)))
     assert posted is not None
     assert posted.channel is BoardChannel.HELP
 
@@ -276,23 +306,28 @@ def test_reply_with_a_request_word_keeps_both() -> None:
 
 
 @pytest.mark.parametrize("number", [0, 2, 99])
-def test_a_reply_to_a_message_not_shown_is_sent_back(number: int) -> None:
-    with pytest.raises(ShapeRefusal) as refused:
-        note(f"reply {number}: yes", shape("monitoring", message("one")))
-    assert refused.value.code == "loop.board_reply"
+def test_a_reply_to_a_message_not_shown_is_left_out(number: int) -> None:
+    checker = shape("monitoring", message("one"))
+    assert note(f"reply {number}: yes", checker) is None
+    assert fault(f"reply {number}: yes", checker) == "loop.board_reply"
 
 
-def test_a_reply_into_a_closed_conversation_is_sent_back_with_what_to_do() -> None:
-    with pytest.raises(ShapeRefusal) as refused:
-        note("reply 1: one more thing", shape("monitoring", message("long thread", closed=True)))
-    assert refused.value.code == "loop.board_closed"
-    assert "start a new note" in refused.value.tell
+def test_a_reply_into_a_closed_conversation_is_left_out() -> None:
+    checker = shape("monitoring", message("long thread", closed=True))
+    assert note("reply 1: one more thing", checker) is None
+    assert fault("reply 1: one more thing", checker) == "loop.board_closed"
 
 
-def test_a_reply_keeps_its_messages_channel() -> None:
-    with pytest.raises(ShapeRefusal) as refused:
-        note("help: reply 1: yes", shape("monitoring", message("in project")))
-    assert refused.value.code == "loop.board_reply_channel"
+@pytest.mark.parametrize("asked", ["help", "board"])  # one it may post in, and one it may not
+def test_a_reply_is_never_moved_to_another_channel_than_it_named(asked: str) -> None:
+    team = message("only for the team", channel=BoardChannel.TEAM_ENGINEERING)
+    checker = shape("monitoring", team)
+    assert note(f"{asked}: reply 1: yes", checker) is None
+    assert fault(f"{asked}: reply 1: yes", checker) == "loop.board_reply_channel"
+
+
+def test_every_note_fault_has_words_for_the_log() -> None:
+    assert all(said and not said.endswith(".") for said in NOTE_FAULTS.values())
 
 
 @pytest.mark.parametrize("words", ["none", "help: none", "reply 1: none", "request:"])

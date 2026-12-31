@@ -43,7 +43,12 @@ from agentzaaheen.core.store import Change, StoreError, SummaryRow, WorkspaceRow
 MAX_LINE = 220  # one project's line in one section, at most
 REVENUE_CARD = "Revenue"  # the title every revenue connector's card has (Paddle, Stripe, RevenueCat)
 _MONEY_LABELS = ("MRR", "Revenue")  # the revenue card's money numbers start with one of these
-_CHANGE_WORDS = {"site.down": "site down", "site.up": "site back up", "health.changed": "health changed"}
+_CHANGE_WORDS = {
+    "backend.changed": "backend changed",
+    "site.down": "site down",
+    "site.up": "site back up",
+    "health.changed": "health changed",
+}
 _HEALTH_WORDS = {
     Health.OK: "all fine",
     Health.WARN: "needs a look",

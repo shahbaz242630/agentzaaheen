@@ -22,9 +22,10 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.views import Health, ModelList, ProjectDetail, ProjectSummary
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.notify import Alert
+from agentzaaheen.core.notify import BACKEND, Alert
 from agentzaaheen.core.policy import TimelineControl, health_change, site_change
 from agentzaaheen.core.store import (
+    BACKEND_CHANGED,
     HEALTH_CHANGED,
     SITE_DOWN,
     SITE_UP,
@@ -283,6 +284,20 @@ def test_a_change_that_cannot_be_saved_is_tried_again() -> None:
     store.failing = False
     assert run(timeline.tick()) == 3  # both alerts, in order, then the colour
     assert [c.kind for c in store.kept["shop"]] == [SITE_DOWN, SITE_UP, HEALTH_CHANGED]
+
+
+def test_a_paused_backend_is_kept_as_its_own_kind_and_never_counted_as_a_site_down() -> None:
+    store, alerts = Store(), AlertLog(lambda: NOW)
+    paused = Alert("shop", True, "Agent Zaaheen: Shop's backend is paused",
+                   "Shop's backend is paused. Supabase: first seen. Details on the dashboard.", "high",
+                   kind=BACKEND, state="paused", was="fine")  # fmt: skip
+    alerts.add([paused])
+    assert run(job(store, Colours(), Clock(NOW), alerts).tick()) == 1
+    (change,) = store.kept["shop"]
+    assert (change.kind, change.from_state, change.to_state) == (BACKEND_CHANGED, "fine", "paused")
+    assert change.line == "Shop's backend is paused. Supabase: first seen."
+    counted = alerts.count("shop", NOW)
+    assert (counted.opened, counted.closed) == (0, 0)
 
 
 def test_alerts_for_a_project_that_is_not_an_active_workspace_are_left_out() -> None:

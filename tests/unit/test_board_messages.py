@@ -20,7 +20,6 @@ from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.runner import AgentResult
 from agentzaaheen.core.runner.agent import MAX_MESSAGES, MessageDraft
 from agentzaaheen.core.runner.leak import check_messages
-from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
 from agentzaaheen.core.store import (
     EMAIL_REPORT,
@@ -103,10 +102,10 @@ def test_without_a_board_line_there_is_no_message() -> None:
     assert got.board is None
 
 
-def test_a_note_too_long_is_sent_back() -> None:
-    with pytest.raises(ShapeRefusal) as refused:
-        check(answer("board: " + "x" * (MAX_MESSAGE_CHARS + 1), "Body."))
-    assert refused.value.code == "loop.long_board"
+def test_a_note_too_long_is_left_out_and_the_answer_kept() -> None:
+    got = check(answer("board: " + "x" * (MAX_MESSAGE_CHARS + 1), "Body."))
+    assert isinstance(got, Answer)
+    assert (got.body, got.board, got.board_fault) == ("Body.", None, "loop.long_board")
 
 
 # ---- what the model is shown

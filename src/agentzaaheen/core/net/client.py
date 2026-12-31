@@ -68,6 +68,9 @@ class NetPolicy:
     max_attempts: int = 4
     base_delay_s: float = 0.5
     max_delay_s: float = 30.0
+    # False: "too many requests" is not tried again here but reported at once, with how long the vendor asked
+    # to wait. For a caller that keeps its own pauses (``core.runner.pacing``).
+    retry_busy: bool = True
 
 
 @dataclass(frozen=True)
@@ -276,13 +279,12 @@ class JsonClient:
                     note("agentzaaheen.attempts", attempt)
                     return outcome, attempt
                 status, retry_after = outcome
-                if last:
-                    code = (
-                        NetErrorCode.RATE_LIMITED
-                        if status in {_FORBIDDEN, 429}
-                        else NetErrorCode.SERVER_ERROR
-                    )
-                    raise NetError(code, "gave up after retries", status=status)
+                busy = status in {_FORBIDDEN, 429}
+                if last or (busy and not self._policy.retry_busy):
+                    code = NetErrorCode.RATE_LIMITED if busy else NetErrorCode.SERVER_ERROR
+                    error = NetError(code, "gave up after retries", status=status)
+                    error.retry_after_s = _seconds(retry_after)
+                    raise error
                 await self._back_off(attempt, retry_after, path, f"http_{status}", status=status)
         except NetError as exc:
             exc.at(f"{method} {path}", attempt or None, self._policy.max_attempts)
@@ -310,6 +312,8 @@ class JsonClient:
             raise NetError(NetErrorCode.TIMEOUT, "the request timed out") from None
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the host") from None
+        except httpx.DecodingError:
+            raise NetError(NetErrorCode.BAD_RESPONSE, "the answer could not be unpacked") from None
         return answer
 
     async def get_redirected_bytes(self, path: str, params: Mapping[str, str]) -> bytes:
@@ -386,8 +390,7 @@ class JsonClient:
         self, attempt: int, retry_after: str | None, path: str, reason: str, *, status: int | None = None
     ) -> None:
         delay = self._jitter() * min(self._policy.max_delay_s, self._policy.base_delay_s * 2 ** (attempt - 1))
-        if retry_after is not None and retry_after.strip().isdigit():
-            delay = max(delay, float(retry_after.strip()))
+        delay = max(delay, _seconds(retry_after) or 0.0)
         delay = min(delay, self._policy.max_delay_s)
         if status is None:
             say(self._log, "net_retry", path=path, attempt=attempt, reason=reason, delay_s=round(delay, 2))
@@ -404,6 +407,12 @@ class JsonClient:
             )
         event("retry", {"agentzaaheen.attempt": attempt, "agentzaaheen.reason": reason})
         await self._sleep(delay)
+
+
+def _seconds(retry_after: str | None) -> float | None:
+    """A ``Retry-After`` header's whole seconds (``None``: none given, or a date, which we do not read)."""
+    text = (retry_after or "").strip()
+    return float(text) if text.isascii() and text.isdigit() else None
 
 
 def check_read_query(sql: str) -> str:

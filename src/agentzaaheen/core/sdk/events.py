@@ -639,6 +639,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Only real numbers are handed to agents; it was told the connector is not connected, never "
         "given the sample numbers.",
     ),
+    "watch_tool_read": LogEvent(
+        "info",
+        what="An agent read {project}'s newest health reads with {tool}.",
+        why="Its role's job card names {tool}; it answers from what the watches already hold for this "
+        "project only, with the time of the read, and calls an old read stale.",
+    ),
+    "watch_tool_not_checked": LogEvent(
+        "warning",
+        what="An agent asked {tool} for {project}, but which services it connected could not be read. The "
+        "agent was told so, never that nothing is set up.",
+        explains="code",
+    ),
+    "watch_tool_not_set_up": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project}, but nothing is set up there for it to read.",
+        why="It was told that nothing is watched, which is never the same as fine.",
+    ),
     "connector_tool_bad_args": LogEvent(
         "info",
         what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
@@ -718,6 +735,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="An agent's call to {tool} was refused ({reason}).",
         why="The gate (or the door before it) found a rule the call breaks; the same is in the audit log.",
+    ),
+    "agent_tools_cannot_run": LogEvent(
+        "warning",
+        what="The {role} agent's run {run_id} was not offered {tools}: nothing here can answer them.",
+        why="Its job card names them, but this installation has no way to run them for this project now, so "
+        "the model is never shown a tool that can only be refused. The finding says they were not checked.",
+        next="If the project should have them, connect the service behind them on the Customize page; if it "
+        "is connected, read the log just before this line for a source that failed.",
+    ),
+    "agent_note_changed": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} wrote a message-board note that was not posted as written: "
+        "{reason}.",
+        why="The note is a side matter: a fault in it never costs the run its answer, and it is never posted "
+        "to other readers than it may reach.",
     ),
     "tool_call_proposed": LogEvent(
         "info",
@@ -2332,11 +2364,79 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"The next round runs in 5 minutes. {_SEE_DASHBOARD}",
     ),
+    "connector_slowed": LogEvent(
+        "warning",
+        what="Asked too often for {project}, {source} said to slow down: nothing more is read there for "
+        "{delay_s} seconds.",
+        why="Its limit counts every reader of the same account, not only ours. The pause grows each time it "
+        "says so again.",
+        next="Nothing to do if it passes. If it goes on, see what else reads that account.",
+    ),
+    "connector_state_unread": LogEvent(
+        "info",
+        what="The state of {project} at {source} could not be read this time ({kind}).",
+        why="Only the state is read between full reads; one that fails is read again in a minute, and only "
+        "failed full reads count as not readable.",
+    ),
+    "briefing_refused": LogEvent(
+        "warning",
+        what="This morning's briefing could not be sent as it is, so the phone was told to read it on the "
+        "dashboard. {said}",
+        explains="code",
+        why="The push client refuses a message that is too long or holds something that must not leave. "
+        "Trying the same one again all day would never help.",
+        next="Read the briefing on the dashboard; if it happens again, report it with the code.",
+    ),
+    "backend_changed": LogEvent(
+        "info",
+        what="The {source} backend of {project} changed: its newest reads say it is {status}.",
+        why="They were compared with how it last stood. Whether the owner's phone was told is its own line.",
+    ),
+    "backend_told": LogEvent(
+        "info",
+        what="The owner's phone was told that the {source} backend of {project} is {status}.",
+        why="The push service took the message, and that is written down at once: nothing more is sent while "
+        "it stays that way. Only a stop in the moment between the two can repeat it.",
+    ),
+    "backend_not_told": LogEvent(
+        "warning",
+        what="An alert about {count} backend(s) did not reach the owner's phone; the next try is in "
+        "{delay_s} seconds. {said}",
+        explains="code",
+        why="It is kept as not told, so it is tried again, each time a little later, for as long as it is "
+        "news.",
+        next="If it goes on, check the phone alerts' topic on the Customize page.",
+    ),
+    "backend_unjudged": LogEvent(
+        "warning",
+        what="The {source} backend of {project} could not be looked at this time.",
+        why="It stopped with an unexpected {kind} error. The other projects were looked at as usual.",
+        next="The next look follows within a minute. " + _SEE_DASHBOARD,
+    ),
+    "backend_look_failed": LogEvent(
+        "warning",
+        what="One look at the projects' backends could not run.",
+        why="It stopped with an unexpected {kind} error, so a paused backend could go unnoticed meanwhile.",
+        next="The next look is in a minute. " + _SEE_DASHBOARD,
+    ),
+    "backend_state_unreadable": LogEvent(
+        "warning",
+        what="How each project's backend last stood could not be read ({kind}); starting without it.",
+        why="It is kept so a restart does not repeat an alert; without it, a backend still paused or broken "
+        "may be reported to the phone once more.",
+        next="Nothing to do: the file is written again after the next look.",
+    ),
+    "backend_state_not_saved": LogEvent(
+        "warning",
+        what="How each project's backend stands could not be saved ({kind}).",
+        why="It is kept so a restart does not repeat an alert; after the next restart one may repeat.",
+        next="Check that the log folder can be written to.",
+    ),
     "reread_done": LogEvent(
         "info",
         what="Read {source} again: {failing} projects could not be read.",
-        why="Paddle, Stripe, GitHub and Supabase are read again every hour, so their cards never go "
-        "out of date.",
+        why="Paddle, Stripe and GitHub are read again every hour and Supabase every few minutes, so their "
+        "cards never go out of date.",
     ),
     "reread_failed": LogEvent(
         "warning",

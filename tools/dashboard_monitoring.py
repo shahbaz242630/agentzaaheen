@@ -10,7 +10,11 @@ bookmark and writes a finding only when something changed; the runner saves
 the findings and moves the bookmarks together. Slice 5b adds the certificate
 dates (``certs.read``) and domain dates (``domains.read``); F07 step 5b adds
 each project's standing against its uptime target (``targets.read``), worked
-out by code from the external checker's counts (``tools.slo_tool``).
+out by code from the external checker's counts (``tools.slo_tool``). Each project's
+hosted backend (paused, unhealthy, not read) is compared the same way (30 Dec
+2026, ``tools.dashboard_backends``): the read its card shows, handed over as
+data. A machine with no uptime list still runs its rounds for the rest, and
+then wakes only the agents of projects with something to compare.
 
 Healthchecks is read by code, once per round (one GET for every project), and
 only when the round has an agent to wake. Without a Healthchecks list on this
@@ -49,6 +53,7 @@ from agentzaaheen.core.sdk import (
     get_logger,
     say,
 )
+from agentzaaheen.core.sdk.backend_watch import BackendLook, BackendVendor
 from agentzaaheen.core.store import AgentRow, StoreError, WorkspaceRow
 from agentzaaheen.plugins.agents.monitoring import (
     BOOKMARK,
@@ -59,10 +64,15 @@ from agentzaaheen.plugins.agents.monitoring import (
     HEARTBEATS_BOOKMARK,
     TARGETS_BOOKMARK,
     Note,
+    bookmark_of,
     watch,
+    watch_backend,
     watch_expiry,
     watch_heartbeats,
     watch_targets,
+)
+from agentzaaheen.plugins.agents.monitoring import (
+    Watched as Noted,
 )
 
 ROLE = "monitoring"
@@ -72,36 +82,41 @@ HEALTHCHECKS_READ = "healthchecks.read"
 CERTS_READ = "certs.read"
 DOMAINS_READ = "domains.read"
 TARGETS_READ = "targets.read"
+NO_ARGS = "Args: {} (always this project's own newest read, with its time)."
 MONITORING_TOOLS: Mapping[str, ToolSpec] = {
     UPTIME_READ: ToolSpec(
         name=UPTIME_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The uptime watch's newest check of one project: status codes and timings only.",
+        description="This project's public addresses: which are up or down now, with status codes and "
+        f"timings. {NO_ARGS}",
     ),
     HEALTHCHECKS_READ: ToolSpec(
         name=HEALTHCHECKS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest Healthchecks read: each check's short name, status and last ping only.",
+        description="This project's scheduled jobs and heartbeats (Healthchecks): each check's status and "
+        f"last ping. {NO_ARGS}",
     ),
     CERTS_READ: ToolSpec(
         name=CERTS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest certificate read: each host's end date and whether it is valid.",
+        description="This project's security certificates: each site's end date and whether it is valid. "
+        f"{NO_ARGS}",
     ),
     DOMAINS_READ: ToolSpec(
         name=DOMAINS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest domain read: each of our domains' end date, from the public registry.",
+        description=f"This project's domain names: each one's end date in the public registry. {NO_ARGS}",
     ),
     TARGETS_READ: ToolSpec(
         name=TARGETS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="One project's standing against its uptime target: shares and counts worked out by code.",
+        description="This project's uptime target: how much it was up, and how much error budget is left. "
+        f"{NO_ARGS}",
     ),
 }
 # Each kind of end date: its bookmark and how old a read may be before it is "not read".
@@ -113,6 +128,8 @@ _DATES = {
 MONITORING_BUDGET = Budget(steps=1, tokens=1, seconds=60)
 
 Clock = Callable[[], datetime]
+# One project's own hosted backends and the newest read of each (``LaptopBackends.looks``).
+Backends = Callable[[str], Sequence[tuple[BackendVendor, BackendLook]]]
 
 
 @dataclass(frozen=True)
@@ -151,10 +168,13 @@ class MonitoringWork:
         slugs: tuple[str, ...] | None = None,
         dates: Sequence[Dated] = (),
         target: Targeted | None = None,
+        backends: Sequence[tuple[BackendVendor, BackendLook]] = (),
+        uptime: bool = True,
     ) -> None:
         """``slugs``: the project's Healthchecks checks (``None``: no Healthchecks list here).
 
-        ``target``: its uptime-target standing (``None``: no SLO numbers on this machine).
+        ``target``: its uptime-target standing (``None``: no SLO numbers on this machine). ``backends``:
+        its hosted backends' newest reads. ``uptime``: whether this machine has an uptime list at all.
         """
         self._project = project
         self._name = name
@@ -165,19 +185,22 @@ class MonitoringWork:
         self._slugs = slugs
         self._dates = tuple(dates)
         self._target = target
+        self._backends = tuple(backends)
+        self._uptime = uptime
 
     async def run(self, ticket: RunTicket) -> AgentResult:
         """Write a finding only where the project's state changed since its bookmark."""
         now = self._clock()
-        uptime = watch(
-            self._project,
-            self._name,
-            self._report,
-            listed=self._listed,
-            now=now,
-            seen=ticket.bookmarks.get(BOOKMARK),
-        )
-        watched = {BOOKMARK: uptime}
+        watched: dict[str, Noted] = {}
+        if self._uptime:
+            watched[BOOKMARK] = watch(
+                self._project,
+                self._name,
+                self._report,
+                listed=self._listed,
+                now=now,
+                seen=ticket.bookmarks.get(BOOKMARK),
+            )
         if self._slugs is not None:
             watched[HEARTBEATS_BOOKMARK] = watch_heartbeats(
                 self._project,
@@ -207,6 +230,17 @@ class MonitoringWork:
                 listed=self._target.listed,
                 now=now,
                 seen=ticket.bookmarks.get(TARGETS_BOOKMARK),
+            )
+        for vendor, look in self._backends:
+            bookmark = bookmark_of(vendor)
+            watched[bookmark] = watch_backend(
+                self._project,
+                self._name,
+                vendor,
+                look,
+                uptime=self._report,
+                now=now,
+                seen=ticket.bookmarks.get(bookmark),
             )
         notes = [each.note for each in watched.values() if each.note is not None]
         return AgentResult(
@@ -270,6 +304,18 @@ class DatesWatch:
     names: Mapping[str, tuple[str, ...]]
 
 
+@dataclass(frozen=True)
+class Watched:
+    """What the watches hold for one project now: what is listed for it, and the newest read of each."""
+
+    listed: bool  # it has addresses on the uptime list
+    uptime: UptimeReport | None
+    slugs: tuple[str, ...]  # its Healthchecks checks on the list
+    heartbeats: HeartbeatReport | None  # the whole account's read: only ``slugs`` are this project's
+    dates: Mapping[ExpiryKind, Dated]
+    target: Targeted | None
+
+
 class LaptopMonitoring:
     """Wakes every workspace's Monitoring agents each ``every_s`` seconds, inside the server's event loop."""
 
@@ -286,6 +332,8 @@ class LaptopMonitoring:
         checks: Mapping[str, tuple[str, ...]] | None = None,
         dates: Sequence[DatesWatch] = (),
         targets: TargetsReader | None = None,
+        backends: Backends | None = None,
+        uptime: bool = True,
         every_s: float = EVERY.total_seconds(),
     ) -> None:
         self._runner = runner
@@ -298,6 +346,8 @@ class LaptopMonitoring:
         self._checks = dict(checks or {})
         self._dates = tuple(dates)
         self._targets = targets
+        self._backends = backends
+        self._uptime = uptime
         self._every_s = every_s
         self._task: asyncio.Task[None] | None = None
         self._log = get_logger("agentzaaheen.monitoring")
@@ -307,6 +357,8 @@ class LaptopMonitoring:
         runner = await self._runner()
         woken: list[tuple[WorkspaceRow, AgentRow]] = []
         for workspace in self._directory.all():
+            if not self._anything_for(workspace.slug):
+                continue
             try:
                 agents = await self._agents(workspace, ROLE)
             except StoreError as exc:
@@ -339,10 +391,36 @@ class LaptopMonitoring:
                     for d in self._dates
                 ],
                 target=self._target_of(workspace.slug),
+                backends=() if self._backends is None else self._backends(workspace.slug),
+                uptime=self._uptime,
             )
             report = await runner.run(workspace.workspace_id, agent.agent_id, work)
             started += int(report.started)
         return started
+
+    def _anything_for(self, project: str) -> bool:
+        """Whether a round has anything to compare for ``project`` (with an uptime list: always)."""
+        return (
+            self._uptime
+            or bool(self._checks)
+            or any(project in d.names for d in self._dates)
+            or (self._targets is not None and project in self._targets.listed)
+            or (self._backends is not None and bool(self._backends(project)))
+        )
+
+    def watched(self, project: str) -> Watched:
+        """What is held for ``project`` now, for its agents' tools: nothing is read for this."""
+        return Watched(
+            listed=project in self._listed,
+            uptime=self._latest().get(project),
+            slugs=self._checks.get(project, ()),
+            heartbeats=None if self._heartbeats is None else self._heartbeats.latest,
+            dates={
+                d.reader.kind: Dated(d.reader.kind, d.reader.latest, d.names.get(project, ()))
+                for d in self._dates
+            },
+            target=self._target_of(project),
+        )
 
     def _target_of(self, project: str) -> Targeted | None:
         if self._targets is None:

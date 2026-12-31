@@ -158,14 +158,19 @@ def test_a_rule_with_no_title_after_it_is_part_of_the_text() -> None:
     assert answer_parts("title: A\nx\n---\n   \n") == ["title: A\nx\n"]
 
 
-def test_too_many_findings_or_board_notes_are_sent_back() -> None:
+def test_too_many_findings_are_sent_back_but_only_the_first_of_two_board_notes_is_used() -> None:
     one = f"title: T\nsources: {PAGE}\nA claim [1].\n"
     many = refused("---\n".join([one] * (MAX_ANSWERS + 1)))
     assert many.code == "loop.many_findings"
     assert f"at most {MAX_ANSWERS} findings" in many.tell
-    boards = refused(f"{one}board: hello\n---\n{one}board: again\n")
-    assert boards.code == "loop.many_boards"
-    assert {"loop.many_findings", "loop.many_boards"} <= set(REFUSAL_WORDS)
+    assert "loop.many_findings" in REFUSAL_WORDS
+    boards = checked(f"{one}board: hello\n---\n{one}board: again\n")
+    assert boards.board is not None
+    assert (boards.board.body, boards.board_fault) == ("hello", "loop.many_boards")
+    assert [f.board for f in boards.more] == [None]
+    none = checked(f"{one}board: none\n---\n{one}board: again\n")
+    assert none.board is not None
+    assert (none.board.body, none.board_fault) == ("again", "")
 
 
 def test_a_refused_finding_is_named_by_its_number_when_there_are_several() -> None:

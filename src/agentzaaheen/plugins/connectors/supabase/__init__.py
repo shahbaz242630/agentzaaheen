@@ -8,7 +8,8 @@ What it does:
 
 Public interface:
     ``SupabaseSource``, ``FakeSupabaseApi``, ``BASE_URL``, ``ALLOWED_HOSTS``,
-    ``API_HEADERS``, ``SERVICES``, ``SOURCE``. Manifest: ``plugin.yaml``.
+    ``API_HEADERS``, ``SERVICES``, ``SOURCE``, ``VENDOR`` (its name and how a paused project
+    is resumed, for the backend watch). Manifest: ``plugin.yaml``.
 
 How to test:
     ``uv run pytest tests/unit/test_supabase.py`` (a pretend Supabase; no real network).
@@ -19,6 +20,7 @@ Must never:
     never given the Database permission); hold or log the token.
 """
 
+from agentzaaheen.core.sdk.backend_watch import BackendVendor
 from agentzaaheen.plugins.connectors.supabase.adapter import (
     ALLOWED_HOSTS,
     API_HEADERS,
@@ -28,12 +30,18 @@ from agentzaaheen.plugins.connectors.supabase.adapter import (
 from agentzaaheen.plugins.connectors.supabase.fake import FakeSupabaseApi
 from agentzaaheen.plugins.connectors.supabase.mapping import SERVICES, SOURCE
 
+# In our own words, for the watch on its state. Resuming is the owner's: our token can only read.
+VENDOR = BackendVendor(
+    id=SOURCE, name="Supabase", resume="open it in the Supabase dashboard and choose Resume project"
+)
+
 __all__ = [
     "ALLOWED_HOSTS",
     "API_HEADERS",
     "BASE_URL",
     "SERVICES",
     "SOURCE",
+    "VENDOR",
     "FakeSupabaseApi",
     "SupabaseSource",
 ]

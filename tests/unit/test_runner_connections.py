@@ -9,12 +9,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.held import HeldRead
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.views import ProjectSummary
 from agentzaaheen.core.metrics import Freshness
@@ -25,6 +27,7 @@ from agentzaaheen.core.runner.connections import (
     READ_OK,
     READ_PASSED,
     READ_UNEXPECTED,
+    STATE_EVERY,
     WRITE_REFUSED,
     WRITE_UNEXPECTED,
     ConnectorManager,
@@ -32,12 +35,15 @@ from agentzaaheen.core.runner.connections import (
 )
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
+    BackendHealth,
+    BackendState,
     CardRecipe,
     ConnectorBatch,
     JsonReader,
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
+    ProjectState,
     RevenueBatch,
     SourceError,
     SourceErrorCode,
@@ -48,6 +54,7 @@ from agentzaaheen.core.store.connections import ConnectionStatus
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
+FIVE = timedelta(minutes=5)
 TENANT = UUID("00000000-0000-4000-8000-0000000021c0")
 ACME = UUID("00000000-0000-4000-8000-0000000021c1")
 BETA = UUID("00000000-0000-4000-8000-0000000021c2")
@@ -1045,5 +1052,169 @@ def test_a_connection_with_no_key_and_no_client_fails_its_reads(monkeypatch: pyt
         await _settle()
         assert ledger.reads == [("uptime", "source.refused")]
         await manager.close()
+
+    asyncio.run(go())
+
+
+# --- a backend's state alone, between full reads -------------------------------------------------------
+
+
+class Backend(Connector):
+    """A connector whose project can stop by itself: read in full every 5 minutes, its state each minute."""
+
+    def __init__(self, states: Sequence[BaseException | None] = ()) -> None:
+        super().__init__("supabase")
+        self.states = list(states)
+        self.asked: list[tuple[str, datetime]] = []
+        self.busy = False
+
+    async def _one(self, what: str, now: datetime) -> None:
+        assert not self.busy  # two reads of one connection never overlap
+        self.busy = True
+        self.asked.append((what, now))
+        await asyncio.sleep(0)
+        self.busy = False
+
+    async def reader(self, http: JsonReader, settings: Mapping[str, object], now: datetime) -> ConnectorBatch:
+        await self._one("full", now)
+        return BackendHealth(
+            source="supabase",
+            project_ref="refrefref",
+            state=ProjectState.HEALTHY,
+            services=(),
+            fetched_at=now,
+        )
+
+    async def read_state(self, http: JsonReader, settings: object, now: datetime) -> BackendState:
+        await self._one("state", now)
+        step = self.states.pop(0) if self.states else None
+        if step is not None:
+            raise step
+        return BackendState(state=ProjectState.PAUSED, fetched_at=now)
+
+    def card(self, batch: ConnectorBatch) -> CardRecipe:
+        return CardRecipe(card_id="supabase", title="Backend", source_label="Supabase")
+
+
+def _seconds(backend: Backend) -> list[tuple[str, int]]:
+    return [(what, int((at - NOW).total_seconds())) for what, at in backend.asked]
+
+
+def _watched(backend: Backend, rounds: int, monkeypatch: pytest.MonkeyPatch) -> tuple[Said, HeldRead]:
+    said = Said(monkeypatch)
+    clock = Clock()
+    board, keys, ledger = _board(clock), Keys(), Ledger()
+    held: list[HeldRead | None] = []
+
+    async def go() -> None:
+        manager = _manager(
+            ledger, board, keys, Sleeper(clock, rounds), plugs={"supabase": Plug(backend, FIVE)}
+        )
+        await manager.start(_row("supabase"), "acme")
+        await _settle()
+        held.append(board.held("acme", "supabase"))
+        # Twice at once, as when someone changes an assignment while the reader is at work.
+        await asyncio.gather(manager.read_again("supabase"), manager.read_again("supabase"))
+        await manager.close()
+
+    asyncio.run(go())
+    assert keys.alive() == 0
+    assert [code for _, code in ledger.reads] == ["read.ok"] * len(ledger.reads)  # full reads only
+    assert len(ledger.reads) == sum(what == "full" for what, _ in backend.asked)
+    assert held[0] is not None
+    return said, held[0]
+
+
+def test_a_backends_state_is_read_every_45_seconds_between_full_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = Backend()
+    _, held = _watched(backend, 8, monkeypatch)
+    assert _seconds(backend)[:-2] == [
+        ("full", 0), *(("state", 45 * n) for n in range(1, 7)), ("full", 300), ("state", 345),
+    ]  # fmt: skip
+    assert held.backend is not None
+    assert held.backend.state is ProjectState.PAUSED  # the full read said healthy, the state since then not
+
+
+def test_a_state_that_cannot_be_read_costs_nothing_and_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = Backend([SourceError(SourceErrorCode.UNAVAILABLE, "down"), RuntimeError("odd")])
+    said, held = _watched(backend, 3, monkeypatch)
+    assert _seconds(backend)[:4] == [("full", 0), ("state", 45), ("state", 90), ("state", 135)]
+    assert said.names().count("connector_state_unread") == 2
+    assert held.failures == 0
+
+
+def test_a_clock_set_back_stops_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+    clock, passed, asked_at = Clock(), [0.0], list[float]()
+
+    class Noted(Backend):
+        async def _one(self, what: str, now: datetime) -> None:
+            asked_at.append(passed[0])
+            await super()._one(what, now)
+
+    class SetBack(Sleeper):
+        """The clock is set back an hour at every tenth wait; the seconds that really passed go on."""
+
+        async def __call__(self, seconds: float) -> None:
+            await super().__call__(seconds)
+            passed[0] += seconds
+            if len(self.delays) % 10 == 0:
+                clock.now -= HOUR
+
+    async def go() -> None:
+        manager = _manager(
+            Ledger(), _board(clock), Keys(), SetBack(clock, 60), plugs={"supabase": Plug(Noted(), FIVE)}
+        )
+        await manager.start(_row("supabase"), "acme")
+        await _settle()
+        await manager.close()
+
+    asyncio.run(go())
+    assert clock.now < NOW  # it was set back, six times
+    assert passed[0] > 40 * 60
+    assert max(b - a for a, b in pairwise(asked_at)) <= STATE_EVERY.total_seconds()
+
+
+def test_a_connection_marked_failing_is_read_again_after_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+    ledger, clock = Ledger([_row("stripe", status="failing")]), Clock()
+
+    async def go() -> None:
+        manager = _manager(
+            ledger, _board(clock), Keys(), Sleeper(clock), plugs={"stripe": Plug(Connector(), HOUR)}
+        )
+        await manager.reconcile()
+        await _settle()
+        assert len(manager.running) == 1
+        await manager.close()
+
+    asyncio.run(go())
+    assert ledger.reads == [("stripe", READ_OK)]
+    assert ledger.moves == [("stripe", "live")]  # its first good read brings it back
+
+
+def test_a_full_read_that_hangs_ends_as_a_failed_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connections, "READ_LIMIT_S", 0.01)
+
+    class Hangs(Backend):
+        async def reader(self, http: JsonReader, settings: object, now: datetime) -> ConnectorBatch:
+            await asyncio.sleep(60)
+            raise NotImplementedError
+
+    clock = Clock()
+    board = _board(clock)
+
+    async def go() -> None:
+        manager = _manager(Ledger(), board, Keys(), Sleeper(clock), plugs={"supabase": Plug(Hangs(), FIVE)})
+        await manager.start(_row("supabase"), "acme")
+        await asyncio.sleep(0.2)
+        held = board.held("acme", "supabase")
+        await manager.close()
+        assert held is not None
+        assert (held.failures, held.backend) == (1, None)
 
     asyncio.run(go())

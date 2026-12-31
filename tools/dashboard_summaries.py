@@ -59,13 +59,14 @@ from agentzaaheen.core.api.summary import (
     briefing,
     minutes_text,
     read_summary,
+    short_briefing,
     stop_lines,
     summarise,
 )
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.llm_gateway.scout import ScoutReport
-from agentzaaheen.core.net import HeartbeatClient, PushClient
-from agentzaaheen.core.notify import Alert
+from agentzaaheen.core.net import HeartbeatClient, NetError, NetErrorCode, PushClient
+from agentzaaheen.core.notify import SITE, Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
 from agentzaaheen.core.policy.board import BOARD_SEATS
 from agentzaaheen.core.scheduler import (
@@ -136,11 +137,11 @@ class AlertLog:
         self._waiting: list[tuple[datetime, Alert]] = []
 
     def add(self, alerts: Sequence[Alert]) -> None:
-        """Remember these alerts (down or back up) at the time now."""
+        """Remember these alerts at the time now; only a site's count as down or back up."""
         now = self._clock()
         with self._lock:
             self._seen = [seen for seen in self._seen if seen[0] >= now - KEEP_ALERTS]
-            self._seen += [(now, alert.project_id, alert.down) for alert in alerts]
+            self._seen += [(now, a.project_id, a.down) for a in alerts if a.kind == SITE]
             self._waiting = [*self._waiting, *((now, alert) for alert in alerts)][-MAX_WAITING:]
 
     def take_new(self) -> list[tuple[datetime, Alert]]:
@@ -191,6 +192,8 @@ class LaptopSummaries:
         inbox: Inbox | None = None,
         email_report: EmailMorning | None = None,
         board_digest: BoardDigests | None = None,
+        backends: Callable[[datetime], Sequence[str]] | None = None,
+        switched_off: Callable[[], Awaitable[Sequence[str]]] | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -215,6 +218,8 @@ class LaptopSummaries:
         self._inbox = inbox
         self._email_report = email_report  # when given, it makes the inbox counts (and the report)
         self._board_digest = board_digest
+        self._switched_off = switched_off  # the lines of the connectors in use an update switched off
+        self._backends = backends  # the lines of the hosted backends that changed since a time
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -490,6 +495,15 @@ class LaptopSummaries:
         recommended = tuple(advice.role_id for advice in report.roles if advice.recommend)
         return ScoutFact(state="done", at=run.finished_at or run.started_at, recommended=recommended[:40])
 
+    async def _switched_off_lines(self) -> tuple[str, ...]:
+        """Every connector in use that an update switched off; if they cannot be read, that is said."""
+        if self._switched_off is None:
+            return ()
+        try:
+            return tuple(await self._switched_off())
+        except StoreError as exc:
+            return (f"Whether an update switched a connector off could not be read ({exc.code.value}).",)
+
     async def _stop_lines(self) -> tuple[str, ...]:
         """Every stop switch that is on, by name; if they cannot be read, the briefing says so."""
         if self._stops is None:
@@ -509,17 +523,24 @@ class LaptopSummaries:
         ]
         return stop_lines(facts, self._schedule.zone)
 
+    @staticmethod
+    async def _last_briefed(control: SummaryControl, due: Plan) -> datetime:
+        """When the last briefing that reached the owner was made: one that never arrived is covered again.
+
+        Reached: sent, or kept on the dashboard for want of a phone topic.
+        """
+        rows = await control.briefings(until=due.day - timedelta(days=1), days=7)
+        reached = [r.made_at for r in rows if r.state == "sent" or r.reason == NO_TOPIC]
+        return reached[0] if reached else rows[-1].made_at if rows else due.window_start
+
     async def _board_lines(self, control: SummaryControl, due: Plan) -> dict[str, str]:
         """What the Board decided since the last briefing, in words, by project address.
 
-        Since the last one that reached the owner (sent, or kept on the dashboard for want of a phone
-        topic): one that never arrived is covered again. Left out: the Board is off there, or did nothing.
+        Left out: the Board is off there, or did nothing.
         """
         if self._board_digest is None:
             return {}
-        rows = await control.briefings(until=due.day - timedelta(days=1), days=7)
-        reached = [r.made_at for r in rows if r.state == "sent" or r.reason == NO_TOPIC]
-        since = reached[0] if reached else rows[-1].made_at if rows else due.window_start
+        since = await self._last_briefed(control, due)
         said: dict[str, str] = {}
         for workspace in self._directory.all():
             try:
@@ -555,8 +576,11 @@ class LaptopSummaries:
                 late=due.late,
                 keys=key_lines(self._key_dates, due.day),
                 claude=await self._claude_lines(),
-                stops=await self._stop_lines(),
+                stops=(*await self._stop_lines(), *await self._switched_off_lines()),
                 board=await self._board_lines(control, due),
+                backends=()
+                if self._backends is None
+                else self._backends(await self._last_briefed(control, due)),
             )
             await control.open_briefing(due.day, title=title, message="\n".join(lines))
         saved = (await control.briefings(until=due.day, days=1))[0]
@@ -567,7 +591,14 @@ class LaptopSummaries:
             return
         try:
             async with PushClient(self._topic, transport=self._transport) as pusher:
-                await pusher.send_lines(saved.title, saved.message.split("\n"))
+                try:
+                    await pusher.send_lines(saved.title, saved.message.split("\n"))
+                except NetError as exc:
+                    if exc.net_code is not NetErrorCode.BLOCKED:
+                        raise
+                    # Refused before it left, for something in it: trying it again all day would never help.
+                    say(self._log, "briefing_refused", code=exc.reason_code)
+                    await pusher.send_lines("Agent Zaaheen briefing", short_briefing(saved.title))
         except SourceError as exc:
             await control.briefing_not_sent(due.day, exc.reason_code)
             self._next_try = self._clock() + RETRY_AFTER

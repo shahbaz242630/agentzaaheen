@@ -190,6 +190,8 @@ from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_agent_schedules import AgentScheduleJob
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
+from tools.dashboard_backends import STATE_FILE as BACKEND_STATE
+from tools.dashboard_backends import HeldReads, LaptopBackends
 from tools.dashboard_board import LaptopBoardApprovals
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chain_schedules import ChainSchedules
@@ -206,6 +208,7 @@ from tools.dashboard_connections import (
     joined_close,
     joined_start,
 )
+from tools.dashboard_connector_changes import Lines, changed_connectors, connections_in_use
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
@@ -243,7 +246,7 @@ from tools.dashboard_models import (
     retest_model_hosts,
     rows_now,
 )
-from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
+from tools.dashboard_monitoring import MONITORING_TOOLS, Backends, DatesWatch, LaptopMonitoring
 from tools.dashboard_names import KeyFileOnDisk, NameRefresh, connected_feeds
 from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
@@ -253,7 +256,7 @@ from tools.dashboard_publishing import (
     publish_endpoints,
 )
 from tools.dashboard_reembed import Reembed
-from tools.dashboard_reread import HourlyReads, Reread
+from tools.dashboard_reread import Reread, start_rereads
 from tools.dashboard_review import board_reviewer
 from tools.dashboard_saved_keys import SavedGitHub
 from tools.dashboard_scout import LaptopScout
@@ -275,7 +278,7 @@ from tools.dashboard_sources import (
 )
 from tools.dashboard_standby import LaptopStandby, Standby, StandbySends
 from tools.dashboard_summaries import AlertLog, EmailMorning, Inbox, LaptopSummaries
-from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
+from tools.dashboard_supabase import SUPABASE_SCHEDULE, SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
     Connected,
     LaptopAgentStates,
@@ -305,6 +308,7 @@ from tools.dashboard_uptime import (
     uptime_list,
     uptime_portfolio,
 )
+from tools.dashboard_watch_reads import HeldOf, WatchReads
 from tools.dashboard_web import web_runs, web_tools
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
@@ -430,14 +434,16 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     vaulted: Vaulted | None = None,
     repos: Mapping[str, str] | None = None,
     may_send: Callable[[], bool] | None = None,
+    held: HeldReads | None = None,
 ) -> tuple[Portfolio | None, list[str]]:
     """The portfolio with every requested real source laid over the sample, and what is real.
 
     A connector in ``off`` (switched off on the Customize page) is not read at all, nor a flag's
     key already in the vault (``vaulted``: its connection serves the card, F21). GitHub reads
     ``repos`` (each project's saved repository; without it, ``GITHUB_REPOS``: none).
-    GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
-    ``may_send`` is asked before an uptime alert goes to the phone (none in standby, ADR-047).
+    GitHub is read again every hour and Supabase every minute (``held`` keeps those reads for the
+    backend watch); uptime has its own 5-minute watch. ``may_send`` is asked before an uptime alert goes
+    to the phone (none in standby, ADR-047).
     """
     vaulted = vaulted or Vaulted()
     repos = vaulted.repos(dashboard_sources.GITHUB_REPOS if repos is None else repos, ns.github_token_env)
@@ -484,15 +490,16 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         live.append("uptime checks")
     if backends and "supabase" not in off:
         base = portfolio or SamplePortfolio(clock())
-        portfolio = supabase_portfolio(base, backends, env, clock=clock, transport=transport, reads=reads)
+        portfolio = supabase_portfolio(
+            base, backends, env, clock=clock, transport=transport, reads=reads, held=held
+        )
         live.append("Supabase")
     if slo is not None and slo.reader is not None and AVAILABILITY_CONNECTOR not in off:
         base = portfolio or SamplePortfolio(clock())
         portfolio = slo_portfolio(base, slo, slo.reader, clock=clock, reads=reads)
         live.append("uptime targets")
     if reads:
-        HourlyReads(reads).start()
-        print(f"dashboard: {', '.join(r.source for r in reads)} will be read again every hour.")
+        start_rereads(reads)
     return portfolio, live
 
 
@@ -888,6 +895,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             print("dashboard: no project reads a GitHub repository yet, so GitHub was not read.")
         alerts = AlertLog(clock)  # the phone alerts, counted for the daily summaries
         watchers: list[UptimeLive] = []
+        supabase_reads = HeldReads("supabase", SUPABASE_SCHEDULE)
         with span("dashboard start"):  # every start-up read in one trace
             portfolio, live = _real_data(
                 ns,
@@ -903,6 +911,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 vaulted=in_vault(connected.url if connected else None, laptop_db.LAPTOP_TENANT),
                 repos=repos,
                 may_send=standby.may_send,
+                held=supabase_reads,
             )
     except (_NotStartedError, ListNotUsableError):
         return 1
@@ -1070,6 +1079,48 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None
     )
+    # Each project's hosted backend, watched for a change (paused, unhealthy, not read): one phone alert, and
+    # the 5-minute Monitoring's finding. A connection made on the page is asked before the start's list.
+    hosted = LaptopBackends(
+        held=(_held_by(chosen), supabase_reads.of),
+        directory=directory,
+        clock=clock,
+        topic=ntfy_topic(env, ns.ntfy_topic_env) if ns.ntfy_topic_env else None,
+        transport=transport,
+        may_send=standby.may_send,
+        on_alerts=alerts.add,
+        state=ns.log_dir.expanduser() / BACKEND_STATE if ns.log_dir is not None else None,
+    )
+    monitoring = _monitoring(
+        switches,
+        directory=directory,
+        watchers=watchers,
+        uptime=uptime,
+        checks=checks,
+        reader=lambda: (
+            healthchecks_reader(env, ns.healthchecks_key_env, clock=clock, transport=transport)
+            if "healthchecks" not in off
+            else None
+        ),
+        dates=lambda: _dates_watches(uptime, domains, off=off, clock=clock, transport=transport),
+        clock=clock,
+        targets=(
+            TargetStandings(slo, slo.reader, clock=clock)
+            if slo is not None and slo.reader is not None and AVAILABILITY_CONNECTOR not in off
+            else None
+        ),
+        backends=hosted.looks,
+    )
+    # ... and an asked Monitoring agent its project's newest health reads: the watches' and the page's.
+    watch_reads = WatchReads(
+        None if monitoring is None else monitoring.watched,
+        _held_by(chosen),
+        directory.by_id,
+        clock,
+        statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
+        if switches is not None
+        else None,
+    )
     asking = _asking(
         routes.chat,
         switches,
@@ -1078,6 +1129,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         workspace_tools=_workspace_tools(
             connector_reads.tools_for,
             payment_reads.tools_for,
+            watch_reads.tools_for,
             *(() if findings_reads is None else (findings_reads.tools_for,)),
             *(() if folder_passages is None else (folder_passages.tools_for,)),
             # email.read (ADR-045 E3), only while customer data may go to the chat's host
@@ -1122,6 +1174,17 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         transport=transport,
         inbox=email.inbox_fact if email is not None else None,
         email_report=email.morning_report if email is not None else None,
+        backends=hosted.lines,
+        # A connector in use whose files an update changed is off until approved again: said each morning.
+        switched_off=changed_connectors(
+            switches.standing,
+            registry,
+            connections_in_use(switches.database, laptop_db.LAPTOP_TENANT),
+            directory,
+            {connector: projects for connector, (_, projects) in wired.items()},
+        )
+        if switches is not None
+        else None,
     )
     # What changed and when (sites down and up, health), recorded once a minute for good (V1 review 5).
     timeline = _timeline(
@@ -1162,25 +1225,6 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None
     )
     publish_looks = PublishLooks(publishing.publishing, directory) if publishing is not None else None
-    monitoring = _monitoring(
-        switches,
-        directory=directory,
-        watchers=watchers,
-        uptime=uptime,
-        checks=checks,
-        reader=lambda: (
-            healthchecks_reader(env, ns.healthchecks_key_env, clock=clock, transport=transport)
-            if "healthchecks" not in off
-            else None
-        ),
-        dates=lambda: _dates_watches(uptime, domains, off=off, clock=clock, transport=transport),
-        clock=clock,
-        targets=(
-            TargetStandings(slo, slo.reader, clock=clock)
-            if slo is not None and slo.reader is not None and AVAILABILITY_CONNECTOR not in off
-            else None
-        ),
-    )
     # Every chat kept 12 months (F19): old ones removed at start, then daily.
     sweep = ChatSweep(switches.forget_old_chats, directory) if switches is not None else None
     # Approved custom MCP servers re-checked at start, then hourly: changed tools switch one off (ADR-041).
@@ -1405,6 +1449,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             agent_schedules=agent_schedules,
                             lessons=lesson_rounds,
                             publish_looks=publish_looks,
+                            hosted=hosted if switches is not None else None,
                         ),
                         wiring,
                     ),
@@ -1432,6 +1477,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 agent_schedules=agent_schedules,
                 lessons=lesson_rounds,
                 publish_looks=publish_looks,
+                hosted=hosted,
             ),
         ),
     )
@@ -1778,6 +1824,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
     publish_looks: PublishLooks | None = None,
+    hosted: LaptopBackends | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
 
@@ -1786,7 +1833,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     """
     every = (
         summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
-        schedules, agent_schedules, lessons, publish_looks,
+        schedules, agent_schedules, lessons, publish_looks, hosted,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1819,6 +1866,7 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
     publish_looks: PublishLooks | None = None,
+    hosted: LaptopBackends | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
     if switches is None:
@@ -1827,8 +1875,8 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     async def close() -> None:
         # The schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            publish_looks, lessons, schedules, agent_schedules, asking, timeline, reembed, names, retest,
-            folders, company, drift, docs, sweep, monitoring, summaries, scout,
+            hosted, publish_looks, lessons, schedules, agent_schedules, asking, timeline, reembed, names,
+            retest, folders, company, drift, docs, sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:
@@ -1849,21 +1897,24 @@ def _monitoring(  # noqa: PLR0913  # the database, the workspaces, the reads and
     dates: Callable[[], Sequence[DatesWatch]],
     clock: Clock,
     targets: TargetStandings | None = None,
+    backends: Backends | None = None,
 ) -> LaptopMonitoring | None:
-    """The Monitoring agents' 5-minute rounds, if there is a database and an uptime watch."""
-    if switches is None or not watchers:
+    """The Monitoring agents' 5-minute rounds, if there is a database (with or without an uptime list)."""
+    if switches is None:
         return None
     return LaptopMonitoring(
         runner=lambda: switches.runner(None),  # code only: no model
         agents=switches.agents_doing,
         directory=directory,
-        latest=lambda: watchers[0].latest,
+        latest=lambda: watchers[0].latest if watchers else {},
         listed=frozenset(uptime),
         clock=clock,
         heartbeats=reader() if checks else None,
         checks=checks,
         dates=dates(),
         targets=targets,
+        backends=backends,
+        uptime=bool(watchers),
     )
 
 
@@ -1889,6 +1940,8 @@ def _dates_watches(
         watches.append(DatesWatch(named, domains))
     certified = sum(len(names) for names in hosts.values())
     named_count = sum(len(names) for names in domains.values())
+    if not watches:
+        return watches
     print(
         f"dashboard: Monitoring checks {certified} certificates every 6 hours, {named_count} domains daily."
     )
@@ -1909,6 +1962,8 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
     transport: httpx.AsyncBaseTransport | None,
     inbox: Inbox | None = None,
     email_report: EmailMorning | None = None,
+    backends: Callable[[datetime], Sequence[str]] | None = None,
+    switched_off: Lines | None = None,
 ) -> LaptopSummaries | None:
     """The daily summaries and the morning briefing, if there is a database to keep them in."""
     if switches is None:
@@ -1942,6 +1997,8 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
         email_report=email_report,  # each morning's email report on the workspace's board (8 Dec 2026)
         board_digest=LaptopBoardApprovals(switches, clock=clock).digest,  # what the Board decided (ADR-051)
+        switched_off=switched_off,
+        backends=backends,  # hosted backends that paused, broke or came back since yesterday
     )
 
 
@@ -2139,6 +2196,11 @@ def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
         **FINDINGS_TOOLS,
         **EMAIL_TOOLS,
     }
+
+
+def _held_by(portfolio: Portfolio) -> HeldOf:
+    """The health reads of services connected on the Customize page (none without the live board)."""
+    return portfolio.held if isinstance(portfolio, LivePortfolio) else lambda _project, _connector: None
 
 
 def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:

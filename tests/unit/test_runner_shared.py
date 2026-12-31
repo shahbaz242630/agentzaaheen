@@ -129,6 +129,9 @@ class Board:
     def fail(self, project_id: str, connector: str, code: str) -> None:
         self.failed.append((project_id, code))
 
+    def saw_state(self, project_id: str, connector: str, state: object) -> None:
+        raise AssertionError("a shared account has no backend state")
+
     def hide(self, project_id: str, connector: str) -> None:
         self.shown.pop(project_id, None)
 

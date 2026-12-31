@@ -7,7 +7,7 @@ payment service a project connected. It stays for agents whose frozen card still
 With ``{}`` each tool hands the agent **the card the owner sees** for its own
 project (the Code, Revenue or Backend card), as plain text, exactly as the chat
 model sees it. Nothing new is fetched for that: the dashboard already reads
-GitHub, Paddle and Supabase every hour with its read-only keys.
+GitHub and Paddle every hour, and Supabase every few minutes, with its read-only keys.
 
 Asked for more, a tool reads more, still only for its own project:
 

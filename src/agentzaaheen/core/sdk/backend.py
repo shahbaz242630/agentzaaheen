@@ -76,6 +76,15 @@ class BackendHealth(BaseModel):
         return round(self.disk_used_bytes * 10_000 / self.disk_size_bytes)
 
 
+class BackendState(BaseModel):
+    """Only where the project is in its life, read with one cheap call between full reads."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: ProjectState
+    fetched_at: AwareDatetime
+
+
 class BackendSource(Protocol):
     """A connector that reads one backend project's health."""
 

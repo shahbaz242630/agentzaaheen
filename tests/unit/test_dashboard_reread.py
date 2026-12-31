@@ -22,7 +22,7 @@ from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from tests.fixtures import github_world as github
 from tools import dashboard, dashboard_sources
-from tools.dashboard_reread import REREAD, HourlyReads, Reread
+from tools.dashboard_reread import REREAD, HourlyReads, Reread, start_rereads
 from tools.dashboard_sources import github_portfolio
 
 FAKE_TOKEN = "github_pat_" + "q" * 30  # built here, never a real token
@@ -196,6 +196,23 @@ def test_the_dashboard_says_what_it_reads_again(
     assert card(apps[0], "zaaheen", "github")["freshness"] == "alert"
     asyncio.run(started[0].round())
     assert card(apps[0], "zaaheen", "github")["freshness"] == "fresh"
+
+
+def test_each_source_is_read_again_as_often_as_it_asks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[HourlyReads] = []
+    monkeypatch.setattr(HourlyReads, "start", lambda self: started.append(self))  # noqa: PLW0108  # gets self
+
+    async def read() -> int:
+        return 0
+
+    start_rereads([Reread("GitHub", read), Reread("Supabase", read, every=timedelta(minutes=5))])
+    assert [(s._interval_s, [r.source for r in s._reads]) for s in started] == [
+        (300.0, ["Supabase"]),
+        (3600.0, ["GitHub"]),
+    ]
+    assert "Supabase will be read again every 5 minutes." in capsys.readouterr().out
 
 
 _LEFT_RUNNING: list[threading.Thread] = []

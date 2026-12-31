@@ -7,6 +7,9 @@ checks once a minute, whether or not anyone has the page open:
    the last check (``AlertLog.take_new``) becomes one change, at the time the
    alert went. The watcher already remembers across a restart whom it told
    (``uptime-alerted.json``), so a restart writes no second "down".
+   A hosted backend that paused, broke or came back is taken the same way, as
+   a change of its own kind (``backend.changed``), whether or not the phone
+   could be told.
 2. **Health:** each active workspace's colour, exactly as the dashboard shows
    it (the portfolio, which uses ``health_of``), is compared with the last one
    recorded; a different colour is one change. "Unknown" (nothing connected,
@@ -31,7 +34,8 @@ from zoneinfo import ZoneInfo
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.views import Health
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.policy import TimelineControl, health_change, site_change
+from agentzaaheen.core.notify import BACKEND, Alert
+from agentzaaheen.core.policy import TimelineControl, backend_change, health_change, site_change
 from agentzaaheen.core.scheduler import day_start, local_day
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import HEALTH_CHANGED, Change, StoreError, WorkspaceRow
@@ -42,6 +46,13 @@ SETTLE = timedelta(minutes=5)  # the first reads of every connected service fini
 
 Clock = Callable[[], datetime]
 Zone = Callable[[], Awaitable[ZoneInfo]]
+
+
+def _change(at: datetime, alert: Alert) -> Change:
+    """What an alert is kept as: a hosted backend has a kind of its own, it is no site."""
+    if alert.kind == BACKEND:
+        return backend_change(at, was=alert.was, now=alert.state, message=alert.message)
+    return site_change(at, down=alert.down, title=alert.title, message=alert.message)
 
 
 class LaptopTimeline:
@@ -129,7 +140,7 @@ class LaptopTimeline:
             workspace = workspaces.get(alert.project_id)
             if workspace is None:  # not an active workspace here: nothing to keep it in
                 continue
-            change = site_change(at, down=alert.down, title=alert.title, message=alert.message)
+            change = _change(at, alert)
             try:
                 await control.record(workspace, change)
             except StoreError as exc:

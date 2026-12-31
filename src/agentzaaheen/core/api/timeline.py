@@ -27,7 +27,7 @@ class _View(BaseModel):
 
 
 class ChangeOut(_View):
-    """One change: when, its kind (``site.down``, ``site.up``, ``health.changed``), from and to, in words."""
+    """One change: when, its kind (such as ``site.down`` or ``backend.changed``), from and to, in words."""
 
     at: AwareDatetime
     kind: str = Field(max_length=60)

@@ -175,7 +175,14 @@ from agentzaaheen.core.store.summaries import (
 from agentzaaheen.core.store.switches import EngagedSwitch, KillSwitchRows, SwitchScope
 from agentzaaheen.core.store.team_findings import MAX_TEAM_FINDINGS, TeamFinding, TeamFindings
 from agentzaaheen.core.store.tenant_settings import SettingsRow, TenantSettingsRows
-from agentzaaheen.core.store.timeline import HEALTH_CHANGED, SITE_DOWN, SITE_UP, Change, Timeline
+from agentzaaheen.core.store.timeline import (
+    BACKEND_CHANGED,
+    HEALTH_CHANGED,
+    SITE_DOWN,
+    SITE_UP,
+    Change,
+    Timeline,
+)
 from agentzaaheen.core.store.users import (
     IDENTITY,
     LEGACY_ACTOR,
@@ -195,6 +202,7 @@ from agentzaaheen.core.store.workspaces import (
 )
 
 __all__ = [
+    "BACKEND_CHANGED",
     "COMPANY",
     "EMAIL_REPORT",
     "HEALTH_CHANGED",

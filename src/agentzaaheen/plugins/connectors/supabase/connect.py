@@ -28,6 +28,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.sdk import (
     BackendHealth,
+    BackendState,
     CardRecipe,
     ConnectorBatch,
     ConnectSettings,
@@ -102,6 +103,10 @@ class SupabaseConnect:
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
         """The chosen project's state, services, disk and the last day's API requests."""
         return await SupabaseSource(http, ref_of(settings), unused=unused_of(settings)).fetch(now=now)
+
+    async def read_state(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> BackendState:
+        """Only the chosen project's state (the SDK's ``QuickState``): one call, between full reads."""
+        return await SupabaseSource(http, ref_of(settings)).state(now=now)
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
         """The Backend card."""

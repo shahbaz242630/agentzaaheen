@@ -50,7 +50,7 @@ from urllib.parse import quote
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from agentzaaheen.core.sdk.backend import BackendHealth, JsonReader
+from agentzaaheen.core.sdk.backend import BackendHealth, BackendState, JsonReader
 from agentzaaheen.core.sdk.code import RepoHealth
 from agentzaaheen.core.sdk.heartbeats import HeartbeatReport
 from agentzaaheen.core.sdk.revenue import RevenueBatch, RevenueRead, RevenueTotals
@@ -246,6 +246,19 @@ class Connectable(Protocol):
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
         """Which card ``batch`` fills (its first, if it fills several: see :class:`MultiCard`)."""
+        ...
+
+
+@runtime_checkable
+class QuickState(Protocol):
+    """A connectable whose project can stop by itself (a hosted backend). Optional.
+
+    Between two full reads the core asks only for the project's state, about once a minute, so a pause is
+    heard of soon without reading everything that often. One cheap call, never more.
+    """
+
+    async def read_state(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> BackendState:
+        """The project's state. Raises ``SourceError`` (or a subclass) only."""
         ...
 
 

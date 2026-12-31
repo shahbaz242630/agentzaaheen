@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from agentzaaheen.core.sdk import UptimeReport
 
 DEFAULT_THRESHOLD = 2
+SITE = "site"
+BACKEND = "backend"
 # Our own words for each reason code; anything else is "not as expected".
 REASON_WORDS: Mapping[str, str] = {
     "uptime.no_answer": "did not answer",
@@ -45,6 +47,9 @@ class Alert:
     title: str
     message: str
     priority: str
+    kind: str = SITE  # what it is about: an address (SITE) or a hosted backend (BACKEND)
+    state: str = ""  # a backend's state now, one of our own codes (an address is only up or down)
+    was: str | None = None  # ... and the one before (None: nothing was known)
 
 
 def alert_token(project: str, url: str) -> str:

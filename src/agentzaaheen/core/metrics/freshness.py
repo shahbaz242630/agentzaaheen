@@ -2,6 +2,10 @@
 
 A source stale for more than 2x its schedule turns grey (unknown); stale for
 more than 6x also raises a P2. A source that has never synced is unknown too.
+
+A source read every few minutes is given more: three reads in a row may be missed
+(:data:`STALE_AFTER_QUICK`). At 2x, one slow and one failed read turned a card read
+every 5 minutes grey, though its numbers were ten minutes old.
 """
 
 from __future__ import annotations
@@ -11,6 +15,8 @@ from enum import StrEnum
 
 STALE_AFTER = 2
 ALERT_AFTER = 6
+QUICK = timedelta(minutes=10)  # a schedule under this is a quick one
+STALE_AFTER_QUICK = 5  # three missed reads, and room for the fourth to finish
 
 
 class Freshness(StrEnum):
@@ -38,6 +44,6 @@ def freshness(last_success: datetime | None, schedule: timedelta, now: datetime)
     age = now - last_success
     if age > schedule * ALERT_AFTER:
         return Freshness.ALERT
-    if age > schedule * STALE_AFTER:
+    if age > schedule * (STALE_AFTER_QUICK if schedule < QUICK else STALE_AFTER):
         return Freshness.STALE
     return Freshness.FRESH

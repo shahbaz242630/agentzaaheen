@@ -1,7 +1,7 @@
 """Keeping each workspace's timeline: what changed and when (V1 review item 5).
 
 The dashboard's background job (``tools.dashboard_timeline``) records a change
-here when a site goes down or comes back up, and when a project's health moves
+here when a site goes down or comes back up, when a hosted backend changes, and when a project's health moves
 between "All good", "Needs a look" and "Urgent"; the dashboard reads one
 workspace's day back. The workspace always comes from the server's own list
 (the job) or the API door, never from a request body, and each change is kept
@@ -20,6 +20,7 @@ from uuid import UUID
 
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
+    BACKEND_CHANGED,
     HEALTH_CHANGED,
     SITE_DOWN,
     SITE_UP,
@@ -45,19 +46,32 @@ def health_change(at: datetime, was: str | None, now: str) -> Change:
     return Change(at=at, kind=HEALTH_CHANGED, from_state=was, to_state=now, line=line)
 
 
-def site_change(at: datetime, *, down: bool, title: str, message: str) -> Change:
-    """A site went down or came back up, in the words of the phone alert's fixed template."""
+def _alert_line(title: str, message: str) -> str:
+    """The phone alert's fixed words as one line of the timeline."""
     title = title.removeprefix(_ALERT_PREFIX)
-    message = message.removesuffix(_ALERT_TAIL)
+    title, message = title.removesuffix(_ALERT_TAIL), message.removesuffix(_ALERT_TAIL)
     line = f"{title}: {message}" if message else title
     if len(line) > MAX_LINE:
         line = line[: MAX_LINE - 3].rstrip() + "..."
+    return line
+
+
+def backend_change(at: datetime, *, was: str | None, now: str, message: str) -> Change:
+    """A hosted backend paused, broke or came back: its own kind, never a site that is down.
+
+    ``message`` is the phone alert's, which names the project and says what happened by itself.
+    """
+    return Change(at=at, kind=BACKEND_CHANGED, from_state=was, to_state=now, line=_alert_line(message, ""))
+
+
+def site_change(at: datetime, *, down: bool, title: str, message: str) -> Change:
+    """A site went down or came back up, in the words of the phone alert's fixed template."""
     return Change(
         at=at,
         kind=SITE_DOWN if down else SITE_UP,
         from_state="up" if down else "down",
         to_state="down" if down else "up",
-        line=line,
+        line=_alert_line(title, message),
     )
 
 

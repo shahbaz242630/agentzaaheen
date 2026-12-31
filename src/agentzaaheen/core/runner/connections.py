@@ -59,8 +59,10 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from agentzaaheen.core.registry.connectors import ConnectSpec
+from agentzaaheen.core.runner.pacing import Elapsed, NotAskedError, Pace
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
+    BackendState,
     CardRecipe,
     Connectable,
     ConnectorBatch,
@@ -70,6 +72,7 @@ from agentzaaheen.core.sdk import (
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
+    QuickState,
     SharedItem,
     SharedSource,
     SourceError,
@@ -94,6 +97,11 @@ READ_PASSED = "probe.read_passed"
 READ_UNEXPECTED = "probe.read_unexpected"
 FAIL_AFTER = 3  # failed reads in a row before a connection is marked failing
 RECONCILE_EVERY = timedelta(seconds=60)
+STATE_EVERY = timedelta(seconds=45)  # how often only a backend's state is read: a pause is told in a minute
+# For a connection whose state is read often: one read may take this long, so one that hangs never holds up
+# the next for longer.
+READ_LIMIT_S = 45.0
+STATE_LIMIT_S = 20.0
 MANAGER = "system:connector-manager"
 _UNKNOWN = "unknown"
 
@@ -152,6 +160,10 @@ class CardBoard(Protocol):
         """A read failed: keep the last good one, or show why if there is none."""
         ...
 
+    def saw_state(self, project_id: str, connector: str, state: BackendState) -> None:
+        """A backend's state was read alone, between full reads."""
+        ...
+
     def hide(self, project_id: str, connector: str) -> None:
         """Stop showing ``connector`` on the project."""
         ...
@@ -161,7 +173,7 @@ class ConnectionLedger(Protocol):
     """Where connections are listed and their reads, probes and status written down (:class:`StoreLedger`)."""
 
     async def live(self) -> Sequence[ConnectionRow]:
-        """Every live connection of the tenant."""
+        """Every connection of the tenant to read: live, or failing (so it can come back by itself)."""
         ...
 
     async def slugs(self) -> Mapping[UUID, str]:
@@ -248,18 +260,18 @@ class StoreLedger:
         self._by = by
 
     async def live(self) -> Sequence[ConnectionRow]:
-        """Every live connection of the tenant's active workspaces."""
-        return await AllConnections(self._scope).list_live_all()
+        """Every live or failing connection of the tenant's active workspaces."""
+        return await AllConnections(self._scope).list_read_all()
 
     async def slugs(self) -> Mapping[UUID, str]:
         """Each active workspace's slug, by workspace id."""
         return {w.workspace_id: w.slug for w in await WorkspaceRows(self._scope).workspaces()}
 
     async def owner_book(self, connector: str) -> OwnerBook:
-        """Every active workspace, its live connection's settings for ``connector``, and the assignments."""
+        """Every active workspace, its connection's settings for ``connector``, and the assignments."""
         workspaces = await WorkspaceRows(self._scope).workspaces()
         rows = [
-            row for row in await AllConnections(self._scope).list_live_all() if row.connector == connector
+            row for row in await AllConnections(self._scope).list_read_all() if row.connector == connector
         ]
         return OwnerBook(
             workspaces=tuple((w.workspace_id, w.slug, w.name) for w in workspaces),
@@ -333,13 +345,16 @@ class _Watch:
         self.plug = plug
         self.tools = tools
         self.failures = 0
-        self.failing = False
+        self.failing = row.status == "failing"  # marked before this start: the first good read clears it
         self.stopped_for_writing = False
         self._log = get_logger("agentzaaheen.connections")
         self.task: asyncio.Task[None] | None = None
         # A shared account (SharedSource): every item of its newest good read, in memory only.
         self.items: tuple[SharedItem, ...] | None = None
         self._unowned: int | None = None
+        self._reading = asyncio.Lock()  # one read of this connection at a time, whoever asked for it
+        self._elapsed = Elapsed(tools.clock)
+        self._pace = Pace(row.connector, self._elapsed)
 
     @property
     def project(self) -> str:
@@ -347,28 +362,79 @@ class _Watch:
         return self.slug or _UNKNOWN
 
     async def run(self) -> None:
-        """Read now and on schedule; re-check the key on its schedule; end if the key can now write."""
-        tools = self.tools
-        next_read = tools.clock()
-        next_check = self.row.last_probe_at + self.plug.recheck
+        """Read now and on schedule; re-check the key on its schedule; end if the key can now write.
+
+        A backend's state is also read alone each :data:`STATE_EVERY` between two full reads. All of it is
+        timed by what has really passed, so a clock set back stops nothing.
+        """
+        tools, elapsed = self.tools, self._elapsed
+        quick = isinstance(self.plug.connectable, QuickState) and self.plug.reread > STATE_EVERY
         checks = tools.recheck is not None and not self.plug.keyless  # no key: nothing to re-check
+        next_read = next_state = elapsed.now()
+        since_check = tools.clock() - self.row.last_probe_at  # the last one may be from before this start
+        next_check = next_read + min(self.plug.recheck - since_check, self.plug.recheck)
         while True:
-            if tools.clock() >= next_read:
+            if elapsed.now() >= next_read:
                 await self.read_once()
-                next_read = tools.clock() + self.plug.reread
-            if checks and tools.clock() >= next_check:
+                next_read = elapsed.now() + self.plug.reread
+                next_state = elapsed.now() + STATE_EVERY
+            elif quick and elapsed.now() >= next_state:
+                await self.state_once()
+                next_state = elapsed.now() + STATE_EVERY
+            if checks and elapsed.now() >= next_check:
                 if await self.check_once():
                     return
-                next_check = tools.clock() + self.plug.recheck
+                next_check = elapsed.now() + self.plug.recheck
             due = min(next_read, next_check) if checks else next_read
-            await tools.sleep(max((due - tools.clock()).total_seconds(), 0.0))
+            due = min(due, next_state) if quick else due
+            before = elapsed.now()
+            wait = max((due - before).total_seconds(), 0.0)
+            await tools.sleep(wait)
+            elapsed.slept(before, wait)
+
+    async def state_once(self) -> None:
+        """Only the backend's state, read alone. One that fails says nothing: the full read judges that."""
+        reader, now = self.plug.connectable, self.tools.clock()
+        if not isinstance(reader, QuickState):  # pragma: no cover  # run() asked already
+            return
+        async with self._reading:
+            try:
+                async with asyncio.timeout(STATE_LIMIT_S):
+                    key = await self.tools.open_key(self.row)
+                    async with self.tools.client_for(self.row.connector, key) as http:
+                        del key  # as in ``_read``: only the client's secret headers hold it
+                        paced = self._pace.reader(http, self.project)
+                        state = await reader.read_state(paced, _settings(self.row), now)
+            except NotAskedError:
+                return
+            except Exception as exc:  # noqa: BLE001  # a state not read is soon read again
+                say(self._log, "connector_state_unread", source=self.row.connector, project=self.project,
+                    kind=type(exc).__name__)  # fmt: skip
+            else:
+                if self.slug is not None:
+                    self.tools.board.saw_state(self.slug, self.row.connector, state)
 
     async def read_once(self) -> None:
         """One read: shown and written down when good; on failure the last good read stays."""
+        async with self._reading:
+            await self._read_in_full()
+
+    async def _read_in_time(self, now: datetime) -> ConnectorBatch:
+        if not isinstance(self.plug.connectable, QuickState):
+            return await self._read(now)  # a long history may take its time
+        try:
+            async with asyncio.timeout(READ_LIMIT_S):
+                return await self._read(now)
+        except TimeoutError:
+            raise SourceError(SourceErrorCode.UNAVAILABLE, "the read took too long") from None
+
+    async def _read_in_full(self) -> None:
         now = self.tools.clock()
         try:
-            batch = await self._read(now)
+            batch = await self._read_in_time(now)
             recipes = card_recipes(self.plug.connectable, batch)
+        except NotAskedError:
+            return  # nothing was asked, so nothing failed: the last read stays, with its own time
         except SourceError as exc:
             await self._failed(_safe_code(exc.reason_code), kind=None)
         except Exception as exc:  # noqa: BLE001  # one odd connector must never stop the manager
@@ -400,7 +466,9 @@ class _Watch:
         key = await self.tools.open_key(self.row)
         async with self.tools.client_for(self.row.connector, key) as http:
             del key  # only the client's secret headers hold it, until the client closes after this read
-            return await self.plug.connectable.reader(http, _settings(self.row), now)
+            quick = isinstance(self.plug.connectable, QuickState)
+            reader = self._pace.reader(http, self.project) if quick else http
+            return await self.plug.connectable.reader(reader, _settings(self.row), now)
 
     async def _read_shared(self, shared: SharedSource, now: datetime) -> ConnectorBatch:
         """Every item of the account; the batch keeps only the ones that belong to this workspace."""
@@ -671,10 +739,9 @@ class ConnectorManager:
                 await watch.read_once()
 
     async def reconcile(self) -> None:
-        """Start a reader for each new live connection; stop the ones no longer live.
+        """Start a reader for each new connection to read; stop the ones that are no longer.
 
-        A connection this manager marked ``failing`` is still read (so it can
-        come back by itself) while the ledger says it is failing.
+        One marked ``failing`` is read too, also after a restart, so it can come back by itself.
         """
         rows = await self._tools.ledger.live()
         slugs = await self._tools.ledger.slugs()
@@ -685,6 +752,7 @@ class ConnectorManager:
                 if not refused:  # a key that could write stays refused even if its status was not saved
                     self._watches.pop(key)
             elif key not in wanted and not (
+                # Marked failing a moment ago, after the list was read.
                 watch.failing and await self._tools.ledger.status(watch.row) == "failing"
             ):
                 await self.stop(*key)

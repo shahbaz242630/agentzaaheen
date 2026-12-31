@@ -1,7 +1,7 @@
 id: supabase
 type: connector
 version: 0.2.0
-sdk: ">=1.17,<2"
+sdk: ">=1.22,<2"
 permissions: [read]
 egress: [api.supabase.com]
 endpoints:
@@ -58,6 +58,9 @@ connect:
     - POST /v1/projects/{ref}/config/auth/sso/providers
     - POST /v1/projects/{ref}/database/migrations
   cards: [supabase]
-  reread: 1h
+  # A project can pause by itself, so its state is read often. Supabase allows 120 requests a minute per
+  # user, project and endpoint (30 for usage.api-counts; its docs, 31 Dec 2026); a read asks each once or
+  # twice, and between two reads only the state is asked for, every 45 seconds.
+  reread: 5m
   recheck: 1d
   expiry: ask

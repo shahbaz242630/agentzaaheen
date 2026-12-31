@@ -1,8 +1,8 @@
 """Each workspace's timeline: what changed and when, kept for good (migration 0057, V1 review item 5).
 
 One row per change, never one per check: a site going down or back up, a
-project's health moving between colours, and later kinds (such as an agent's
-finished work) in the same table. The app may only add and read rows.
+hosted backend pausing or breaking, a project's health moving between colours,
+and later kinds (such as an agent's finished work) in the same table. The app may only add and read rows.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from agentzaaheen.core.store.db import Scoped, require_aware
 SITE_DOWN = "site.down"
 SITE_UP = "site.up"
 HEALTH_CHANGED = "health.changed"
+BACKEND_CHANGED = "backend.changed"  # a hosted backend: never "the site is down"
 MAX_CHANGES = 500  # one day's changes shown at most (a flapping site cannot flood a page)
 
 _ADD = """

@@ -63,12 +63,15 @@ def test_writes_reads_probes_and_status_as_the_manager(test_db: ScratchDb) -> No
             await ledger.record_probe(row, [WRITE_REFUSED], at=LATER)
             assert await ledger.set_status(row, "failing", at=LATER)
             assert await ledger.status(row) == "failing"
-            assert await ledger.live() == []  # failing is not live
+            (failing,) = await ledger.live()  # still read, so it can come back by itself
+            assert (failing.id, failing.status) == (row.id, "failing")
             now = await Connections(db.scoped(TENANT, ACME)).get("stripe")
             assert now is not None
             assert (now.last_read_code, now.last_read_at) == (READ_OK, LATER)
             assert (now.last_probe_codes, now.status_by) == ((WRITE_REFUSED,), MANAGER)
             assert await ledger.set_status(row, "live", at=LATER)  # back from failing
+            assert await ledger.set_status(row, "refused_now_writes", at=LATER)
+            assert await ledger.live() == []  # a key that can write is never read with again
 
     run(go())
 

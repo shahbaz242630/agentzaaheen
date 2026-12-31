@@ -267,6 +267,7 @@ class Door:
     """The two web tools over the made-up pages."""
 
     tools = tuple(RESEARCH.values())
+    cannot_run: tuple[str, ...] = ()
     state = SimpleNamespace(data_class=DataClass.PUBLIC)
 
     async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:

@@ -129,7 +129,15 @@ from agentzaaheen.core.runner.connections import (
 )
 from agentzaaheen.core.runner.email_poll import SenderNames
 from agentzaaheen.core.runner.email_triage import Classifier
-from agentzaaheen.core.sdk import JsonReader, ProbeKind, ProbeResult, get_logger, probe_failed, say
+from agentzaaheen.core.sdk import (
+    JsonReader,
+    ProbeKind,
+    ProbeResult,
+    QuickState,
+    get_logger,
+    probe_failed,
+    say,
+)
 from agentzaaheen.core.store import (
     ConnectionRow,
     Connections,
@@ -276,7 +284,10 @@ def reader_client(found: Connectables, transport: httpx.AsyncBaseTransport | Non
             raise LookupError(f"{connector} cannot be read here")
         return JsonClient(
             f"https://{plan.host}",
-            policy=NetPolicy(allowed_hosts=frozenset({plan.host})),
+            # One whose state is read often keeps its own pauses after "too many requests".
+            policy=NetPolicy(
+                allowed_hosts=frozenset({plan.host}), retry_busy=not isinstance(plan.connectable, QuickState)
+            ),
             headers=found.headers.get(connector),
             secret_headers=plan.key_headers(key),
             transport=transport,
@@ -544,7 +555,7 @@ class KeyedLedger(StoreLedger):
         self._connectors = connectors
 
     async def live(self) -> Sequence[ConnectionRow]:
-        """Every live connection of a connector this manager reads."""
+        """Every connection to read of a connector this manager reads."""
         return [row for row in await super().live() if row.connector in self._connectors]
 
 
