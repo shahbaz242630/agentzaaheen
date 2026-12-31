@@ -6,7 +6,8 @@ name and how its owner starts a paused project again. The 5-minute Monitoring (a
 alert both ask :func:`advance`, so they can never disagree.
 
 - **Paused, failed or removed** is the vendor's own plain answer: one good read is enough.
-- **Unhealthy, or a state we do not know**, must be read twice in a row: one read can catch a blip.
+- **Unhealthy, a state we do not know, or healthy again after a trouble** must be read twice in a row: one
+  read can catch a blip, and a backend that comes and goes must not be told each time.
 - **Could not be read** needs two failed tries in a row, and is never said as paused or as fine. While a
   trouble already told lasts, it adds nothing.
 - **Starting** (restoring, restarting) is neither: nothing is said until it settles.
@@ -116,15 +117,18 @@ def advance(look: BackendLook, kept: Mark, now: datetime) -> tuple[Mark, Backend
         return kept, None
     settled = replace(kept, maybe=None, maybe_at=None)
     services = tuple(s.name for s in look.health.services if not s.healthy) if look.health else ()
-    if seen.stand is Stand.FINE:
-        told = kept.stand not in {None, Stand.FINE}
-        change = BackendChange(Stand.FINE, kept.stand, kept.fine_at, kept.bad_at, seen.at)
-        return Mark(Stand.FINE, fine_at=seen.at), change if told else None
+    if seen.stand is Stand.FINE and kept.stand in {None, Stand.FINE}:
+        return Mark(Stand.FINE, fine_at=seen.at), None
     if seen.stand is kept.stand or (seen.stand is Stand.UNREAD and kept.stand not in {None, Stand.FINE}):
         return settled, None
     first = kept.maybe_at if kept.maybe is seen.stand else None
+    if first is not None and first > seen.at:
+        first = None  # the clock was set back: that sighting has no place in time, so confirming starts again
     if seen.again_after is not None and (first is None or seen.at - first <= seen.again_after):
         return replace(kept, maybe=seen.stand, maybe_at=first or seen.at), None
+    if seen.stand is Stand.FINE:
+        change = BackendChange(Stand.FINE, kept.stand, kept.fine_at, kept.bad_at, first or seen.at)
+        return Mark(Stand.FINE, fine_at=seen.at), change
     mark = Mark(seen.stand, fine_at=kept.fine_at, bad_at=first or _first_met(look, seen))
     change = BackendChange(
         seen.stand, kept.stand, mark.fine_at, mark.bad_at, seen.at,
@@ -167,7 +171,7 @@ def _seen(look: BackendLook, now: datetime) -> _Seen | None:  # noqa: PLR0911  #
         return _Seen(Stand.UNKNOWN, health.fetched_at, again_after=timedelta(0))
     if health.state is ProjectState.UNHEALTHY or health.healthy_services < len(health.services):
         return _Seen(Stand.UNHEALTHY, health.fetched_at, again_after=timedelta(0))
-    return _Seen(Stand.FINE, health.fetched_at)
+    return _Seen(Stand.FINE, health.fetched_at, again_after=timedelta(0))  # after a trouble only
 
 
 def _part(value: Stand | datetime | None) -> str:

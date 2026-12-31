@@ -26,8 +26,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from agentzaaheen.core.notify.backend import backend_alert, backend_line
-from agentzaaheen.core.notify.uptime import DEFAULT_THRESHOLD, REASON_WORDS, Alert, UptimeWatch, alert_token
+from agentzaaheen.core.notify.backend import BackendNews, backend_alert, backend_line, backends_message
+from agentzaaheen.core.notify.uptime import (
+    BACKEND,
+    DEFAULT_THRESHOLD,
+    REASON_WORDS,
+    SITE,
+    Alert,
+    UptimeWatch,
+    alert_token,
+)
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 
 
@@ -55,13 +63,17 @@ async def deliver(alerts: Sequence[Alert], pusher: Pusher) -> int:
 
 
 __all__ = [
+    "BACKEND",
     "DEFAULT_THRESHOLD",
     "REASON_WORDS",
+    "SITE",
     "Alert",
+    "BackendNews",
     "Pusher",
     "UptimeWatch",
     "alert_token",
     "backend_alert",
     "backend_line",
+    "backends_message",
     "deliver",
 ]

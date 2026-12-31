@@ -2360,9 +2360,29 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "backend_changed": LogEvent(
         "info",
-        what="The {source} backend of {project} changed: it is now {status}, and the owner was told once.",
-        why="The newest reads of its state were compared with how it stood when he was last told. Nothing "
-        "more is sent while it stays that way, also after a restart.",
+        what="The {source} backend of {project} changed: its newest reads say it is {status}.",
+        why="They were compared with how it last stood. Whether the owner's phone was told is its own line.",
+    ),
+    "backend_told": LogEvent(
+        "info",
+        what="The owner's phone was told that the {source} backend of {project} is {status}.",
+        why="The push service took the message. Nothing more is sent while it stays that way, also after a "
+        "restart.",
+    ),
+    "backend_not_told": LogEvent(
+        "warning",
+        what="An alert about {count} backend(s) did not reach the owner's phone; the next try is in "
+        "{delay_s} seconds. {said}",
+        explains="code",
+        why="It is kept as not told, so it is tried again, each time a little later, for as long as it is "
+        "news.",
+        next="If it goes on, check the phone alerts' topic on the Customize page.",
+    ),
+    "backend_unjudged": LogEvent(
+        "warning",
+        what="The {source} backend of {project} could not be looked at this time.",
+        why="It stopped with an unexpected {kind} error. The other projects were looked at as usual.",
+        next="The next look follows within a minute. " + _SEE_DASHBOARD,
     ),
     "backend_look_failed": LogEvent(
         "warning",

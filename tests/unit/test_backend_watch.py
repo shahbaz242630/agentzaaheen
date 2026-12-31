@@ -10,6 +10,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from email.header import decode_header, make_header
 from pathlib import Path
 from uuid import UUID
 
@@ -21,7 +22,8 @@ from agentzaaheen.core.api.live import LivePortfolio
 from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.summary import briefing
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.notify import Alert
+from agentzaaheen.core.net.push import MAX_LINES_BYTES
+from agentzaaheen.core.notify import Alert, BackendNews, backends_message
 from agentzaaheen.core.sdk import (
     BackendHealth,
     CardRecipe,
@@ -33,12 +35,20 @@ from agentzaaheen.core.sdk import (
     SiteCheck,
     UptimeReport,
 )
-from agentzaaheen.core.sdk.backend_watch import BackendLook, BackendVendor, Mark, Stand, advance
+from agentzaaheen.core.sdk.backend_watch import (
+    BackendChange,
+    BackendLook,
+    BackendVendor,
+    Mark,
+    Stand,
+    advance,
+)
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.plugins.agents.monitoring import Note, watch_backend
 from agentzaaheen.plugins.connectors import supabase
+from tests.unit.test_log_door_lines import lines
 from tools.dashboard import _held_by
-from tools.dashboard_backends import STATE_FILE, TRIES, HeldReads, LaptopBackends
+from tools.dashboard_backends import DAY, GAPS, QUIET, STATE_FILE, HeldReads, LaptopBackends, _Due, _groups
 from tools.dashboard_reread import Reread
 from tools.dashboard_supabase import SUPABASE_SCHEDULE, SupabaseProject, supabase_portfolio
 
@@ -63,7 +73,8 @@ class Outside:
         if request.url.host == "ntfy.sh":
             if self.phone_down:
                 return httpx.Response(503)
-            self.phone.append((request.headers["Title"], request.content.decode()))
+            title = str(make_header(decode_header(request.headers["Title"])))
+            self.phone.append((title, request.content.decode()))
             return httpx.Response(200, json={})
         self.asked.append((request.method, request.url.path))
         project = next(p for p, ref in REFS.items() if f"/{ref}" in request.url.path)
@@ -80,7 +91,17 @@ class Outside:
 class App:
     """The dashboard's parts for the list: read every 5 minutes, looked at after each read."""
 
-    def __init__(self, outside: Outside, state: Path, now: datetime = START) -> None:
+    def __init__(
+        self,
+        outside: Outside,
+        state: Path,
+        now: datetime = START,
+        *,
+        names: tuple[str, str] = ("Acme", "Bolt"),
+        topic: SecretStr | None = TOPIC,
+    ) -> None:
+        self.rows = (WorkspaceRow(UUID(int=1), "acme", names[0]), WorkspaceRow(UUID(int=2), "bolt", names[1]))
+        self.topic = topic
         self.outside = outside
         self.state = state
         self.now = now
@@ -103,9 +124,9 @@ class App:
         self.reread = reads[0]
         self.backends = LaptopBackends(
             held=(held.of,),
-            directory=WorkspaceDirectory((ACME, BOLT)),
+            directory=WorkspaceDirectory(self.rows),
             clock=lambda: self.now,
-            topic=TOPIC,
+            topic=self.topic,
             transport=transport,
             may_send=lambda: self.live,
             on_alerts=self.told.extend,
@@ -113,17 +134,20 @@ class App:
         )
         asyncio.run(self.backends.round())
 
+    def reread_now(self) -> None:
+        async def once() -> None:
+            await self.reread.read()
+
+        asyncio.run(once())
+
     def read(self, times: int = 1, **status: str | int) -> list[str]:
         """``times`` reads, 5 minutes apart, each looked at twice; the titles the phone got meanwhile."""
         self.outside.status |= status
         before = len(self.outside.phone)
 
-        async def once() -> None:
-            await self.reread.read()
-
         for _ in range(times):
             self.now += FIVE
-            asyncio.run(once())
+            self.reread_now()
             asyncio.run(self.backends.round())
             asyncio.run(self.backends.round())
         return [title for title, _ in self.outside.phone[before:]]
@@ -143,8 +167,9 @@ def test_a_pause_is_told_once_stays_quiet_and_its_end_is_told_once(tmp_path: Pat
     assert "To start it again, open it in the Supabase dashboard and choose Resume project." in message
     assert app.read(times=20) == []
     assert app.read(acme="RESTORING") == []  # neither paused nor fine yet
-    assert app.read(acme="ACTIVE_HEALTHY") == [BACK]
-    assert app.read(times=5) == []
+    assert app.read(acme="ACTIVE_HEALTHY") == []  # one read can catch a blip
+    assert app.read() == [BACK]
+    assert app.read(times=20) == []
 
 
 def test_a_restart_while_paused_repeats_nothing_and_the_end_is_still_told(tmp_path: Path) -> None:
@@ -156,7 +181,9 @@ def test_a_restart_while_paused_repeats_nothing_and_the_end_is_still_told(tmp_pa
         app.start()
     assert app.read(times=3) == []
     assert len(app.outside.phone) == sent
-    assert app.read(acme="ACTIVE_HEALTHY") == [BACK]
+    app.read(acme="ACTIVE_HEALTHY")
+    app.start()  # between the two reads that confirm it
+    assert app.read() == [BACK]
 
 
 def test_already_paused_at_the_first_look_is_told_once_with_no_made_up_time(tmp_path: Path) -> None:
@@ -183,8 +210,9 @@ def test_unhealthy_needs_two_reads_and_an_unknown_state_is_never_fine_or_paused(
     app = App(Outside(), tmp_path)
     assert app.read(acme="ACTIVE_UNHEALTHY") == []
     assert app.read() == ["Agent Zaaheen: Acme's backend is unhealthy"]
-    assert app.read(acme="ACTIVE_HEALTHY") == [BACK]
-    assert app.read(times=2, acme="A_NEW_WORD") == ["Agent Zaaheen: Acme's backend is in an unknown state"]
+    fresh = App(Outside(), tmp_path / "other")
+    unknown = "Agent Zaaheen: Acme's backend is in an unknown state"
+    assert fresh.read(times=2, acme="A_NEW_WORD") == [unknown]
 
 
 def test_two_projects_never_see_or_hide_each_other(tmp_path: Path) -> None:
@@ -212,23 +240,202 @@ def test_nothing_of_the_vendors_words_leaves_and_only_reads_are_made(tmp_path: P
     assert {method for method, _ in app.outside.asked} == {"GET"}
 
 
-def test_an_alert_that_could_not_be_sent_is_tried_again_and_given_up_after_a_while(tmp_path: Path) -> None:
+# ---- told means sent
+
+
+def minutes(app: App, count: int) -> list[str]:
+    """``count`` minutes with a look in each and a read every fifth; the titles the phone got."""
+    before = len(app.outside.phone)
+    for n in range(1, count + 1):
+        app.now += timedelta(minutes=1)
+        if n % 5 == 0:
+            app.reread_now()
+        asyncio.run(app.backends.round())
+    return [title for title, _ in app.outside.phone[before:]]
+
+
+def test_an_alert_that_did_not_go_out_is_tried_later_and_later_and_never_counts_as_told(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     app = App(Outside(), tmp_path)
     app.outside.phone_down = True
-    assert app.read(acme="INACTIVE") == []
-    assert app.told == []
+    assert app.read(times=60, acme="INACTIVE") == []  # five hours
+    assert lines(capsys, "backend_told") == []
+    (line,) = app.backends.lines(START)
+    assert line.endswith("The phone alert about it has not gone out.")
     app.outside.phone_down = False
-    asyncio.run(app.backends.round())
-    assert [title for title, _ in app.outside.phone] == [PAUSED]
+    assert minutes(app, int(GAPS[-1] / timedelta(minutes=1))) == [PAUSED]
+    assert len(lines(capsys, "backend_told")) == 1
+    app.start()
+    assert app.read(times=5) == []
+
+
+def test_each_failed_send_waits_longer_than_the_last_up_to_an_hour(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = App(Outside(), tmp_path)
     app.outside.phone_down = True
-    app.read(times=TRIES, acme="ACTIVE_HEALTHY")
-    assert [a.title for a in app.told] == [PAUSED, BACK]  # counted and kept in the timeline all the same
+    app.read(acme="INACTIVE")
+    minutes(app, 240)
+    waits = [line["delay_s"] for line in lines(capsys, "backend_not_told")]
+    assert waits[: len(GAPS)] == [int(gap.total_seconds()) for gap in GAPS]
+    assert set(waits[len(GAPS) :]) == {3600}
 
 
-def test_in_standby_nothing_goes_to_the_phone(tmp_path: Path) -> None:
+def test_a_trouble_that_ended_untold_is_told_with_its_end_never_as_an_end_alone(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.outside.phone_down = True
+    app.read(times=3, acme="INACTIVE")
+    app.read(times=3, acme="ACTIVE_HEALTHY")
+    app.outside.phone_down = False
+    app.start()  # also after a restart
+    ((title, message),) = app.outside.phone
+    assert title == "Agent Zaaheen: Acme's backend was paused and is healthy again"
+    assert "trouble first seen 30 Dec 09:05 UTC, healthy again 30 Dec 09:" in message
+    assert app.read(times=5) == []
+
+
+def test_a_trouble_over_for_more_than_a_day_is_no_news(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.outside.phone_down = True
+    app.read(times=2, acme="INACTIVE")
+    app.read(times=2, acme="ACTIVE_HEALTHY")
+    app.now += DAY
+    app.outside.phone_down = False
+    assert app.read(times=3) == []
+
+
+def test_in_standby_nothing_is_sent_and_nothing_counts_as_told(tmp_path: Path) -> None:
     app = App(Outside(), tmp_path)
     app.live = False
+    assert app.read(times=5, acme="INACTIVE") == []
+    app.live = True
+    assert app.read() == [PAUSED]  # still so when this copy goes live
+
+
+# ---- one project never stops another
+
+
+@pytest.mark.parametrize("name", ["Café Crème", "مشروع التجارة", "Shop 👩‍👩‍👧 🇦🇪", "A" * 80, "م" * 80])
+@pytest.mark.parametrize("odd_first", [True, False])
+def test_a_name_in_any_script_is_told_once_and_the_other_project_too(
+    tmp_path: Path, name: str, odd_first: bool
+) -> None:
+    app = App(Outside(), tmp_path, names=(name, "Bolt") if odd_first else ("Bolt", name))
+    assert len(app.read(acme="RESTORE_FAILED")) == 1
+    assert len(app.read(bolt="INACTIVE")) == 1
+    assert app.read(times=5) == []
+    titles = [title for title, _ in app.outside.phone]
+    assert sum(title.startswith(f"Agent Zaaheen: {name[:8]}") for title in titles) == 1
+    assert sum(title.startswith("Agent Zaaheen: Bolt's backend") for title in titles) == 1
+
+
+def test_a_project_that_cannot_be_judged_never_hides_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = App(Outside(), tmp_path)
+    real = app.backends.looks
+
+    def looks(project: str) -> tuple[tuple[BackendVendor, BackendLook], ...]:
+        if project == "acme":
+            raise RuntimeError("odd")
+        return real(project)
+
+    app.backends.looks = looks  # type: ignore[method-assign]
+    assert app.read(acme="INACTIVE", bolt="INACTIVE") == ["Agent Zaaheen: Bolt's backend is paused"]
+    assert {line["project"] for line in lines(capsys, "backend_unjudged")} == {"acme"}
+
+
+def test_a_project_whose_name_may_not_leave_holds_back_only_itself(tmp_path: Path) -> None:
+    secret = "sk-ant-" + "api03-" + "Ab1" * 12  # shaped like a key: the push client never sends one
+    app = App(Outside(), tmp_path, names=(secret, "Bolt"))
+    assert app.read(acme="INACTIVE", bolt="INACTIVE") == ["Agent Zaaheen: Bolt's backend is paused"]
+
+
+def test_a_topic_that_cannot_be_used_ends_nothing_and_is_never_told(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = App(Outside(acme="INACTIVE"), tmp_path, topic=SecretStr("short"))
+    assert app.read(times=2) == []
+    app.topic = TOPIC  # put right on the page
+    app.start()
+    assert [title for title, _ in app.outside.phone] == [PAUSED]
+    assert len(lines(capsys, "backend_told")) == 1
+
+
+def test_what_was_sent_is_kept_before_the_next_message_goes(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    kept: list[str] = []
+    real = app.backends._send
+
+    async def send(news: Sequence[BackendNews]) -> str | None:
+        kept.append((tmp_path / STATE_FILE).read_text(encoding="utf-8"))
+        return "net.blocked" if len(news) > 1 else await real(news)
+
+    app.backends._send = send  # type: ignore[method-assign]
+    assert len(app.read(acme="INACTIVE", bolt="INACTIVE")) == 2  # refused together, so one by one
+    assert kept[1].count('"told": "paused"') == 0
+    assert kept[2].count('"told": "paused"') == 1  # the first was on disk before the second was sent
+
+
+# ---- coming and going, and several at once
+
+
+def test_projects_that_change_together_share_one_message_that_names_them_all(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path, names=("مشروع", "Bolt"))
+    assert app.read(acme="INACTIVE", bolt="RESTORE_FAILED") == ["Agent Zaaheen: 2 backends changed"]
+    said = app.outside.phone[-1][1].splitlines()
+    assert said[0].startswith("مشروع: its backend is paused. Supabase: last fine 30 Dec 09:00 UTC")
+    assert said[1].startswith("Bolt: its backend failed to start or pause.")
+    assert said[2] == "To start it again, open it in the Supabase dashboard and choose Resume project."
+    assert app.read(times=5) == []
+
+
+def test_many_projects_are_all_named_in_as_few_messages_as_hold_them() -> None:
+    change = BackendChange(Stand.PAUSED, Stand.FINE, START, START + FIVE, START + FIVE)
+    due = [_Due(str(n), BackendNews(f"p{n}", f"{'م' * 70} {n}", supabase.VENDOR, change)) for n in range(40)]
+    groups = _groups(due)
+    assert [one for group in groups for one in group] == due
+    assert 1 < len(groups) < 40
+    for group in groups:
+        _, said, _ = backends_message([one.news for one in group])
+        assert len("\n".join(said).encode()) <= MAX_LINES_BYTES
+
+
+def test_a_backend_that_comes_and_goes_for_hours_is_told_a_few_times_not_hundreds(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    told: list[str] = []
+    for _ in range(60):  # twenty hours: ten minutes unhealthy, ten minutes healthy
+        told += app.read(times=2, acme="ACTIVE_UNHEALTHY")
+        told += app.read(times=2, acme="ACTIVE_HEALTHY")
+    unhealthy = "Agent Zaaheen: Acme's backend is unhealthy"
+    assert told == [unhealthy, BACK, unhealthy]
+    hour = int(QUIET / FIVE)
+    assert app.read(times=hour - 2) == []
+    assert app.read(times=3) == [BACK]  # once it has held for an hour
+
+
+def test_a_pause_after_much_coming_and_going_is_told_within_the_hour(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.read(times=2, acme="ACTIVE_UNHEALTHY")
+    assert app.read(times=2, acme="ACTIVE_HEALTHY") == [BACK]
     assert app.read(acme="INACTIVE") == []
+    assert app.read(times=int(QUIET / FIVE)) == [PAUSED]
+    assert app.read(times=int(DAY / FIVE)) == []
+
+
+def test_a_clock_set_back_delays_nothing_for_long(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.now += timedelta(hours=3)
+    app.read(acme="ACTIVE_UNHEALTHY")
+    app.now -= timedelta(hours=3)
+    assert app.read(times=2) == ["Agent Zaaheen: Acme's backend is unhealthy"]
+    app.outside.phone_down = True
+    app.now += timedelta(hours=9)
+    app.read(times=8, acme="INACTIVE")  # failed sends, the next try far ahead
+    app.now -= timedelta(hours=9)
+    app.outside.phone_down = False
+    assert app.read(times=2) == [PAUSED]
 
 
 @pytest.mark.parametrize("text", ["{", "[]", '{"backends": {"0123456789abcdef": 5}}'])
@@ -243,11 +450,10 @@ def test_the_next_briefing_says_it_and_the_one_after_does_not(tmp_path: Path) ->
     app = App(Outside(), tmp_path)
     app.read(acme="INACTIVE")
     app.start()  # also after a restart
-    lines = app.backends.lines(START)
-    assert len(lines) == 1
-    assert lines[0].startswith("Acme: its Supabase backend is paused (last fine 30 Dec 09:00 UTC")
-    _, said = briefing((), day=date(2026, 12, 31), local_time="07:00", late=False, backends=lines)
-    assert lines[0] in said
+    (line,) = app.backends.lines(START)
+    assert line.startswith("Acme: its Supabase backend is paused (last fine 30 Dec 09:00 UTC")
+    _, said = briefing((), day=date(2026, 12, 31), local_time="07:00", late=False, backends=[line])
+    assert line in said
     assert app.backends.lines(app.now + timedelta(hours=1)) == ()
 
 
@@ -334,7 +540,9 @@ def test_monitorings_finding_says_what_since_when_what_it_affects_and_what_to_do
     assert "no fresh check of the project's own addresses" in found.body
     assert "To start it again, press Start in its console. We can only read it" in found.body
     assert note(paused, mark) == (None, mark)  # written once
-    back, _ = note(BackendLook(FIVE, health(ProjectState.HEALTHY)), mark)
+    once, mark = note(BackendLook(FIVE, health(ProjectState.HEALTHY)), mark)
+    assert once is None  # one read can catch a blip
+    back, _ = note(BackendLook(FIVE, health(ProjectState.HEALTHY, START + FIVE)), mark)
     assert back is not None
     assert (back.kind, back.title) == (FindingKind.INFO, "Acme: the Otherbase backend is healthy again")
     assert "Before that it was paused, first seen 30 Dec 09:00 UTC." in back.body
