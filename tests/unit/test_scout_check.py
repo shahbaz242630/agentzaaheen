@@ -532,6 +532,105 @@ def test_a_working_thing_is_only_marked_by_another_file_or_when_it_is_listed_its
     assert does.check.startswith("it may be planned: ")
 
 
+def files_bundle(files: dict[str, str]) -> RepoBundle:
+    read = tuple(RepoFile(path=p, text=t, cut=False) for p, t in files.items())
+    return BUNDLE.model_copy(update={"paths": tuple(files), "files": read})
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"web/app/page.tsx": "It follows up your guests.\n[planned] Guest Follow-up | Kind words."},
+        {  # the same headline again in another file, and a document that lists it: the item's own mark wins
+            "web/app/layout.tsx": "A desk for cafes: it books tables and follows up your guests.",
+            "README.md": "- Guest follow-up",
+            "web/app/page.tsx": "It follows up your guests.\n[planned] Guest Follow-up | Kind words.",
+        },
+    ],
+)
+def test_an_items_own_mark_on_the_website_wins_over_a_headline(files: dict[str, str]) -> None:
+    given = brief(does=[claim("It follows up guests", "follows up your guests")])
+    found = read_answer(answer(brief=given), files_bundle(files), None, ROLES)
+    assert all(c.part != "does" for c in found.report.claims)
+    assert "Coming, not available yet:\n- Guest Follow-up" in found.report.brief
+    assert "not listed here" not in found.report.brief
+    assert found.tell is not None
+    assert "only planned: <untrusted>Guest Follow-up" in found.tell
+
+
+def test_a_claim_with_a_doubt_never_hides_the_planned_things_name() -> None:
+    files = {"README.md": "## Today\nIt follows up your guests.\n## Roadmap\n- Guest follow-up by phone"}
+    given = brief(does=[claim("Guest follow-up by phone is not there yet", "It follows up your guests")])
+    report = check_answer(answer(brief=given), files_bundle(files), None, ROLES)
+    assert "Coming, not available yet:\n- Guest follow-up by phone" in report.brief
+
+
+MANY = "\n".join(f"- {verb} the plants of your whole garden" for verb in (
+    "Water", "Label", "Photograph", "Move", "Feed", "Count", "Trade", "Draw", "Weigh", "Name",
+))  # fmt: skip
+
+
+def test_too_few_things_it_does_are_asked_again_when_the_documents_hold_more() -> None:
+    one = brief(does=[claim("Waters plants", "Water the plants of your whole garden")])
+    found = read_answer(answer(brief=one), files_bundle({"README.md": MANY}), None, ROLES)
+    assert ("brief.does", "thin") in [(f.where, f.why) for f in found.faults]
+    assert found.tell is not None
+    assert "names only 1 thing(s) it does" in found.tell
+    three = [claim(f"{v}s", f"{v} the plants of your whole garden") for v in ("Water", "Label", "Move")]
+    enough = read_answer(answer(brief=brief(does=three)), files_bundle({"README.md": MANY}), None, ROLES)
+    assert all(f.why != "thin" for f in enough.faults)
+
+
+def test_a_small_library_is_not_pushed_to_say_more() -> None:
+    text = "# tinyroman\nTurns whole numbers into Roman numerals.\n\nIt has no dependencies at all."
+    one = brief(does=[claim("Turns numbers into Roman numerals", "Turns whole numbers into Roman numerals")])
+    found = read_answer(answer(brief=one), files_bundle({"README.md": text}), None, ROLES)
+    assert all(f.why != "thin" for f in found.faults)
+
+
+PLAN_MARK = "from a plan document: check that it is built"
+
+
+@pytest.mark.parametrize(
+    ("path", "title", "plan"),
+    [
+        ("Garden_BRD_v1.0.md", "# Garden Desk", True),
+        ("docs/product.md", "# Business Requirements Document: Garden Desk", True),
+        ("docs/lastenheft.md", "# Garten", True),
+        ("docs/product.md", "# \u8981\u4ef6\u5b9a\u7fa9\u66f8", True),
+        ("docs/product.md", "# Cahier des charges", True),
+        ("docs/product.md", "# Garden Desk", False),
+        ("docs/features.md", "# System requirements", False),
+        ("docs/pricing-plans.md", "# Plans and prices", False),
+        ("README.md", "# Requirements", False),
+    ],
+)
+def test_what_only_a_plan_document_says_is_marked(path: str, title: str, plan: bool) -> None:
+    bundle = files_bundle({path: f"{title}\nIt waters every plant in the garden at dawn."})
+    given = brief(does=[claim("Waters plants at dawn", "waters every plant in the garden")])
+    (does,) = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "does"]
+    assert (does.check, does.file) == (PLAN_MARK if plan else "", path)
+
+
+@pytest.mark.parametrize(
+    ("other", "marked"),
+    [
+        ({"README.md": "Your plants get water at dawn, every day."}, False),
+        ({"README.md": "It waters every plant in the garden."}, False),
+        ({"web/app/page.tsx": "Water your plants at dawn."}, False),
+        ({"README.md": "Start with the plan document."}, True),
+        ({"README.md": "## Roadmap\n- Water plants at dawn"}, True),
+    ],
+)
+def test_a_readme_or_the_website_that_says_the_same_takes_the_mark_away(
+    other: dict[str, str], marked: bool
+) -> None:
+    bundle = files_bundle({"Garden_BRD.md": "It waters every plant in the garden at dawn.", **other})
+    given = brief(what=[claim("It waters plants at dawn.", "waters every plant in the garden")])
+    kept = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "what"]
+    assert all((PLAN_MARK in c.check) is marked for c in kept)
+
+
 def test_two_shared_words_that_live_lines_hold_too_only_mark() -> None:
     page = (
         "Shopping list from what is missing.",
@@ -577,7 +676,7 @@ def test_where_documents_disagree_the_brief_says_so_and_does_not_choose(other: s
     report = check_answer(answer(brief=given), bundle, None, ROLES)
     (does,) = [c for c in report.claims if c.part == "does"]
     assert does.check == "README.md lists it as working, docs/product.md as planned"
-    assert report.brief.count("Export to PDF") == 1
+    assert "Coming, not available yet:\n- Export to PDF" in report.brief  # named in both places, never hidden
     assert "- Export to PDF (check this: the documents disagree on whether it is there yet)" in report.brief
 
 

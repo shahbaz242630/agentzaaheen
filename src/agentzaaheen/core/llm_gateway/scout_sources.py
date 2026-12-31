@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 from agentzaaheen.core.llm_gateway.scout_planned import UNSPACED, PlannedName, pieces
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
 from agentzaaheen.core.sdk import RepoBundle, RepoFile, RepoProfile, contains_secret
-from agentzaaheen.core.sdk.doc_status import Block, Status, read_document, without_markup
+from agentzaaheen.core.sdk.doc_status import Block, Status, is_plan_document, read_document, without_markup
 from agentzaaheen.core.sdk.docs import is_doc
 from agentzaaheen.core.sdk.injection import injection_signs
 from agentzaaheen.core.sdk.repo_profile import PROVIDERS
@@ -41,6 +41,8 @@ from agentzaaheen.core.sdk.site_words import is_site_file, planned_names
 BOTH = " lists it as working, "  # in the words for two documents that disagree
 MAX_NAMES = 40  # planned things looked at: more would keep the dashboard waiting
 MAX_NAME = 80  # characters of one, as it is shown
+_A_LINE = 4  # words of a line that says something
+_MUCH = 8  # such lines from which a product has more than two things to tell
 _ORDINARY = 2  # lines on what works that may hold a telling word; with more it is an ordinary one
 _SHARED = 2  # telling words that make a claim and a planned line speak of one thing
 _MAX_PLACES = 100  # places of one quote looked at
@@ -79,17 +81,23 @@ class Place:
     status: Status
     listed: bool  # a list item of a document that is there today
     doubt: str = ""
+    plan: bool = False  # in a document that says what should be built
 
 
 @dataclass(frozen=True)
 class Planned:
-    """A thing code itself found to be planned. ``live_in``: a document that lists it as working."""
+    """A thing code itself found to be planned.
+
+    ``marked``: the website marks the item itself, so that wins over any headline or document.
+    ``live_in``: for a document's plan only, another list of a document in which it works.
+    """
 
     name: PlannedName
     shown: str  # shortened, without addresses
     path: str
     line: str
     live_in: str = ""
+    marked: bool = False
 
     @cached_property
     def telling(self) -> frozenset[str]:
@@ -110,6 +118,7 @@ class _Text:
     document: bool
     blocks: tuple[Block, ...]
     forms: tuple[str, ...] = field(default=())
+    plan: bool = False
 
     @cached_property
     def words(self) -> str:
@@ -152,7 +161,26 @@ class Sources:
         may_deny = not _NEGATIONS.isdisjoint(claim.casefold().split()) or "n't" in _form(claim)
         found = [p for t in self._texts for p in _places(t, wanted, may_deny=may_deny)]
         order = [Status.LIVE, Status.UNSURE, Status.PLANNED]
-        return min(found, key=lambda p: (order.index(p.status), bool(p.doubt)), default=None)
+        return min(found, key=lambda p: (order.index(p.status), p.plan, bool(p.doubt)), default=None)
+
+    def only_planned_in(self, claim: str, place: Place) -> bool:
+        """Whether the claim is read from a plan document and no other text says the same.
+
+        The same: one line on what works, elsewhere, holds most of the claim's telling words.
+        """
+        words = frozenset().union(*pieces(claim))
+        return place.plan and not any(
+            len(words & said) >= _SHARED and 2 * len(words & said) >= len(words)
+            for text in self._texts if not text.plan
+            for said in _telling_lines(text)
+        )  # fmt: skip
+
+    @cached_property
+    def says_much(self) -> bool:
+        """Whether many lines tell what works, so that a brief naming one or two things is thin."""
+        lines = [b.text for t in self._texts for b in t.blocks if b.status is Status.LIVE]
+        full = [n for n in lines if len(n.split()) >= _A_LINE or len(UNSPACED.findall(n)) >= 2 * _A_LINE]
+        return len(full) >= _MUCH
 
     def doubts(self, claim: str, quote: str, line: str) -> list[str]:
         """What a person should check in a claim whose quote was found, in plain words."""
@@ -212,7 +240,7 @@ class Sources:
     def _read_planned(self, bundle: RepoBundle) -> tuple[tuple[Planned, ...], int]:
         """What code found to be planned, each once, and how many more there are than are looked at."""
         itself = PlannedName(bundle.repo.rpartition("/")[2]).key  # the project is no feature of itself
-        live = {
+        live = {  # only for another document's plan: the website's own mark on an item is sure
             PlannedName(b.item).key: t.path
             for t in self._texts if t.document
             for b in t.blocks if b.item and b.status is Status.LIVE
@@ -224,7 +252,9 @@ class Sources:
                     name = PlannedName(block.item)
                     if name.key and name.key != itself and name.key not in found:
                         shown = safe_name(block.item)
-                        found[name.key] = Planned(name, shown, text.path, block.text, live.get(name.key, ""))
+                        marked = not text.document
+                        live_in = "" if marked else live.get(name.key, "")
+                        found[name.key] = Planned(name, shown, text.path, block.text, live_in, marked)
         shown_ones = [p for p in found.values() if p.shown and not contains_secret(p.line)]
         return tuple(shown_ones[:MAX_NAMES]), len(found) - min(len(shown_ones), MAX_NAMES)
 
@@ -306,7 +336,14 @@ def _read(f: RepoFile) -> _Text:
     else:
         document, blocks = True, read_document(f.text)
     kept = tuple(b for b in blocks if _form(b.text))
-    return _Text(f.path, document, kept, tuple(_form(b.text) for b in kept))
+    name = PurePosixPath(f.path).stem
+    title = kept[0].text if kept else ""
+    plan = document and not name.lower().startswith("readme") and is_plan_document(name, title)
+    return _Text(f.path, document, kept, tuple(_form(b.text) for b in kept), plan)
+
+
+def _telling_lines(text: _Text) -> list[frozenset[str]]:
+    return [frozenset().union(*pieces(b.text)) for b in text.blocks if b.status is Status.LIVE]
 
 
 def _site_block(line: str) -> Block:
@@ -355,7 +392,7 @@ def _place(text: _Text, wanted: str, at: int, end: int) -> Place:
     elif _is_thin(wanted) and wanted not in {form, _form(block.item), *form.split(BETWEEN)}:
         doubt = "its quote is very short"
     listed = text.document and bool(block.item) and status is Status.LIVE
-    return Place(text.path, block.text, status, listed, doubt)
+    return Place(text.path, block.text, status, listed, doubt, text.plan)
 
 
 def _is_thin(wanted: str) -> bool:

@@ -48,8 +48,10 @@ _LEAD: dict[Part, str] = {
 }
 PLANNED_LEAD = "Coming, not available yet:"  # the lines under it are the repository's words
 NOT_FOUND = "I could not find this in the project's documents or website."
-Why = Literal["unsourced", "planned", "perhaps", "missing", "secret"]
-_ASK_FOR = frozenset({"unsourced", "planned", "perhaps", "missing"})
+Why = Literal["unsourced", "planned", "perhaps", "missing", "thin", "secret"]
+_ASK_FOR = frozenset({"unsourced", "planned", "perhaps", "missing", "thin"})
+LEAST_DOES = 3  # things a brief names, when the texts tell of more
+PLAN_ONLY = "from a plan document: check that it is built"
 
 
 class BriefClaim(BaseModel):
@@ -107,6 +109,8 @@ def check_brief(given: object, sources: Sources, profile: RepoProfile | None) ->
     claims = (*kept, *planned)
     if not any(c.part == "what" for c in kept) and not any(f.where.startswith("brief.what") for f in faults):
         faults.append(Fault("brief.what", "missing"))
+    if len(does) < LEAST_DOES and sources.says_much:
+        faults.append(Fault("brief.does", "thin", (str(len(does)),)))
     names = tuple(p.name for p in sources.planned if not p.conflict)
     more = sources.more_planned + max(len(sources.planned) - len(planned), 0)
     notes = _notes(claims, faults, empty=sources.empty)
@@ -139,7 +143,8 @@ def tell(faults: Sequence[Fault]) -> str | None:
     if not asked:
         return None
     lines = [
-        f"{fault.where}: {_TELLS[fault.why]}{_named(fault.named)}."
+        f"{fault.where}: {_TELLS[fault.why].format(*fault.named)}"
+        f"{'' if fault.why == 'thin' else _named(fault.named)}."
         for fault in sorted(asked, key=lambda f: f.why == "perhaps")[:8]
     ]
     return (
@@ -154,6 +159,7 @@ _TELLS: dict[Why, str] = {
     "planned": "it says that this works, but it is only planned:",
     "perhaps": "it may speak of something that is only planned:",
     "missing": "it does not say what the product is",
+    "thin": "it names only {0} thing(s) it does; add what else the product texts say works, if they do",
     "secret": "it holds a key or password",
 }
 
@@ -180,7 +186,8 @@ def _claims(part: Part, given: object, sources: Sources) -> tuple[list[BriefClai
         if against.why is not None:
             faults.append(Fault(where, against.why, against.named))
         if against.why != "planned" and all(text.casefold() != c.text.casefold() for c in good):
-            doubts = [against.check, place.doubt, *sources.doubts(text, quote, place.line)]
+            plan = PLAN_ONLY if part in {"what", "does"} and sources.only_planned_in(text, place) else ""
+            doubts = [against.check, plan, place.doubt, *sources.doubts(text, quote, place.line)]
             check = plain_text("; ".join(d for d in doubts if d), MAX_CHECK)
             good.append(BriefClaim(part=part, text=text, file=place.path, quote=quote, check=check))
     return good, faults
@@ -200,7 +207,9 @@ def _against_plans(part: Part, text: str, quote: str, place: Place, sources: Sou
     if part != "problem" and (disagree := _conflicts(text, place, sources)):
         return _Against(check=disagree)
     said = {p.shown: p.name.said_in(text) for p in sources.planned}
-    works = tuple(name for name, how in said.items() if how == "works")
+    # The website's own mark on an item is sure enough for its words in any order ("follows up your guests").
+    sure = {p.shown for p in sources.planned if p.marked and part != "problem"}
+    works = tuple(name for name, how in said.items() if how == "works" or (how == "maybe" and name in sure))
     if part == "problem":  # it tells what people lack, so a planned thing may well be named in it
         return _Against("perhaps", works, f"it may be planned: {works[0]}") if works else _Against()
     if works:
@@ -235,7 +244,7 @@ def _conflicts(text: str, place: Place, sources: Sources) -> str:
             continue
         if planned.conflict:
             return planned.conflict
-        if place.listed and planned.name.words_in(place.line):
+        if place.listed and not planned.marked and planned.name.words_in(place.line):
             return f"{place.path}{BOTH}{planned.path} as planned"
     return ""
 
@@ -243,14 +252,10 @@ def _conflicts(text: str, place: Place, sources: Sources) -> str:
 def _planned(given: object, sources: Sources, does: Sequence[BriefClaim]) -> list[BriefClaim]:
     """What is planned: first what code found, then what the model read.
 
-    A thing the documents disagree on stands once: under what the product does if a claim names it
-    there, else here; marked in both places. What the model gives as planned and also as working stays
-    working.
+    A planned thing is always named here, whatever else is said of it. What the model gives as planned
+    and also as working stays working.
     """
-    found = [
-        _planned_claim(p) for p in sources.planned
-        if not any(d.check and p.name.said_in(d.text) != "no" for d in does)
-    ]  # fmt: skip
+    found = [_planned_claim(p) for p in sources.planned]
     for text, quote, cut in _pairs("planned", given):
         place = sources.find(quote, text, cut=cut)
         name, shown = PlannedName(text), safe_name(text)

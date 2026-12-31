@@ -81,6 +81,22 @@ _HEAD = re.compile(r"([^:\n]{1,40}):\s+(\S.*)", re.DOTALL)
 _ONE_SENTENCE = re.compile(r"[^.!?]*[.!?]*")
 
 
+# Documents that say what should be built, by a word in their name or title. Only words that mean little else:
+# "Plans" is what a price page is called, and "system requirements" are what a customer's computer needs.
+_PLAN_WORDS = re.compile(
+    r"(?<![^\W_])(?:brd|prd|srs|frd|rfc|(?<!system )(?<!system-)requirements?|specification|proposal"
+    r"|blueprint|roadmap|(?:project|product|build|business|implementation) plan|(?:statement|scope) of work"
+    r"|lastenheft|pflichtenheft|anforderung\w*|cahier des charges|exigences|requisitos|requisiti|vereisten"
+    r"|wymagania|gereksinim\w*|требовани\w*|متطلبات)(?![^\W_])|要件|要求仕様|需求|요구사항",
+    re.IGNORECASE,
+)
+
+
+def is_plan_document(name: str, title: str) -> bool:
+    """Whether a document says what should be built, told by its name or title; ``False`` when unsure."""
+    return any(_PLAN_WORDS.search(re.sub(r"[_-]+", " ", words)) is not None for words in (name, title))
+
+
 def without_markup(text: str) -> str:
     """The words a reader sees: no images, tags, link targets, footnotes, entities or emphasis signs."""
     text = _LINK.sub(r"\1", _IMAGE.sub(" ", _FOOTNOTE.sub("", _COMMENT.sub(" ", text))))
@@ -231,4 +247,4 @@ def _own_status(words: str, *, is_item: bool) -> tuple[Status | None, str]:
     return None, words
 
 
-__all__ = ["Block", "Status", "read_document", "said_status", "without_markup"]
+__all__ = ["Block", "Status", "is_plan_document", "read_document", "said_status", "without_markup"]
