@@ -1856,6 +1856,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The scout finished the {workspace} workspace in {duration_ms} ms: {entries} roles reviewed.",
         why="It read the repository, the local model answered, and code checked the answer.",
     ),
+    "scout_kept_first_answer": LogEvent(
+        "info",
+        what="The scout's answer for the {workspace} workspace was saved though its run was cut short.",
+        why="It had a usable answer and was asking the model to correct a part of it when the run ended.",
+    ),
     "scout_failed": LogEvent(
         "warning",
         what="The scout could not finish the {workspace} workspace (stage {stage}): {said}",

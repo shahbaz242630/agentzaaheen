@@ -14,7 +14,9 @@ the morning briefing reads. Inside it:
    starts, never kept while the run waits its turn;
 2. **thinking**: the model's answer, through the runner's checked model: code
    checks it (``core.llm_gateway.scout``); a refused answer goes back with the
-   reason, at most twice; then the run "needs a look";
+   reason, at most twice; then the run "needs a look". An answer with claims
+   that have no source, or that go against what code found, goes back once
+   (:class:`ScoutShape`); what is still wrong after that is left out;
 3. the checked advice is saved.
 
 Runs take turns (one model answer at a time on a CPU). A failure at any stage
@@ -44,11 +46,12 @@ from agentzaaheen.core.llm_gateway.scout import (
     REFUSAL_TELLS,
     SCOUT_TEMPERATURE,
     SCOUT_TOKENS,
+    ReadAnswer,
     RoleBrief,
     ScoutError,
     ScoutReport,
     answer_schema,
-    check_answer,
+    read_answer,
     scout_messages,
 )
 from agentzaaheen.core.policy import (
@@ -83,6 +86,8 @@ CRASHED = "scout.crashed"
 NOT_CONNECTED: Final = "scout.github_not_connected"
 # The workspace's GitHub connection now reads another repository than the one the run was started for.
 REPO_CHANGED: Final = "scout.repo_changed"
+# An answer sent back once for its claims. It never ends a run; the log says why there was a second try
+FAULTY_CLAIMS: Final = "scout.faulty_claims"
 # Reading and up to three answers on a server's CPU: the first takes 10 to 15 minutes, a retry less, as the
 # model still holds the prompt (F11: retries).
 SCOUT_BUDGET = Budget(steps=1 + MAX_RETRIES, tokens=(1 + MAX_RETRIES) * SCOUT_TOKENS, seconds=2700)
@@ -187,7 +192,10 @@ class LaptopScout:
         await asyncio.gather(*self._running, return_exceptions=True)
 
     async def close(self) -> None:
-        """Stop runs half way (the dashboard is stopping); the next ask closes them as interrupted."""
+        """Stop runs half way (the dashboard is stopping); one with a usable answer is saved with it.
+
+        The next ask closes the others as interrupted.
+        """
         for task in list(self._running):
             task.cancel()
         await self.wait()
@@ -199,6 +207,9 @@ class LaptopScout:
             async with self._turns:
                 runner = await self._runner()
                 report = await runner.run_system(workspace.workspace_id, work, run_id=run_id)
+        except asyncio.CancelledError:  # the dashboard stops: a usable answer is saved first
+            await self._saved(control, workspace, run_id, work)
+            raise
         except StoreError as exc:  # the runner's own reads (stop switches) could not be made
             await self._failed(control, workspace, run_id, work.stage, exc.code.value)
             return
@@ -213,6 +224,8 @@ class LaptopScout:
                 duration_ms=round((time.monotonic() - started) * 1000),
                 entries=work.entries,
             )
+            return
+        if await self._saved(control, workspace, run_id, work):  # its time ended while it was asked again
             return
         # Needs a look keeps the last refusal's code, so the screen says what was wrong with the answer.
         code = report.detail or report.code or CRASHED
@@ -258,6 +271,21 @@ class LaptopScout:
             return None
         return None if checked is None else checked.profile
 
+    async def _saved(
+        self, control: ScoutControl, workspace: WorkspaceRow, run_id: UUID, work: _ScoutWork
+    ) -> bool:
+        """Save the best answer of a run that did not end by itself; whether there was one to save."""
+        report = work.shape.best() if work.shape is not None else None
+        if report is None:
+            return False
+        try:
+            saved = await control.finish(workspace, run_id, report.model_dump(mode="json"))
+        except StoreError:
+            return False
+        if saved:
+            say(self._log, "scout_kept_first_answer", workspace=workspace.slug)
+        return saved
+
     async def _failed(
         self, control: ScoutControl, workspace: WorkspaceRow, run_id: UUID, stage: str, code: str
     ) -> None:
@@ -275,25 +303,68 @@ _ASKED: dict[ScoutVerdict, Asked] = {
 }
 
 
-class _ScoutShape:
-    """The scout's answer shape: the checked report, or a refusal the model is told about."""
+class ScoutShape:
+    """The scout's answer shape for one run: the checked report, or a refusal the model is told about.
+
+    An answer with faulty claims is sent back once, with each fault named. It is kept: when the next
+    answer is unusable, the first one stands, without its faulty claims; of two usable ones the better is
+    filled in from the other (:meth:`best`). So asking again never makes a run worse: also not when its
+    time ends or the dashboard stops meanwhile (``LaptopScout`` then saves the best answer). ``read``
+    holds every usable answer, for the repeatability check (``tools.scout_repeat``).
+    """
 
     def __init__(self, bundle: RepoBundle, profile: RepoProfile | None, roles: tuple[RoleBrief, ...]) -> None:
         self._bundle = bundle
         self._profile = profile
-        self._roles = roles
+        self.roles = roles
+        self._tries = 0
+        self.read: list[ReadAnswer] = []
 
     @property
     def schema(self) -> Mapping[str, object]:
         """The answer's JSON Schema, for a model server that can be held to it."""
-        return answer_schema(self._roles, self._bundle.paths)
+        return answer_schema(self.roles, self._bundle.paths, self._profile)
 
     def check(self, answer: str) -> ScoutReport:
-        """The report, checked by code; a :class:`ShapeRefusal` with our own words if it is unusable."""
+        """The report, checked by code; a :class:`ShapeRefusal` that says what to correct."""
+        self._tries += 1
         try:
-            return check_answer(answer, self._bundle, self._profile, self._roles)
+            found = read_answer(answer, self._bundle, self._profile, self.roles)
         except ScoutError as exc:
+            if (kept := self.best()) is not None:
+                return kept
             raise ShapeRefusal(exc.code, REFUSAL_TELLS.get(exc.code, "it did not pass the checks.")) from None
+        self.read.append(found)
+        if found.tell is not None and len(self.read) == 1 and self._tries <= MAX_RETRIES:
+            raise ShapeRefusal(FAULTY_CLAIMS, found.tell)
+        return self.best() or found.report
+
+    def best(self) -> ScoutReport | None:
+        """The answer that says most of the project, the newest of equals; ``None`` if none was usable.
+
+        What it lacks and the other answer found is filled in: every claim of both was checked.
+        """
+        if not self.read:
+            return None
+        chosen = max(reversed(self.read), key=lambda r: r.worth)
+        return chosen.with_help_of(next((r for r in self.read if r is not chosen), chosen))
+
+
+async def ask_scout(
+    model: CheckedModel, bundle: RepoBundle, profile: RepoProfile | None, shape: ScoutShape
+) -> ScoutReport:
+    """The model's checked advice on one repository: the same call for a real run and for a dry one."""
+    try:
+        return await model.answer(
+            scout_messages(bundle, profile, shape.roles),
+            shape,
+            max_tokens=SCOUT_TOKENS,
+            temperature=SCOUT_TEMPERATURE,
+        )
+    except SourceError:
+        if (kept := shape.best()) is not None:  # the model went away while it was asked again
+            return kept
+        raise
 
 
 class _ScoutWork:
@@ -314,6 +385,7 @@ class _ScoutWork:
         self._repo = repo
         self.stage = "reading"
         self.entries = 0
+        self.shape: ScoutShape | None = None  # once the model is asked: it holds every usable answer
 
     async def run(self, ticket: RunTicket) -> AgentResult:
         """Read, think (answers checked by the runner), save the checked advice."""
@@ -325,13 +397,9 @@ class _ScoutWork:
             self.stage = "thinking"
             await self._control.stage(self._workspace, self._run_id, "thinking", branch=bundle.branch)
             roles = self._scout.roles
+            self.shape = ScoutShape(bundle, profile, roles)
             with self._scout.thinking(self._run_id, ticket.model):
-                report = await ticket.model.answer(
-                    scout_messages(bundle, profile, roles),
-                    _ScoutShape(bundle, profile, roles),
-                    max_tokens=SCOUT_TOKENS,
-                    temperature=SCOUT_TEMPERATURE,
-                )
+                report = await ask_scout(ticket.model, bundle, profile, self.shape)
             self.stage = "checking"
             await self._control.stage(self._workspace, self._run_id, "checking")
             await self._control.finish(self._workspace, self._run_id, report.model_dump(mode="json"))

@@ -77,7 +77,7 @@ class Control:
 
     async def approve(self, *args: Any, **who: Any) -> SetupVerdict:
         self.calls.append((args, who))
-        self.kept = ProjectSetup("A shop.", ("README.md",), "user:x", NOW, NOW)
+        self.kept = ProjectSetup("A shop.", ("README.md",), "user:x", NOW, NOW, ("Maps",))
         return self.verdict
 
 
@@ -125,7 +125,13 @@ def test_approving_goes_through_whole_and_the_documents_are_read_at_once() -> No
     assert (free[:3], len(free)) == (["20:00", "20:20", "20:40"], 40)  # nothing else starts on this install
     assert shown == {
         "connected": True,
-        "approved": {"brief": "A shop.", "documents": ["README.md"], "set_at": "2026-12-18T09:00:00Z"},
+        "approved": {
+            "brief": "A shop.",
+            "documents": ["README.md"],
+            "planned": ["Maps"],
+            "unclear": [],
+            "set_at": "2026-12-18T09:00:00Z",
+        },
         "may_approve": True,
         "may_board": True,
         "claude_key": True,
@@ -248,3 +254,14 @@ def test_who_cannot_approve_learns_nothing_of_other_projects_starts(who: Princip
 )
 def test_what_a_role_cannot_work_without(tools: set[str], need: str | None) -> None:
     assert need_of(frozenset(tools)) == need
+
+
+def test_what_may_not_work_goes_through_as_its_own_lists() -> None:
+    control = Control()
+    sent = SETUP | {"planned": ["Maps"], "unclear": ["Answers calls"]}
+    done = client(control).put(URL, json={"setup": sent, "credential": {"id": "x"}}, headers=OURS)
+    assert done.status_code == 200
+    (_workspace, wanted, _credential), _who = control.calls[0]
+    assert (wanted.planned, wanted.unclear) == (("Maps",), ("Answers calls",))
+    too_many = SETUP | {"unclear": ["x"] * 13}
+    assert client(control).put(URL, json={"setup": too_many}, headers=OURS).status_code == 422

@@ -298,3 +298,60 @@ describe("the services a project uses", () => {
     expect(screen.queryByText("Paddle")).not.toBeInTheDocument();
   });
 });
+
+describe("where the draft's sentences come from", () => {
+  const claim = (text: string, check = "") => ({ part: "does" as const, text, file: "README.md", quote: `words on ${text}`, check });
+
+  it("shows the ones to check at once, with why and the quote, and the rest behind one click", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show({ claims: [claim("Plans meals"), claim("Holds 40 recipes", "no text of the project holds 40")] });
+    const doubtful = within(await screen.findByRole("list", { name: "Sentences to check" }));
+    expect(doubtful.getAllByRole("listitem")).toHaveLength(1);
+    expect(doubtful.getByText("What it does: Holds 40 recipes")).toBeVisible();
+    expect(doubtful.getByText("Check this: no text of the project holds 40")).toBeVisible();
+    expect(doubtful.getByText(/words on Holds 40 recipes/)).toHaveTextContent("(README.md)");
+    expect(screen.getByText("What it does: Plans meals")).not.toBeVisible();
+    await userEvent.click(screen.getByText("Where the other sentences come from (1)"));
+    expect(screen.getByText("What it does: Plans meals")).toBeVisible();
+  });
+
+  it("shows nothing for advice saved before claims had sources", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show();
+    await screen.findByLabelText("Project brief");
+    expect(screen.queryByText(/Where the other sentences/)).toBeNull();
+    expect(screen.queryByText(/Check these/)).toBeNull();
+  });
+});
+
+describe("what may not work yet", () => {
+  const claim = { part: "unclear" as const, text: "Answers calls", file: "page.tsx", quote: "answers your calls", check: 'may be planned: page.tsx says "[planned] Phone desk"' };
+
+  it("stands apart from the brief, can be settled there, and is sent as its own lists", async () => {
+    const fetch = serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    show({ agents: [], planned: ["Phone desk", "Maps"], unclear: ["Answers calls"], claims: [claim] });
+    expect(await screen.findByLabelText("Coming, not available yet")).toHaveValue("Phone desk\nMaps");
+    const doubtful = screen.getByLabelText("Not clear if it works yet");
+    expect(doubtful).toHaveValue("Answers calls");
+    expect(screen.getByText("Not clear if it works yet: Answers calls")).toBeVisible();
+    expect(screen.getByText(/says "\[planned\] Phone desk"/)).toBeVisible();
+    await userEvent.type(doubtful, "\n\n  Sends texts ");
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    await waitFor(() => {
+      expect(sent(fetch)).toMatchObject({ setup: { planned: ["Phone desk", "Maps"], unclear: ["Answers calls", "Sends texts"] } });
+    });
+  });
+
+  it("keeps the approved lists, and says that the notes belong to the newer draft", async () => {
+    const approved = { brief: "Old words.", documents: [], planned: ["Maps"], set_at: "2026-12-18T09:00:00Z" };
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, approved }] });
+    show({ planned: ["Phone desk"], unclear: ["Answers calls"], claims: [claim] });
+    expect(await screen.findByLabelText("Coming, not available yet")).toHaveValue("Maps");
+    expect(screen.getByLabelText("Not clear if it works yet")).toHaveValue("");
+    expect(screen.getByText(/These notes belong to the scout's new draft/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Use the scout's new draft" }));
+    expect(screen.getByLabelText("Coming, not available yet")).toHaveValue("Phone desk");
+    expect(screen.getByLabelText("Not clear if it works yet")).toHaveValue("Answers calls");
+    expect(screen.queryByText(/These notes belong to/)).toBeNull();
+  });
+});

@@ -157,7 +157,7 @@ from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
-from agentzaaheen.core.runner.brief import brief_text
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_text
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
@@ -1202,7 +1202,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     board: Sequence[BoardMessage] = (),
     seat: BoardSeat = SYSTEM_SEAT,
     *,
-    brief: str = "",
+    brief: str | ProjectBrief = "",
     handed: Handed | None = None,
     lessons: Sequence[LessonLine] = (),
     today: datetime | None = None,
@@ -1312,7 +1312,7 @@ class ToolLoopWork:
     task: str
     tools: frozenset[str] = frozenset()  # its own tools; the given custom tools come through the door
     budget: Budget = LOOP_BUDGET
-    brief: str = field(default="", repr=False)  # its own project's brief, read by the ask: words only
+    brief: str | ProjectBrief = field(default="", repr=False)  # its own project's, read by the ask
     handed: Handed | None = None  # a chain step: the previous step's result (ADR-049 slice b)
     product: str = ""  # the tenant's own product name (white label); "" says "this team"
     # Its own schedule woke it, so nobody waits for its answer: a finding it said lately is not saved again.

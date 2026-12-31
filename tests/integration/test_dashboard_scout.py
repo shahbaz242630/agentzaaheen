@@ -24,7 +24,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.scout import Asked, scout_view
-from agentzaaheen.core.policy import AgentControl, ScoutControl, ScoutVerdict
+from agentzaaheen.core.policy import AgentControl, Budget, ScoutControl, ScoutVerdict
 from agentzaaheen.core.registry.roles import RoleLibrary, RolePack
 from agentzaaheen.core.runner import AgentFailedError, Runner, system_agent_id
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
@@ -61,7 +61,7 @@ LIBRARY = RoleLibrary(
 )
 GOOD = json.dumps(
     {
-        "summary": "A shop.",
+        "brief": {"what": [{"quote": "Shop", "text": "A shop."}]},
         "roles": [
             {"role": "monitoring", "sign": "code", "reason": "It has CI."},
             {"role": "marketing", "sign": "used", "reason": "README says so."},
@@ -504,6 +504,63 @@ def test_three_refused_answers_mean_needs_a_look_never_a_guess(test_db: ScratchD
     assert (only(control)["state"], only(control)["reason"]) == ("failed", "scout.not_json")
     assert "result" not in only(control)
     assert asyncio.run(_run_rows(test_db.app_url)) == [("could_not_run", "run.needs_a_look", 3)]
+
+
+FAULTY = GOOD.replace('"brief": {', '"brief": {"who": [{"quote": "never said here", "text": "Everyone."}], ')
+
+
+class SlowSecond(Model):
+    """Answers at once, with a claim that has no source; when it is asked again it never answers."""
+
+    def __init__(self) -> None:
+        super().__init__(FAULTY)
+        self.asked_again = asyncio.Event()
+
+    async def chat(
+        self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+    ) -> str:
+        if self.sent:
+            self.asked_again.set()
+            await asyncio.sleep(3600)
+        return await super().chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+
+def test_a_usable_answer_is_saved_when_the_time_ends_while_the_model_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("tools.dashboard_scout._ScoutWork.budget", Budget(steps=3, tokens=9000, seconds=2))
+    control = Control()
+    ask_and_wait(scout(control, SlowSecond()))
+    assert only(control)["state"] == "done"
+    assert only(control)["result"]["summary"] == "A shop."
+    assert "scout_kept_first_answer" in capsys.readouterr().err
+
+
+def test_a_usable_answer_is_saved_when_the_dashboard_stops() -> None:
+    control, model = Control(), SlowSecond()
+    lab = scout(control, model)
+
+    async def body() -> None:
+        async with lab.open(model) as laptop:
+            await laptop.ask(SHOP)
+            await model.asked_again.wait()
+            await laptop.close()
+
+    asyncio.run(body())
+    assert (only(control)["state"], only(control)["result"]["summary"]) == ("done", "A shop.")
+
+
+def test_a_run_with_no_usable_answer_still_fails_when_its_time_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tools.dashboard_scout._ScoutWork.budget", Budget(steps=3, tokens=9000, seconds=1))
+
+    class Never(Model):
+        async def chat(self, *_: object, **__: object) -> str:
+            await asyncio.sleep(3600)
+            return ""
+
+    control = Control()
+    ask_and_wait(scout(control, Never()))
+    assert (only(control)["state"], only(control)["reason"]) == ("failed", "run.time_budget")
 
 
 def test_a_stop_switch_stops_the_scout_and_the_screen_says_why(test_db: ScratchDb) -> None:

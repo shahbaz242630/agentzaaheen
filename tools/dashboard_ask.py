@@ -79,6 +79,7 @@ from agentzaaheen.core.runner import (
     started_text,
 )
 from agentzaaheen.core.runner.agent_results import AgentResultReviewer, AgentResults
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.chain_review import agent_schedule_actor, nobody_waits
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
@@ -157,7 +158,7 @@ class LaptopAsk:
         clock: Callable[[], datetime],
         workspace_tools: WorkspaceTools | None = None,
         briefs: Callable[[str], str] | None = None,
-        approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
+        approved_brief: Callable[[WorkspaceRow], Awaitable[ProjectBrief | None]] | None = None,
         workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
         phone: Phone | None = None,
         chains: ChainData | None = None,
@@ -362,7 +363,7 @@ class LaptopAsk:
         await self._work(workspace, tasks, task)
         return True
 
-    async def _brief(self, workspace: WorkspaceRow) -> str:
+    async def _brief(self, workspace: WorkspaceRow) -> str | ProjectBrief:
         """The brief of the workspace asked in, never another's: the approved one, else its file's."""
         approved = None if self._approved_brief is None else await self._approved_brief(workspace)
         if approved is not None:

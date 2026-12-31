@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -43,6 +43,8 @@ from agentzaaheen.core.policy import Role
 from agentzaaheen.core.policy.project_setup import (
     MAX_AGENTS,
     MAX_BRIEF,
+    MAX_THING,
+    MAX_THINGS,
     SetupControl,
     SetupVerdict,
     WantedAgent,
@@ -54,6 +56,7 @@ from agentzaaheen.core.sdk import MAX_DOCUMENTS
 from agentzaaheen.core.sdk.revenue import REVENUE_READ
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
+Thing = Annotated[str, Field(max_length=MAX_THING)]
 Need = Literal["mailbox", "payments"]  # what a role cannot do its job without
 _ANYWHERE = frozenset({FINDINGS_READ, FOLDER_SEARCH})  # help with a job, but are never the job itself
 
@@ -94,13 +97,18 @@ class SetupIn(_View):
     agents: tuple[SetupAgentIn, ...] = Field(max_length=MAX_AGENTS)  # none: those it has stay as they are
     cap_minor: int = Field(ge=1)
     board: bool
+    # What may not work, one thing each: agents read these marked untrusted, whoever edited them.
+    planned: tuple[Thing, ...] = Field(default=(), max_length=MAX_THINGS)
+    unclear: tuple[Thing, ...] = Field(default=(), max_length=MAX_THINGS)
 
     def wanted(self) -> WantedSetup:
         """The same, for the rules."""
         agents = tuple(
             WantedAgent(a.role_id, None if a.schedule is None else a.schedule.wanted()) for a in self.agents
         )
-        return WantedSetup(self.brief, self.documents, agents, self.cap_minor, self.board)
+        return WantedSetup(
+            self.brief, self.documents, agents, self.cap_minor, self.board, self.planned, self.unclear
+        )
 
 
 class SetupOptionsIn(_View):
@@ -120,6 +128,8 @@ class ApprovedSetupOut(_View):
 
     brief: str
     documents: tuple[str, ...]
+    planned: tuple[str, ...] = ()
+    unclear: tuple[str, ...] = ()
     set_at: AwareDatetime
 
 
@@ -200,7 +210,13 @@ class DashboardSetup:
             connected=True,
             approved=None
             if kept is None
-            else ApprovedSetupOut(brief=kept.brief, documents=kept.documents, set_at=kept.set_at),
+            else ApprovedSetupOut(
+                brief=kept.brief,
+                documents=kept.documents,
+                planned=kept.planned,
+                unclear=kept.unclear,
+                set_at=kept.set_at,
+            ),
             may_approve=may_approve,
             may_board=control.may(role, board=True),
             claude_key=await control.claude_key(),

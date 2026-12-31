@@ -22,6 +22,7 @@ from uuid import UUID
 from agentzaaheen.core.api.project_setup import Around, Need, need_of
 from agentzaaheen.core.policy.project_setup import SetupControl
 from agentzaaheen.core.registry.roles import RoleLibrary
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.scheduler.start_times import Start, chain_starts
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
@@ -84,10 +85,10 @@ class LaptopSetups:
             say(self._log, "project_setup_unread", workspace=workspace.slug, code=exc.code.value)
             raise
 
-    async def brief(self, workspace: WorkspaceRow) -> str | None:
+    async def brief(self, workspace: WorkspaceRow) -> ProjectBrief | None:
         """The approved brief, or ``None`` when no setup was approved."""
         kept = await self._approved(workspace)
-        return None if kept is None else kept.brief
+        return None if kept is None else ProjectBrief(kept.brief, kept.planned, kept.unclear)
 
     async def documents(self, workspace: WorkspaceRow) -> tuple[str, ...] | None:
         """The approved documents (maybe none), or ``None`` when no setup was approved."""
