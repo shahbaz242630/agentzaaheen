@@ -562,7 +562,7 @@ def test_a_page_connections_card_and_watch_take_in_its_state_between_full_reads(
     assert [e.text for e in card.entries] == ["The Supabase project is paused"]
 
 
-def test_from_the_pause_to_the_phone_is_about_a_minute(tmp_path: Path) -> None:
+def test_from_the_pause_to_the_phone_is_under_a_minute(tmp_path: Path) -> None:
     app = App(Outside(), tmp_path)
     app.now += timedelta(seconds=1)
     app.outside.status["acme"] = "INACTIVE"  # a second after a read: the longest wait there is
@@ -574,7 +574,7 @@ def test_from_the_pause_to_the_phone_is_about_a_minute(tmp_path: Path) -> None:
             app.reread_now()
         if seconds % LOOK_EVERY_S == 0:
             asyncio.run(app.backends.round())
-    assert seconds <= TICK.total_seconds() + LOOK_EVERY_S
+    assert seconds <= TICK.total_seconds() + LOOK_EVERY_S < 60
 
 
 def test_reads_that_simply_stopped_are_unread_but_a_woken_machine_is_given_time() -> None:

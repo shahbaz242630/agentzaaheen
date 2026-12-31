@@ -96,7 +96,7 @@ READ_PASSED = "probe.read_passed"
 READ_UNEXPECTED = "probe.read_unexpected"
 FAIL_AFTER = 3  # failed reads in a row before a connection is marked failing
 RECONCILE_EVERY = timedelta(seconds=60)
-STATE_EVERY = timedelta(minutes=1)  # how often only a backend's state is read, between full reads
+STATE_EVERY = timedelta(seconds=45)  # how often only a backend's state is read: a pause is told in a minute
 # For a connection whose state is read often: one read may take this long, so one that hangs never holds up
 # the next for longer.
 READ_LIMIT_S = 45.0

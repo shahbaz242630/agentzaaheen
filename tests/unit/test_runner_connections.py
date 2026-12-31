@@ -1094,8 +1094,8 @@ class Backend(Connector):
         return CardRecipe(card_id="supabase", title="Backend", source_label="Supabase")
 
 
-def _minutes(backend: Backend) -> list[tuple[str, int]]:
-    return [(what, int((at - NOW) / timedelta(minutes=1))) for what, at in backend.asked]
+def _seconds(backend: Backend) -> list[tuple[str, int]]:
+    return [(what, int((at - NOW).total_seconds())) for what, at in backend.asked]
 
 
 def _watched(backend: Backend, rounds: int, monkeypatch: pytest.MonkeyPatch) -> tuple[Said, HeldRead]:
@@ -1123,11 +1123,13 @@ def _watched(backend: Backend, rounds: int, monkeypatch: pytest.MonkeyPatch) -> 
     return said, held[0]
 
 
-def test_a_backends_state_is_read_each_minute_between_full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_backends_state_is_read_every_45_seconds_between_full_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     backend = Backend()
-    _, held = _watched(backend, 6, monkeypatch)
-    assert _minutes(backend)[:-2] == [
-        ("full", 0), ("state", 1), ("state", 2), ("state", 3), ("state", 4), ("full", 5), ("state", 6),
+    _, held = _watched(backend, 8, monkeypatch)
+    assert _seconds(backend)[:-2] == [
+        ("full", 0), *(("state", 45 * n) for n in range(1, 7)), ("full", 300), ("state", 345),
     ]  # fmt: skip
     assert held.backend is not None
     assert held.backend.state is ProjectState.PAUSED  # the full read said healthy, the state since then not
@@ -1138,21 +1140,21 @@ def test_a_state_that_cannot_be_read_costs_nothing_and_is_asked_again(
 ) -> None:
     backend = Backend([SourceError(SourceErrorCode.UNAVAILABLE, "down"), RuntimeError("odd")])
     said, held = _watched(backend, 3, monkeypatch)
-    assert _minutes(backend)[:4] == [("full", 0), ("state", 1), ("state", 2), ("state", 3)]
+    assert _seconds(backend)[:4] == [("full", 0), ("state", 45), ("state", 90), ("state", 135)]
     assert said.names().count("connector_state_unread") == 2
     assert held.failures == 0
 
 
 def test_too_many_requests_pauses_every_read_and_longer_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
     slow = SourceError(SourceErrorCode.RATE_LIMITED, "slow down")
-    backend = Backend([None, None, None, slow])  # at minute 4, just before the next full read
-    said, _ = _watched(backend, 5, monkeypatch)
-    assert _minutes(backend)[4:6] == [("state", 4), ("full", 5)]
+    backend = Backend([*[None] * 5, slow])  # at 270 s, just before the full read due at 300
+    said, _ = _watched(backend, 7, monkeypatch)
+    assert _seconds(backend)[6:8] == [("state", 270), ("full", 330)]  # it waits for the pause to end
     assert [fields["delay_s"] for name, fields in said.lines if name == "connector_slowed"] == [60]
     backend = Backend([slow, slow, slow])
     said, _ = _watched(backend, 4, monkeypatch)
-    assert _minutes(backend)[:4] == [("full", 0), ("state", 1), ("state", 2), ("state", 4)]
-    assert _minutes(backend)[4] == ("full", 8)  # due at 5, but the third pause lasts until 8
+    assert _seconds(backend)[:4] == [("full", 0), ("state", 45), ("state", 105), ("state", 225)]
+    assert _seconds(backend)[4] == ("full", 465)  # due at 300, but the third pause lasts until 465
     assert [fields["delay_s"] for name, fields in said.lines if name == "connector_slowed"] == [60, 120, 240]
 
 
