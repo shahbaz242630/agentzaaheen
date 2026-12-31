@@ -168,7 +168,7 @@ _TELLS: dict[Why, str] = {
     "unsourced": "the quote is not in the product texts word for word",
     "missing": "it does not say what the product is, apart from things that are only planned",
     "thin": "it names only {0} thing(s) it does; add what else the product texts say works, if they do",
-    "secret": "it holds a key or password",
+    "secret": "it holds a key or password",  # nosec B105  # words for the owner, not a password
 }
 
 
@@ -329,7 +329,7 @@ def _notes(
         return ("The scout read no document or website text that says what this project is.",)
     said = {
         "unsourced": "had no source in the project's own texts and were left out",
-        "secret": "held something that looks like a key or password and were left out",
+        "secret": "held what looks like a key or password and were left out",  # nosec B105  # words, not one
     }
     notes = [
         f"{n} claim(s) {words}." for why, words in said.items() if (n := sum(f.why == why for f in faults))
