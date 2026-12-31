@@ -64,26 +64,6 @@ def make_sheet(found: Gathered, holds_customer: Callable[[str], bool]) -> FactSh
     return FactSheet(project=found.project, day=found.day, made_at=found.now, facts=_fitting(facts))
 
 
-def knows_less(new: FactSheet, old: FactSheet) -> bool:
-    """Whether ``new`` only lost something ``old`` had: more is not known, and it brings no news.
-
-    News is anything known now about what changed or how the project stands that ``old`` did not say. So a
-    new problem always counts, however much else could not be read.
-    """
-
-    def lost(sheet: FactSheet) -> int:
-        return sum(fact.state in {FactState.UNKNOWN, FactState.STALE} for fact in sheet.facts)
-
-    def told(sheet: FactSheet) -> set[tuple[str, str]]:
-        return {
-            (fact.id, fact.says)
-            for fact in sheet.facts
-            if fact.state is FactState.KNOWN and fact.section in {Section.CHANGES, Section.HEALTH}
-        }
-
-    return lost(new) > lost(old) and told(new) <= told(old)
-
-
 def _names_fact(listed: bool | None) -> tuple[Fact, ...]:
     """Why no one's words are on the sheet, when the list of customers' names cannot be checked."""
     if listed:
@@ -123,4 +103,4 @@ def _fitting(facts: Sequence[Fact]) -> tuple[Fact, ...]:
     return tuple(fitting)
 
 
-__all__ = ["Gathered", "knows_less", "make_sheet"]
+__all__ = ["Gathered", "make_sheet"]

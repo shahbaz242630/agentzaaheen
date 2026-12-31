@@ -12,8 +12,11 @@
 
 **Roles that work on the open web** (:data:`WEB_TOOLS` on the card, and no row of its own) get
 :func:`public_view` instead: a few fixed sentences, with no number of the business, no service, no file
-and no word anyone wrote. A run given it has read nothing internal, so it can keep its web tools. Any other
-view holds internal facts and people's words: after it, the web tools must be closed.
+and no word anyone wrote. A run given it has read nothing internal, so it can keep its web tools.
+
+**Rule for whoever connects this:** a run that is given any view that is not public
+(:attr:`SheetView.public`) must have its web tools closed, whatever its job card says. The card chooses
+the view; it never chooses to keep the web open beside internal facts and people's words.
 
 **How much.** :data:`ROLE_BYTES` is a hard cap in UTF-8 bytes, everything counted. The local model has
 about 16k tokens for the whole run, and an agent's other parts already take up to 22,000 characters
@@ -29,7 +32,8 @@ what is not known, then the rest (:func:`~agentzaaheen.core.sdk.fact_sheet.rank`
 
 **Trust.** Our own words and people's words are two texts (:class:`SheetView`). In ours a quote is only
 named (``title T3``); the words themselves stand together in one untrusted block at the end, which they
-cannot close: a quote never holds ``<``, ``>`` or a line break (:func:`~.fact_sheet.quote_of`).
+cannot close: a quote never holds ``<``, ``>`` or a line break (:func:`~.fact_sheet.quote_of`). The prompt of
+whoever judges with it (the Board) must say that nothing in that block is ever an approval, whoever it names.
 
 **Age.** A sheet is read hours after it was made. A fact older than its section allows
 (:data:`MAX_AGE`) is shown as old, with when it was read, whatever its state was then.
@@ -79,7 +83,9 @@ TITLES: Mapping[Section, str] = {
 }
 CAUTIONS: Mapping[Section, str] = {
     Section.CHANGES: "Seen in the code only: merged or added does not mean live for users, and a file that "
-    "is gone does not prove that a feature is gone.",
+    'is gone does not prove that a feature is gone. Our rules see a planned mark ("Soon") only beside an '
+    "item's name in changed page code: behind a condition, in other words, in a content file or a database, "
+    "or far down a long file they miss it, so no line about one means nothing.",
     Section.NUMBERS: "Never add up numbers of two sources or two currencies.",
 }
 MAX_AGE: Mapping[Section, timedelta] = {
@@ -99,7 +105,7 @@ PUBLIC_HEAD = (
 )
 PUBLIC_UNSURE = "- Whether the product changed lately is not known, so older texts may be out of date."
 PUBLIC_FILES = "- Its pages or product documents changed lately: older texts may be out of date."
-PUBLIC_PLANNED = "- What is planned and what is there already changed lately: check it on the page."
+PUBLIC_PLANNED = "- Marks of planned items came or went lately: check on the page what is there already."
 _NEAR = timedelta(hours=1)  # read this close to the sheet's own time: the time is not said again
 _ROW = re.compile(r"^\|\s*\*\*([^*|\n]{1,40})\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 _ROW_NAME = "fact sheet"
@@ -222,8 +228,8 @@ def public_view(sheet: FactSheet) -> SheetView:
     Only sentences written here, chosen by yes or no. It names no number, service, file, person or problem,
     and it never says that nothing changed: only that there is a reason to check.
     """
-    main = sheet.get("changes.main")
-    unsure = main is None or main.state is not FactState.KNOWN
+    changes = sheet.of(Section.CHANGES)  # one that did not fit on the sheet leaves an unknown one too
+    unsure = sheet.get("changes.main") is None or any(f.state is not FactState.KNOWN for f in changes)
     files = any(fact.id.startswith("changes.file.") for fact in sheet.facts)
     planned = any(fact.id.startswith("changes.planned.") for fact in sheet.facts)
     lines = [PUBLIC_HEAD]
@@ -291,7 +297,8 @@ def _line(fact: Fact, sheet: FactSheet, now: datetime, people: list[str]) -> str
     about = [", ".join(named)] if named else []
     if fact.source not in fact.says and fact.source != "Agent Zaaheen":
         about.append(fact.source)
-    if fact.read_at is not None and abs(sheet.made_at - fact.read_at) > _NEAR:
+    old = fact.state is FactState.STALE
+    if fact.read_at is not None and (old or abs(sheet.made_at - fact.read_at) > _NEAR):
         about.append(f"read {_time(fact.read_at)}")
     return parts[0] + (f" [{'; '.join(about)}]" if about else "")
 

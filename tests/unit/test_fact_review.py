@@ -92,7 +92,7 @@ def test_4_a_planned_item_in_a_shared_component_counts() -> None:
     world.push({part: f"export const Plans = () => <section>{LIVE}</section>"}, "Live")
     said = [t for n, t in told(look(world, base)).items() if n.startswith("changes.planned.")]
     assert len(said) == 1
-    assert "no longer marked as planned" in said[0]
+    assert "no longer see the planned mark" in said[0]
 
 
 def test_4_a_planned_item_goes_with_its_deleted_page() -> None:

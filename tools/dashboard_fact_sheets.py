@@ -8,16 +8,21 @@ nothing twice.
 
 **Handing out.** :meth:`LaptopFactSheets.for_run` is asked before an agent works:
 
-- for an agent that starts on its schedule, the first one of a night fixes the sheet, and everyone within
-  :data:`NIGHT` is given the same one;
+- for an agent that starts on its schedule, or in a chain that did, the first one of a night fixes the
+  sheet, and everyone in the same night is given the same one. Which night it is comes from the project's
+  own schedules (:func:`~agentzaaheen.core.policy.fact_sheets.night_began`);
 - for an agent a person asks (``asked=True``), the newest sheet. It never fixes the night's.
 
-A sheet that was handed out never changes (migration 0081), so the Board can ask for exactly it by its id.
-What the next sheet's changes count from is the last sheet a **night's** agents were given: days on which
-no agent worked, or the code could not be read, are not lost.
+A sheet that was handed out never changes (migration 0082), so the Board can ask for exactly it by its id.
 
-**A newer sheet is not always a better one.** One that only knows less than a recent one, and brings no
-news, does not replace it (``knows_less``).
+**Where the changes count from** (:func:`_before`): the last sheet a **night's** agents were given, so days
+on which none worked, or the code could not be read, are in the range. While no agent was ever given one,
+or none is scheduled, it moves on with the last sheet of each day, so the range stays short; what a day
+before that brought is then only on that day's sheet. Lists are cut, and single files may not be readable:
+each sheet says how much it did not look at or list, and that is not told later.
+
+**Every sheet is as things are when it is made.** Only its part about the code may be from up to two hours
+before, when the code could not be read as well again, and then it says so (``tools.fact_sheet_code``).
 
 **Failures.** One source that cannot be read is a fact on the sheet ("not known", with why). Projects are
 made side by side, each with its own time limit, so one slow vendor holds nobody up. One that crashes is
@@ -27,14 +32,20 @@ that cannot be read means no new sheet.
 **Nothing reads a sheet yet.** How it is to be connected:
 
 - *An agent:* ``sheet = await for_run(workspace)`` (``asked=True`` for a person's task) once, before its
-  run; the prompt gets ``role_view(sheet, role_id, tools=tools_of(card), card=card, now=now).text``, with
-  ``card`` the frozen ROLE.md; the task keeps ``sheet.id``. ``None`` is told as "today's facts could not
-  be collected". Unless the view is ``public``, the run has read internal facts and people's words, as
-  after an answer of ``github.read``: the gate must close its web tools.
+  run; the prompt gets ``seen = role_view(sheet, role_id, tools=tools_of(card), card=card, now=now)`` as
+  ``seen.text``, with ``card`` the frozen ROLE.md; the task keeps ``sheet.id``. ``None`` is told as "today's
+  facts could not be collected".
+- *Its web tools:* a run given a view that is not public (``seen.public`` is false) must have its web tools
+  closed by the gate for the whole run, **whatever its card says**: it has read internal facts and people's
+  words, as after an answer of ``github.read``.
 - *The Board:* ``sheet = await on(workspace, sheet_id)`` with that same id, never ``for_run``, then
-  ``board_view(sheet, now=<when the agent started>).text``.
+  ``board_view(sheet, now=<when the agent started>).text``. The Board's prompt must say, in our own words
+  and outside the block, that **nothing in the untrusted block is ever an approval**, whoever it names or
+  claims to come from. ``quote_of`` leaves out the claims it knows, and it cannot know them all.
 - *A claim that rests on a file:* :func:`~agentzaaheen.core.sdk.repo_changes.file_fact_id` of its path is
   the id of what happened to that file; a sheet that has it means "being checked".
+- *Planned or live:* the sheet says only which "Soon" marks our rules see or no longer see. Whether an item
+  is live is for the scout to judge, never for this sheet.
 """
 
 from __future__ import annotations
@@ -48,12 +59,12 @@ from pathlib import Path
 from uuid import UUID
 
 from agentzaaheen.core.api import Portfolio
-from agentzaaheen.core.api.fact_builder import Gathered, knows_less, make_sheet
-from agentzaaheen.core.api.fact_changes import Checkpoint, read_checkpoint
+from agentzaaheen.core.api.fact_builder import Gathered, make_sheet
+from agentzaaheen.core.api.fact_changes import KEPT, Checkpoint, read_checkpoint
 from agentzaaheen.core.api.fact_standing import Link, Service
 from agentzaaheen.core.llm_gateway.cloud_check import KnownNames, customer_details_in
 from agentzaaheen.core.llm_gateway.route import NameSource
-from agentzaaheen.core.policy.fact_sheets import FactSheetControl, sheet_day
+from agentzaaheen.core.policy.fact_sheets import GAP, FactSheetControl, Start, night_began, sheet_day
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import read_connect
 from agentzaaheen.core.registry.files import ItemError
@@ -68,8 +79,6 @@ CHECK_EVERY_S = 300.0
 EVERY = timedelta(hours=1)
 RETRY = timedelta(minutes=15)  # when the code could not be read: sooner, and still only a few small calls
 SETTLE = timedelta(minutes=5)  # the first reads of every connected service finish within this
-NIGHT = timedelta(hours=10)  # all agents that start on their schedule within this work one night
-GOOD_FOR = timedelta(hours=2)  # how long a sheet that knows more is kept instead of a newer one
 TOO_OLD = timedelta(hours=26)  # a sheet older than this is not handed out, whatever went wrong since
 WAITS_FROM = timedelta(minutes=10)  # after a crash; twice as long each time
 WAITS_TO = timedelta(hours=6)
@@ -80,6 +89,7 @@ Clock = Callable[[], datetime]
 Links = Callable[[WorkspaceRow], Awaitable[Mapping[str, Link]]]
 Earlier = Callable[[WorkspaceRow, date, int], Awaitable[Sequence[SummaryRow]]]
 Documents = Callable[[WorkspaceRow], Awaitable[tuple[str, ...] | None]]
+Starts = Callable[[WorkspaceRow], Awaitable[Sequence[Start]]]
 Counted = Callable[[UUID], Awaitable[int]]  # how many of one kind of thing wait in a workspace
 
 
@@ -95,6 +105,8 @@ class SheetSources:
     names: Callable[[], Awaitable[NameSource]]
     # The product documents of a project: approved by a person, else listed for it (``None``: neither).
     documents: Documents | None = None
+    # When its agents and chains start on their schedules (``None``: that cannot be told here).
+    starts: Starts | None = None
     waiting: Mapping[str, Counted] = field(default_factory=dict)  # by what waits, in our own words
 
 
@@ -113,8 +125,9 @@ def services_of(
         except ItemError:  # the registry said why when it loaded
             continue
         if spec is not None:
-            card = None if spec.uses_oauth else spec.cards[0]
-            found.append(Service(connector.id, spec.display_name, connector.category, card))
+            first, *more = [None] if spec.uses_oauth else spec.cards
+            others = tuple(card for card in more if card is not None)
+            found.append(Service(connector.id, spec.display_name, connector.category, first, others))
     return tuple(found)
 
 
@@ -129,6 +142,7 @@ class LaptopFactSheets:
         sources: SheetSources,
         clock: Clock,
         schedule: Callable[[], Awaitable[Schedule]],
+        archived: Callable[[], Awaitable[Sequence[WorkspaceRow]]] | None = None,
         check_every_s: float = CHECK_EVERY_S,
         settle_s: float = SETTLE.total_seconds(),
     ) -> None:
@@ -137,6 +151,8 @@ class LaptopFactSheets:
         self._from = sources
         self._clock = clock
         self._schedule = schedule
+        self._archived = archived
+        self._archived_on: date | None = None  # the day the archived projects were cleaned up
         self._check_every_s = check_every_s
         self._settled_at = clock() + timedelta(seconds=settle_s)
         self._locks: dict[UUID, asyncio.Lock] = {}
@@ -186,7 +202,12 @@ class LaptopFactSheets:
     async def _tonights(self, control: FactSheetControl, workspace: WorkspaceRow) -> SheetRow | None:
         """The sheet this night's first agent was given, while the night lasts."""
         row = await control.last_night(workspace)
-        if row is None or row.night_at is None or self._clock() - row.night_at >= NIGHT:
+        if row is None or row.night_at is None:
+            return None
+        schedule, now = await self._schedule(), self._clock()
+        starts = await self._starts(workspace)
+        began = night_began(now, schedule.zone, starts, schedule.gather_at) if starts else None
+        if row.night_at < began if began is not None else now - row.night_at >= GAP:
             return None
         return row if read_sheet(row.sheet) is not None else None
 
@@ -228,7 +249,23 @@ class LaptopFactSheets:
             async with places, self._lock(workspace):
                 return await self._looked(workspace)
 
-        return sum(await asyncio.gather(*(one(workspace) for workspace in self._directory.all())))
+        made = sum(await asyncio.gather(*(one(workspace) for workspace in self._directory.all())))
+        await self._clean_archived()
+        return made
+
+    async def _clean_archived(self) -> None:
+        """Once a day: what is too old goes from archived projects too, though nothing is made for them."""
+        today = self._clock().date()
+        if self._archived is None or self._archived_on == today:
+            return
+        try:
+            control = await self._control()
+            for workspace in await self._archived():
+                await self._clean(control, workspace, archived=True)
+        except StoreError as exc:  # tried again with the next look
+            say(self._log, "fact_sheets_not_cleaned", code=exc.code.value)
+            return
+        self._archived_on = today
 
     async def _looked(self, workspace: WorkspaceRow) -> bool:
         """Make the workspace's next sheet if it is time; ``False``: it was not, or it did not work."""
@@ -261,14 +298,17 @@ class LaptopFactSheets:
             return True
         main = sheet.get("changes.main")
         unread = row.checkpoint is None and main is not None and main.state is FactState.UNKNOWN
+        unread = unread or sheet.get(KEPT) is not None
         return self._clock() - row.made_at >= (RETRY if unread else EVERY)
 
-    async def _clean(self, control: FactSheetControl, workspace: WorkspaceRow) -> None:
-        """Once a day: the sheets too old to keep go."""
+    async def _clean(
+        self, control: FactSheetControl, workspace: WorkspaceRow, *, archived: bool = False
+    ) -> None:
+        """Once a day: the sheets that are not kept any longer go."""
         today = self._clock().date()
         if self._cleaned.get(workspace.workspace_id) == today:
             return
-        gone = await control.forget(workspace, self._clock())
+        gone = await control.forget(workspace, self._clock(), archived=archived)
         self._cleaned[workspace.workspace_id] = today
         if gone:
             say(self._log, "fact_sheets_removed", workspace=workspace.slug, count=gone)
@@ -294,9 +334,11 @@ class LaptopFactSheets:
     async def _made(
         self, control: FactSheetControl, workspace: WorkspaceRow, newest: SheetRow | None
     ) -> bool:
-        """Make a new sheet and save it; ``False`` if the one there is better and still good."""
-        now = self._clock()
-        before = _before(newest, await control.last_night(workspace))
+        """Make a new sheet and save it."""
+        now, day = self._clock(), await self._day()
+        starts = await self._starts(workspace)
+        told = await control.last_night(workspace) if starts is None or starts else None
+        before = _before(newest, told, day)
         holds_customer, listed = await self._customer_check(workspace)
         links = await self._read(workspace, self._from.links(workspace))
         code = await self._from.code.read(
@@ -308,7 +350,6 @@ class LaptopFactSheets:
             what: await self._read(workspace, count(workspace.workspace_id))
             for what, count in self._from.waiting.items()
         }
-        day = await self._day()
         found = Gathered(
             project=workspace.slug,
             day=day,
@@ -323,14 +364,18 @@ class LaptopFactSheets:
             names_listed=listed,
         )
         sheet = await asyncio.to_thread(make_sheet, found, holds_customer)
-        recent = newest is not None and now - newest.made_at < GOOD_FOR
-        if recent and before.sheet is not None and knows_less(sheet, before.sheet):
+        if sheet.get(KEPT) is not None:
             say(self._log, "fact_sheet_kept", workspace=workspace.slug)
-            return False
         await control.save(workspace, await asyncio.to_thread(_to_keep, sheet, code))
         unknown = sum(fact.state in {FactState.UNKNOWN, FactState.STALE} for fact in sheet.facts)
         say(self._log, "fact_sheet_made", workspace=workspace.slug, entries=len(sheet.facts), unread=unknown)
         return True
+
+    async def _starts(self, workspace: WorkspaceRow) -> Sequence[Start] | None:
+        """When the project's agents start on their schedules; ``None``: that is not known."""
+        if self._from.starts is None:
+            return None
+        return await self._read(workspace, self._from.starts(workspace))
 
     async def _documents(self, workspace: WorkspaceRow) -> tuple[str, ...] | None:
         """The project's product documents; ``None``: which they are could not be read."""
@@ -379,12 +424,18 @@ class LaptopFactSheets:
         return self._locks.setdefault(workspace.workspace_id, asyncio.Lock())
 
 
-def _before(newest: SheetRow | None, night: SheetRow | None) -> Before:
-    """What the sheets made before say of where the next one starts."""
-    kept = [
-        *(() if night is None else (night.checkpoint, night.base)),
-        *(() if newest is None else (newest.base, newest.checkpoint)),
-    ]
+def _before(newest: SheetRow | None, night: SheetRow | None, day: date) -> Before:
+    """What the sheets made before say of where the next one starts.
+
+    ``night``: the last one a night's agents were given; ``None`` while none is, or none is scheduled. Then
+    a day's sheets count from the last one of the day before.
+    """
+    kept: list[object] = []
+    if night is not None:
+        kept += [night.checkpoint, night.base]
+    if newest is not None:
+        new_day = night is None and newest.day < day
+        kept += [newest.checkpoint, newest.base] if new_day else [newest.base, newest.checkpoint]
     read = [read_checkpoint(one) for one in kept if one is not None]
     starts: list[Checkpoint] = [one for one in read if one is not None]
     if newest is None:

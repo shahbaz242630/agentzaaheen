@@ -1,8 +1,10 @@
 """How each outside service of a project stands: read, not read, stopped, not connected (31 Dec 2026).
 
 Two things tell: the project's cards (what was read, and when) and its connections (which keys it
-saved, and how their last read ended). A look at the connections that fails is ``unchecked``, never
-"not connected"; a service that is connected and has not been read is ``waiting``, never fine.
+saved, and how their last read ended). **The connection wins**: a card stays usable for a while after the
+last good read, so one whose connection fails or was stopped since is an old reading (:func:`outdated`).
+A look at the connections that fails is ``unchecked``, never "not connected"; a service that is connected
+and has not been read is ``waiting``, never fine.
 
 No service is named here: which ones exist, what each is for (its ``area``) and which card it fills
 come from the connectors' own manifests (:class:`Service`).
@@ -33,12 +35,14 @@ class Service:
     """One outside service that can be connected: its id, its name, what it is for, the card it fills.
 
     ``card`` is ``None`` for a service that fills none (a mailbox): then only its connection tells.
+    ``more``: other cards made from the same reads.
     """
 
     id: str
     name: str
     area: str
     card: str | None = None
+    more: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,8 +89,12 @@ def _standing(  # noqa: PLR0911  # one return for each way it can stand
     service: Service, links: Mapping[str, Link] | None, card: Card | None, now: datetime
 ) -> Standing:
     link = None if links is None else links.get(service.id)
+    read_at = None if card is None else card.last_success_at
     if link is not None and link.status == "refused_now_writes":
-        return Standing(service, "stopped", None, SheetReason.STOPPED)
+        return Standing(service, "stopped", read_at, SheetReason.STOPPED)
+    failing = link is not None and _fails(link)
+    if link is not None and failing and card is not None and card.freshness.usable:
+        return Standing(service, "unread", read_at, _reason(link.read_code))
     if card is not None:
         if card.freshness.usable:
             return Standing(service, "read", card.last_success_at)
@@ -95,7 +103,7 @@ def _standing(  # noqa: PLR0911  # one return for each way it can stand
         return Standing(service, "unchecked", None, SheetReason.NOT_CHECKED)
     if link is None or link.status not in {"live", "failing"}:
         return Standing(service, "none")
-    if link.status == "failing" or not (link.read_code or "ok").endswith("ok"):
+    if failing:
         return Standing(service, "unread", None, _reason(link.read_code))
     # Read before, and its card is not here (a restart): not read as far as this sheet can tell.
     if link.read_at is None or service.card is not None:
@@ -105,8 +113,36 @@ def _standing(  # noqa: PLR0911  # one return for each way it can stand
     return Standing(service, "read", link.read_at)
 
 
+def _good(code: str | None) -> bool:
+    """Whether a read ended well: "read.ok", "email.read_ok"; none was noted yet is no failure."""
+    return code is None or re.split(r"[._]", code)[-1] == "ok"
+
+
+def _fails(link: Link) -> bool:
+    """Whether a connection that is read said, the last time, that it could not be."""
+    return link.status == "failing" or (link.status == "live" and not _good(link.read_code))
+
+
+def outdated(found: Sequence[Standing]) -> dict[str, Standing]:
+    """The cards whose source cannot be read now, by their id: what they show is an old reading."""
+    return {
+        card: one
+        for one in found
+        if one.state in {"unread", "stopped"}
+        for card in (one.service.card, *one.service.more)
+        if card is not None
+    }
+
+
+def why_outdated(one: Standing) -> str:
+    """Why the source of an outdated card is not read now, in a sentence of ours."""
+    if one.state == "stopped":
+        return "Its key can now change things, so it is no longer read."
+    return explain(one.code or "", vendor=one.service.name).what
+
+
 def _reason(code: str | None) -> str:
-    return code if code is not None and not code.endswith("ok") else "source.unavailable"
+    return "source.unavailable" if code is None or _good(code) else code
 
 
 def silent(found: Sequence[Standing], cards: Sequence[Card]) -> tuple[Standing, ...]:
@@ -130,7 +166,7 @@ def connected_facts(found: Sequence[Standing], cards: Sequence[Card], now: datet
             facts.append(_area(area, now, unchecked=False))
         elif states <= {"none", "unchecked"}:
             facts.append(_area(area, now, unchecked=True))
-    named = {one.service.card for one in found}
+    named = {card for one in found for card in (one.service.card, *one.service.more)}
     facts += [
         _other(card, now) for card in real_cards(cards) if card.freshness.usable and card.id not in named
     ]
@@ -142,7 +178,7 @@ def _connected(one: Standing, now: datetime) -> Fact:
     says, state = f"{name} is connected and was read.", FactState.KNOWN
     if one.state == "stopped":
         says = f"{name} is connected, but no longer read: its key can now change things. It needs a new one."
-        state = FactState.UNKNOWN
+        state = FactState.UNKNOWN if one.at is None else FactState.STALE
     elif one.state == "waiting":
         says, state = f"{name} is connected, and its newest read is not here yet.", FactState.UNKNOWN
     elif one.state == "unread":
@@ -201,9 +237,11 @@ __all__ = [
     "Service",
     "Standing",
     "connected_facts",
+    "outdated",
     "real_cards",
     "silent",
     "slug",
     "standings",
+    "why_outdated",
     "why_unread",
 ]

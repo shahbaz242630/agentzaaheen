@@ -298,7 +298,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             uuid4(), repo="owner/walled", model="local-gemma", by=CHAIRMAN, at=NOW, stale_before=NOW
         )
         await DailySummaries(here).put(NOW.date(), {"walled": True}, made_at=NOW)
-        await FactSheetRows(here).put(  # 0081
+        await FactSheetRows(here).put(  # 0082
             NewSheet(uuid4(), NOW.date(), NOW, {"walled": True}, None, {"walled": True})
         )
         await Timeline(here).add(health_change(NOW, None, "ok"))

@@ -2,8 +2,9 @@
 
 A :class:`Checkpoint` is kept with each fact sheet and never shown to an agent. Each part of the check
 (commits, documents, services, planned items) has its own :class:`Mark`: a part that could not be read
-stays where it was, so what it missed is told by the next check that can read it, and the other parts go
-on. Besides the marks it holds what a later check may need when a commit is no longer in the repository:
+stays where it was, so the next check that can read it covers that time too, and the other parts go on. A
+part that was read moves on even when single files of it could not be: it says so, and they are not looked
+at again. Besides the marks it holds what a later check may need when a commit is no longer in the repository:
 the documents and pages then, with their contents' ids, and the services our rules found, with the files
 that showed them.
 """

@@ -143,9 +143,10 @@ def test_a_feature_added_changed_renamed_removed_and_planned_to_live() -> None:
     assert said["changes.pull.8"].endswith("| A calendar")
     files = sorted(text for name, text in said.items() if name.startswith("changes.file."))
     assert files == [
-        "A page of the site or app was added. | src/pages/calendar.tsx",
-        "A page of the site or app was changed. | src/pages/index.tsx",
-        "A page of the site or app was renamed or moved. | src/pages/all-plants.tsx | src/pages/plants.tsx",
+        "A page file of the site or app was added. | src/pages/calendar.tsx",
+        "A page file of the site or app was changed. | src/pages/index.tsx",
+        "A page file of the site or app was renamed or moved. "
+        "| src/pages/all-plants.tsx | src/pages/plants.tsx",
         "A product document is no longer in the repository. | docs/pricing.md",
         "A product document was changed. | README.md",
     ]
@@ -156,8 +157,8 @@ def test_a_feature_added_changed_renamed_removed_and_planned_to_live() -> None:
     assert "no longer find Stripe" in said["changes.service.stripe"]
     (planned,) = [text for name, text in said.items() if name.startswith("changes.planned.")]
     assert planned == (
-        "An item that was marked as planned is still there and no longer marked as planned. "
-        "| Seed swap | src/pages/index.tsx"
+        "Our rules no longer see the planned mark on this item in this file; whether it is live is not "
+        "known. | Seed swap | src/pages/index.tsx"
     )
     assert changes.checkpoint is not None
     assert changes.checkpoint.is_at(world.head)
@@ -172,15 +173,15 @@ def test_a_live_item_marked_as_planned_again_and_a_new_planned_one() -> None:
     world.push({page: f"export default () => <main>{SOON}{more}</main>"}, "Back to planned")
     said = sorted(t for n, t in told(look(world, base)).items() if n.startswith("changes.planned."))
     assert said == [
-        f"An item is now marked as planned (not there yet): it is new. | Garden loans | {page}",
-        "An item is now marked as planned (not there yet): it was there before without that mark. "
-        f"| Seed swap | {page}",
+        "Our rules now see the planned mark on this item in this file, and did not see it before. "
+        f"| {name} | {page}"
+        for name in ("Garden loans", "Seed swap")
     ]
     base = checked(world)
     world.push({page: "export default () => <main><h1>Garden</h1></main>"}, "Tidy")
     said = sorted(t for n, t in told(look(world, base)).items() if n.startswith("changes.planned."))
     assert len(said) == 2
-    assert all("is no longer in its file" in text for text in said)
+    assert all("whether it is live is not known" in text for text in said)
 
 
 def test_a_commit_with_no_product_file_says_what_did_not_change() -> None:
@@ -188,9 +189,11 @@ def test_a_commit_with_no_product_file_says_what_did_not_change() -> None:
     base = checked(world)
     world.push({"src/app.ts": "export const a = 1"}, "Internal")
     said = told(look(world, base))
-    assert said["changes.files"].startswith("No product document or page was added, changed or removed")
+    assert said["changes.files"].startswith(
+        "No product document, page or content file was added, changed or removed"
+    )
     assert said["changes.services"].endswith("2026-12-01 08:00 UTC: no file they look at changed.")
-    assert said["changes.planned"].endswith("1 changed file that can show words to visitors, all read.")
+    assert "changes.planned" not in said  # nothing was seen, so nothing is said
     assert "1 commit without one" in said["changes.main"]
 
 
@@ -215,9 +218,9 @@ def test_a_missed_day_is_not_lost() -> None:
     [
         ("/compare/", "changes.main", "Which commits and pull requests"),
         (r"/pulls$", "changes.main", "Which commits and pull requests"),
-        ("/git/trees/", "changes.files", "Whether documents or pages changed"),
+        ("/git/trees/", "changes.files", "Whether documents, pages or content changed"),
         ("/contents/package.json", "changes.services", "Whether the code uses other services now"),
-        ("/contents/src/pages", "changes.planned", "Whether planned items on the pages went live"),
+        ("/contents/src/pages", "changes.planned", "Whether the marks of planned items came or went"),
     ],
 )
 def test_a_part_that_cannot_be_read_is_said_and_the_time_is_looked_at_again(
@@ -335,7 +338,7 @@ def test_long_lists_are_cut_and_what_was_cut_is_counted() -> None:
     assert said["changes.more.pulls"] == "3 more merged pull requests not listed."
     assert said["changes.more.commits"] == "5 more commits without a pull request not listed."
     assert "15 commits not looked up" in said["changes.main"]
-    assert said["changes.more.files"] == "28 more changed documents or pages not listed."
+    assert said["changes.more.files"] == "28 more changed files not listed: 28 product documents."
 
 
 def test_more_commits_than_are_looked_at() -> None:
@@ -356,7 +359,7 @@ def test_many_changed_pages_are_not_all_read_for_planned_items() -> None:
     world.push({f"src/pages/p{n}.tsx": f"<h1>Page {n}</h1>" for n in range(24)}, "Pages")
     fact = one(look(world, base), "changes.planned")
     assert fact.state is FactState.UNKNOWN
-    assert "4 of 24 changed files that can show words to visitors were not read" in fact.says
+    assert "4 of 24 changed files that can show words were not read" in fact.says
 
 
 def test_an_item_that_moved_to_another_file_did_not_go_live() -> None:
@@ -364,7 +367,7 @@ def test_an_item_that_moved_to_another_file_did_not_go_live() -> None:
     base = checked(world)
     world.push({"src/pages/index.tsx": "export default () => <Plans />",
                 "src/components/Plans.tsx": f"export const Plans = () => <b>{SOON}</b>"}, "Move")  # fmt: skip
-    assert told(look(world, base))["changes.planned"].startswith("No planned item went live, or back")
+    assert not [n for n in told(look(world, base)) if n.startswith("changes.planned")]
 
 
 def test_people_cannot_put_orders_keys_or_customers_on_the_sheet() -> None:
@@ -458,7 +461,7 @@ def test_a_comparison_too_big_to_read_still_names_the_pull_requests() -> None:
     assert "3 were found among the 3 looked at" in main.says
     assert "changes.pull.1" in told(changes)
     assert [t for n, t in told(changes).items() if n.startswith("changes.file.")] == [  # by its content
-        "A page of the site or app was renamed or moved. | src/pages/all.tsx | src/pages/plants.tsx"
+        "A page file of the site or app was renamed or moved. | src/pages/all.tsx | src/pages/plants.tsx"
     ]
     assert changes.checkpoint is not None  # tomorrow it would be too big again: the days go on
 
@@ -480,7 +483,7 @@ def test_an_item_that_stays_planned() -> None:
     base = checked(world)
     page = "src/pages/index.tsx"
     world.push({page: f"export default () => <main>{SOON}<p>And more words here.</p></main>"}, "Words")
-    assert told(look(world, base))["changes.planned"].startswith("No planned item")
+    assert not [n for n in told(look(world, base)) if n.startswith("changes.planned")]
 
 
 def test_a_project_with_very_many_pages_keeps_none_of_them_rather_than_some() -> None:

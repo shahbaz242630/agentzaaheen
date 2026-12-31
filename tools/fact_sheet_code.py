@@ -6,22 +6,30 @@ vault could not be opened just then. A sheet must not mix those up, so the proje
 asked too: only a project with no GitHub connection is told that no code is connected.
 
 A look costs three small calls while nothing was pushed. Everything else is read only when the main
-branch moved since the last look.
+branch moved since the last look. The look and each part have a time limit of their own, so a slow part
+neither loses nor holds back the others.
+
+**A read that only knows less** than one of the last :data:`GOOD_FOR` does not replace it: the facts about
+the code stay as they were read, with a note that says so and why. That holds for this part of the sheet
+alone; everything else on it is always as it is now.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
 import httpx
 
 from agentzaaheen.core.api.fact_changes import (
+    KEPT,
     Changes,
     Checkpoint,
     changes_unread,
+    kept_from,
+    knows_less,
     no_code,
     seen_again,
     what_changed,
@@ -30,7 +38,7 @@ from agentzaaheen.core.api.fact_standing import Link
 from agentzaaheen.core.net import JsonClient
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.sdk.code_review import OpenPulls
-from agentzaaheen.core.sdk.fact_sheet import Fact, FactSheet, SheetReason, quote_of
+from agentzaaheen.core.sdk.fact_sheet import Fact, FactSheet, FactState, Section, SheetReason, quote_of
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 from agentzaaheen.plugins.connectors.github import GitHubChanges
 from tools.dashboard_adding import with_github
@@ -39,7 +47,8 @@ from tools.dashboard_profile import Repos
 
 UNREADABLE = "source.unavailable"
 TOO_SLOW = "net.timeout"
-READ_WITHIN_S = 120.0  # all of one project's reading: one slow answer after another must end some time
+READ_WITHIN_S = 45.0  # for each of the five steps of one project: slow answers must end some time
+GOOD_FOR = timedelta(hours=2)  # how long what was read of the code is kept when less can be read now
 STOPPED = "Reading was stopped: the key can now change things, so the owner must give a new read-only one."
 
 
@@ -47,9 +56,9 @@ STOPPED = "Reading was stopped: the key can now change things, so the owner must
 class Before:
     """What is known from the sheets made before.
 
-    ``starts``: where the changes may count from, the best first: the newest sheet a night's agents were
-    given, then the newest sheet of all. ``lost``: something was kept that no longer reads. ``sheet``,
-    ``base`` and ``reached``: the newest sheet, what it counted from and how far it went.
+    ``starts``: where the changes may count from, the best first (the job chooses: ``_before``). ``lost``:
+    something was kept that no longer reads. ``sheet``, ``base`` and ``reached``: the newest sheet, what it
+    counted from and how far it went.
     """
 
     starts: tuple[Checkpoint, ...] = ()
@@ -116,10 +125,9 @@ class ProjectCode:
             why = STOPPED if found == SheetReason.STOPPED else ""
             since = None if before.carried is None else before.carried.commits.checked_at
             return CodeRead(Changes(changes_unread(found, since, why=why), None), UNREADABLE, before.carried)
-        look = _Look(found.repo or "", before, now, holds_customer, wanted)
+        look = _Look(found.repo or "", before, now, holds_customer, wanted, self.within_s)
         try:
-            async with asyncio.timeout(self.within_s):
-                return await with_github(found.key, self.transport, look.look)
+            return await with_github(found.key, self.transport, look.look)
         except SourceError as exc:
             self._unread(workspace, exc.reason_code)
             return look.unread(exc.reason_code)
@@ -163,30 +171,33 @@ class ProjectCode:
 class _Look:
     """One look at one repository. What it learnt before a failure still counts."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917  # as ProjectCode.read
         self,
         repo: str,
         before: Before,
         now: datetime,
         holds_customer: Callable[[str], bool],
         wanted: Sequence[str] | None,
+        within_s: float,
     ) -> None:
         self._repo = repo
         self._before = before
         self._now = now
         self._holds_customer = holds_customer
         self._wanted = wanted
+        self._within_s = within_s
         self._base = before.start_in(repo)
         self._pulls: OpenPulls | str = UNREADABLE
 
     async def look(self, http: JsonClient) -> CodeRead:
         """The open pull requests, then what changed. Raises ``SourceError`` if the tip cannot be read."""
         source, before, base = GitHubChanges(http, self._repo), self._before, self._base
-        try:
-            self._pulls = await source.open_pulls()
-        except SourceError as exc:
-            self._pulls = exc.reason_code
-        tip = await source.tip()
+        async with asyncio.timeout(self._within_s):
+            try:
+                self._pulls = await source.open_pulls()
+            except SourceError as exc:
+                self._pulls = exc.reason_code
+            tip = await source.tip()
         reached = before.reached
         same = reached is not None and base is not None and base == before.base
         if reached is not None and same and reached.is_at(tip.commit) and self._same_documents(reached):
@@ -198,9 +209,28 @@ class _Look:
             first = SheetReason.KEPT_UNREADABLE
         changes = await what_changed(
             source, self._repo, base, tip, now=self._now, holds_customer=self._holds_customer,
-            wanted=self._wanted, first=first,
+            wanted=self._wanted, first=first, within_s=self._within_s,
         )  # fmt: skip
-        return CodeRead(changes, self._pulls, base)
+        return self._better(changes)
+
+    def _better(self, changes: Changes) -> CodeRead:
+        """``changes``, or what an earlier look read of the same code, while that says more and is recent."""
+        before = self._before
+        held = [fact for fact in self._seen() if fact.section is Section.CHANGES and fact.id != KEPT]
+        main = next((fact for fact in held if fact.id == "changes.main"), None)
+        why = next((f.reason for f in changes.facts if f.state is FactState.UNKNOWN), None)
+        if (
+            main is not None
+            and main.read_at is not None
+            and self._now - main.read_at < GOOD_FOR
+            and before.reached is not None
+            and why is not None
+            and knows_less(changes.facts, held)
+        ):
+            return CodeRead(
+                Changes(kept_from(held, why, main.read_at), before.reached), self._pulls, before.base
+            )
+        return CodeRead(changes, self._pulls, self._base)
 
     def _seen(self) -> list[Fact]:
         """The newest sheet's facts about this repository, their quotes checked again: names are added."""
@@ -217,4 +247,5 @@ class _Look:
         """The newest commit could not be read, or not in time."""
         since = None if self._base is None else self._base.commits.checked_at
         facts = changes_unread(code, since, seen=self._seen())
-        return CodeRead(Changes(facts, None), self._pulls, self._base or self._before.carried)
+        read = self._better(Changes(facts, None))
+        return replace(read, base=read.base or self._before.carried)

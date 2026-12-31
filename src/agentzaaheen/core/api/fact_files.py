@@ -1,4 +1,4 @@
-"""How two versions of a project's files differ, and which planned items went live (31 Dec 2026).
+"""How two versions of a project's files differ, and which planned marks came or went (31 Dec 2026).
 
 Pure code over file lists and file texts, so it can run on another thread: a repository may have 10,000
 files. Only files whose content changed are looked at one by one.
@@ -6,7 +6,7 @@ files. Only files whose content changed are looked at one by one.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from agentzaaheen.core.sdk.repo_changes import kind_of, shows_words
@@ -103,44 +103,31 @@ class WordFile:
     path: str
     before: str
     after: str
-    gone: bool = False
 
 
 @dataclass(frozen=True)
 class ItemChange:
-    """One item whose "planned" mark came or went: its name, its file and what happened, in our words."""
+    """One item whose "planned" mark our rules see now and did not before, or the other way round."""
 
     path: str
     name: str
-    says: str
+    seen: bool
 
 
 def planned_changes(files: Sequence[WordFile]) -> list[ItemChange]:
-    """The items whose mark came or went, looking at all ``files`` together: an item may have moved."""
+    """What the rules see otherwise than before, looking at all ``files`` together: an item may have moved.
+
+    No more than that: a mark that is not seen may stand behind a condition, in other words or further down
+    a file than the rules read. Whether the item is live is for whoever reads the page to judge.
+    """
     was: dict[str, WordFile] = {}
     now: dict[str, WordFile] = {}
     for file in files:
         was |= {name: file for name in planned_names(site_words(file.before)) if name not in was}
         now |= {name: file for name in planned_names(site_words(file.after)) if name not in now}
-    found: list[ItemChange] = []
-    for name in was.keys() - now.keys():
-        file = was[name]
-        words = "is no longer in its file"
-        if _anywhere(name, (f.after for f in files)):
-            words = "is still there and no longer marked as planned"
-        elif file.gone:
-            words = "went with its file, which is gone"
-        found.append(ItemChange(file.path, name, f"An item that was marked as planned {words}."))
-    for name in now.keys() - was.keys():
-        old = _anywhere(name, (f.before for f in files))
-        words = "was there before without that mark" if old else "is new"
-        says = f"An item is now marked as planned (not there yet): it {words}."
-        found.append(ItemChange(now[name].path, name, says))
+    found = [ItemChange(was[name].path, name, seen=False) for name in was.keys() - now.keys()]
+    found += [ItemChange(now[name].path, name, seen=True) for name in now.keys() - was.keys()]
     return sorted(found, key=lambda one: (one.path, one.name))
-
-
-def _anywhere(name: str, texts: Iterable[str]) -> bool:
-    return any(name in text for text in texts)
 
 
 __all__ = [

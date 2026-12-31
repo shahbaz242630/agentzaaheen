@@ -1,17 +1,20 @@
-"""Migration 0081: a project's fact sheets (31 Dec 2026).
+"""Migration 0082: a project's fact sheets (31 Dec 2026).
 
 Code collects each project's facts, and every agent of a night and the Board that checks them read the
 same sheet. ``fact_sheets`` holds a workspace's sheets as checked JSON, each under its own id. At most one
 is **unused**: it is replaced each time a newer one is made. Once a sheet is handed out (``used_at``) the
 app can neither change it nor delete it for 90 days: a trigger refuses, whoever asks. Only one thing may
-still be written on it, once: that a night's agents were given it too (``night_at``). Deleting the whole
+still be written on it, once: that a night's agents were given it too (``night_at``). One exception keeps
+the table small: of the sheets that only agents a person asked were given, those older than a day may go
+when three newer ones of the same sheet's day are there. Deleting the whole
 workspace for good (``erase_workspace``) removes them all, used or not.
 
 ``base`` is what the sheet's changes count from and ``checkpoint`` how far they go; neither is ever shown
 to an agent. The next sheet counts from the checkpoint of the newest sheet a night's agents were given, so
-a change nobody was told of is not lost. Sheets hold titles people wrote, so they are not kept for good:
-the app deletes those used more than 90 days ago (``core.store.fact_sheets``), but never the newest of a
-night.
+a day on which none worked is in its range (while none is scheduled at all, from the last sheet of the day
+before). Sheets hold titles people wrote, so they are not kept for good: the app deletes those older than
+90 days (``core.store.fact_sheets``), in archived workspaces too; in one that is open never the newest of
+a night.
 
 A sheet is project-level, behind the same wall as the rest; ``erase_workspace`` is copied from 0080, with
 one more table.
@@ -57,8 +60,17 @@ BEGIN
         END IF;
         RAISE EXCEPTION 'a fact sheet that was used never changes' USING ERRCODE = 'check_violation';
     END IF;
-    -- Kept 90 days from its use, unless its workspace is being deleted for good (erase_workspace marks
-    -- the workspace as deleted before it removes the rows).
+    -- Kept 90 days from its use, unless it was only given to agents a person asked, is older than a day
+    -- and has three newer ones like it of the same day; or its workspace is being deleted for good
+    -- (erase_workspace marks the workspace as deleted before it removes the rows).
+    IF OLD.night_at IS NULL AND OLD.used_at < now() - interval '1 day' AND 3 <= (
+        SELECT count(*) FROM agentzaaheen.fact_sheets s
+        WHERE s.tenant_id = OLD.tenant_id AND s.project_id = OLD.project_id AND s.day = OLD.day
+            AND s.night_at IS NULL AND s.used_at IS NOT NULL
+            AND (s.made_at, s.sheet_id) > (OLD.made_at, OLD.sheet_id)
+    ) THEN
+        RETURN OLD;
+    END IF;
     IF OLD.used_at > now() - interval '90 days' AND NOT EXISTS (
         SELECT 1 FROM agentzaaheen.workspaces w
         WHERE w.tenant_id = OLD.tenant_id AND w.workspace_id = OLD.project_id AND w.state = 'deleted'

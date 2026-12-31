@@ -2361,8 +2361,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="What changed in the {workspace} project's code could not be read for its fact sheet: {said}",
         explains="code",
         vendor="source",
-        next="The sheet says so. It is tried again in 15 minutes, and nothing is lost: the next good read "
-        "starts from the last commit that was checked.",
+        next="The sheet says so. It is tried again in 15 minutes: the next good read starts from the last "
+        "commit that was checked.",
     ),
     "fact_sheet_crashed": LogEvent(
         "warning",
@@ -2380,14 +2380,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "fact_sheet_kept": LogEvent(
         "info",
-        what="Kept the earlier fact sheet of the {workspace} project instead of a newer one.",
-        why="The newer one knew less: something could not be read just now, and it showed no new problem.",
+        what="Kept what was read earlier of the {workspace} project's code on its new fact sheet.",
+        why="The code could not be read as well just now. The sheet says so; everything else on it is new.",
         next="It is tried again in 15 minutes.",
+    ),
+    "fact_sheets_not_cleaned": LogEvent(
+        "warning",
+        what="Old fact sheets of archived projects could not be removed: {said}",
+        explains="code",
+        next="It is tried again with the next look, in a few minutes.",
     ),
     "fact_sheets_removed": LogEvent(
         "info",
         what="Removed {count} old fact sheets of the {workspace} project.",
-        why="Fact sheets are kept for 90 days.",
+        why="Fact sheets are kept for 90 days, and of those only used for tasks a person gave, three a day.",
     ),
     "summary_saved": LogEvent(
         "info",

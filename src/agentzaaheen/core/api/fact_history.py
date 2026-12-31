@@ -80,31 +80,57 @@ def _headline(  # noqa: PLR0913, PLR0917  # everything that was counted
 async def _sorted_out(
     source: ChangeSource, tip: RepoTip, history: RepoHistory, merged: Sequence[MergedPull]
 ) -> tuple[list[MergedPull], list[RepoCommit], int]:
-    """The main branch's own commits as pull requests, commits without one, and how many not asked.
+    """Every listed commit, as part of a pull request, as one without, or as not asked; how many of those.
 
-    Only the branch's own line is followed (each commit's first parent): the commits a merge brought in
-    belong to its pull request.
+    A merged pull request counts wherever its commit stands, also behind the second parent of a merge
+    (someone pulled it into their own work and pushed both). The commits it brought in belong to it. What
+    is left is asked about one by one, the newest first.
     """
-    by_commit = {pull.commit: pull for pull in merged if pull.commit is not None}
-    listed = {commit.commit: commit for commit in history.commits}
+    left = {commit.commit: commit for commit in history.commits}
+    parents = {commit.commit: commit.parents for commit in history.commits}
     pulls: dict[int, MergedPull] = {}
+
+    def count(pull: MergedPull) -> None:
+        pulls[pull.number] = pull
+        for commit in _brought(pull.commit, parents):
+            left.pop(commit, None)
+
+    for pull in merged:
+        if pull.commit in parents:
+            count(pull)
     direct: list[RepoCommit] = []
-    asked = unasked = 0
-    at = listed.pop(tip.commit, None)
-    while at is not None:
-        pull = by_commit.get(at.commit)
-        if pull is None and asked >= MAX_LOOKUPS:
-            unasked += 1
+    asked = 0
+    for commit in reversed(history.commits):
+        if commit.commit not in left or asked >= MAX_LOOKUPS:
+            continue
+        asked += 1
+        found = await source.pull_of(commit.commit, tip.branch)
+        del left[commit.commit]
+        if found is None:
+            direct.append(commit)
         else:
-            if pull is None:
-                asked += 1
-                pull = await source.pull_of(at.commit, tip.branch)
-            if pull is None:
-                direct.append(at)
-            else:
-                pulls[pull.number] = pull
-        at = listed.pop(at.parents[0], None) if at.parents else None
-    return list(pulls.values()), direct, unasked
+            count(found)
+    return list(pulls.values()), direct, len(left)
+
+
+def _brought(commit: str | None, parents: Mapping[str, tuple[str, ...]]) -> set[str]:
+    """The commit a pull request became and, for a merge, the ones only it brought in."""
+    if commit is None or commit not in parents:
+        return set()
+    first, *others = parents[commit] or ("",)
+    return {commit} | (_behind(others, parents) - _behind([first], parents))
+
+
+def _behind(start: Sequence[str], parents: Mapping[str, tuple[str, ...]]) -> set[str]:
+    """These commits and all before them, as far as they are listed."""
+    found: set[str] = set()
+    todo = list(start)
+    while todo:
+        at = todo.pop()
+        if at in parents and at not in found:
+            found.add(at)
+            todo += parents[at]
+    return found
 
 
 def _pulls(pulls: Sequence[MergedPull], now: datetime, quote: Quoted) -> list[Fact]:

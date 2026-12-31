@@ -1,22 +1,25 @@
-"""Each workspace's fact sheets (migration 0081, 31 Dec 2026).
+"""Each workspace's fact sheets (migration 0082, 31 Dec 2026).
 
 A workspace has at most one sheet that nobody was given yet: a newer one replaces it. Once handed out, a
 sheet stays exactly as it is under its own id, so the Board can read what an agent read. The sheets a
 night's agents were given are marked: the next one counts its changes from there.
 
-Sheets are kept :data:`KEEP_DAYS` days; the newest a night's agents were given is kept however old it is.
+Sheets are kept :data:`KEEP_DAYS` days; the newest a night's agents were given is kept however old it is,
+unless the workspace is archived. Of those only agents that a person asked were given, :data:`KEEP_ASKED`
+of each day are kept, the newest; the others go once a day has passed, so the Board had time to read them.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
 from agentzaaheen.core.store.db import Scoped, changed, require_aware, written
 
 KEEP_DAYS = 90  # a quarter to compare with; the numbers of every day stay in the daily summaries
+KEEP_ASKED = 3  # the database's own rule (migration 0082) allows no fewer
 
 _COLUMNS = "sheet_id, day, made_at, used_at, night_at, sheet, base, checkpoint"
 _PUT = """
@@ -48,12 +51,20 @@ WHERE tenant_id = $1 AND project_id = $2 AND night_at IS NOT NULL ORDER BY night
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _FORGET = """
 DELETE FROM agentzaaheen.fact_sheets AS f
-WHERE f.tenant_id = $1 AND f.project_id = $2 AND f.used_at < $3 AND f.used_at < now() - interval '90 days'
-    AND f.sheet_id IS DISTINCT FROM (
+WHERE f.tenant_id = $1 AND f.project_id = $2 AND ((
+    coalesce(f.used_at, f.made_at) < least($3, now()) - make_interval(days => $4)
+    AND ($5 OR f.sheet_id IS DISTINCT FROM (
         SELECT n.sheet_id FROM agentzaaheen.fact_sheets AS n
         WHERE n.tenant_id = $1 AND n.project_id = $2 AND n.night_at IS NOT NULL
         ORDER BY n.night_at DESC, n.sheet_id LIMIT 1
+    ))
+) OR (
+    f.night_at IS NULL AND f.used_at < least($3, now()) - interval '1 day' AND $6 <= (
+        SELECT count(*) FROM agentzaaheen.fact_sheets AS n
+        WHERE n.tenant_id = $1 AND n.project_id = $2 AND n.day = f.day AND n.night_at IS NULL
+            AND n.used_at IS NOT NULL AND (n.made_at, n.sheet_id) > (f.made_at, f.sheet_id)
     )
+))
 """
 
 
@@ -125,10 +136,10 @@ class FactSheetRows:
             row = await conn.fetchrow(_NIGHT, *self._key)
         return None if row is None else SheetRow(**dict(row))
 
-    async def forget(self, now: datetime) -> int:
-        """Delete sheets used more than :data:`KEEP_DAYS` days ago, never the newest of a night; how many."""
+    async def forget(self, now: datetime, *, archived: bool = False) -> int:
+        """Delete the sheets that are not kept any longer (see the top of this file); how many."""
         require_aware(now)
         async with self._scope.write("old fact sheets removed") as conn:
-            done = await conn.execute(_FORGET, *self._key, now - timedelta(days=KEEP_DAYS))
+            done = await conn.execute(_FORGET, *self._key, now, KEEP_DAYS, archived, KEEP_ASKED)
             changed(done)
         return int(done.rsplit(" ", 1)[-1])

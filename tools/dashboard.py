@@ -171,6 +171,7 @@ from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpTool
 from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
 from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.policy.fact_sheets import FactSheetControl
+from agentzaaheen.core.policy.fact_sheets import FactSheetControl, Start
 from agentzaaheen.core.policy.lesson_advice import ChatAdvice
 from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
@@ -2083,8 +2084,15 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
     async def drafted(workspace_id: UUID) -> int:
         return await (await control()).email_drafts_waiting(workspace_id)
 
+    async def starts(workspace: WorkspaceRow) -> list[Start]:
+        return await (await control()).starts(workspace)
+
+    async def archived() -> list[WorkspaceRow]:
+        return await (await control()).archived()
+
     return LaptopFactSheets(
         control=control,
+        archived=archived,
         directory=directory,
         clock=clock,
         schedule=summaries.schedule,
@@ -2096,6 +2104,7 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
             earlier=_summary_history(switches),
             names=switches.name_source,
             documents=documents,
+            starts=starts,
             waiting={
                 "proposals of agents wait for a person's approval": proposed,
                 "email drafts of agents wait for a person": drafted,

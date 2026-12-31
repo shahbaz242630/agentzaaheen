@@ -167,7 +167,7 @@ def test_a_feature_moves_through_the_days() -> None:
     world.clock.later(hours=10)
     today = given(job)
     assert today.get("changes.pull.7") is not None
-    assert "is still there and no longer marked as planned" in words(today)
+    assert "no longer see the planned mark" in words(today)
     world.clock.later(days=1)  # a night's agents were told: it is not news any more
     assert main(given(job))[1].startswith("Nothing changed")
     assert kept.writes > 4
@@ -475,5 +475,6 @@ def test_the_services_come_from_the_connectors_own_manifests() -> None:
     found = {s.id: s for s in services_of(registry, PLUGINS, off=frozenset({"stripe"}))}
     assert "stripe" not in found
     assert (found["github"].area, found["github"].card) == ("Code", "github")
+    assert (found["paddle"].card, found["paddle"].more) == ("paddle", ("clients",))
     assert found["gmail"].card is None  # signed in to: it fills no card
     assert "availability" not in found  # not something a project connects

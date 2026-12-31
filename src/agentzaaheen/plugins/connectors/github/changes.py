@@ -53,6 +53,7 @@ MAX_PAGES = 3  # of one comparison: 300 commits; more are counted, not listed
 PULLS_PER_PAGE = 50
 NOT_FOUND = 404
 MAX_WORKFLOWS = 6  # the SDK's own cap on workflow files read (``pick_manifests``)
+_NOT_GIVEN = frozenset({SourceErrorCode.BAD_RESPONSE, SourceErrorCode.TOO_MUCH_DATA})
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
@@ -141,9 +142,18 @@ class GitHubChanges:
         return self._trees[commit]
 
     async def text(self, path: str, commit: str) -> str | None:
-        """One file's text at ``commit``, or ``None`` if it is not UTF-8 text."""
+        """One file's text at ``commit``; ``None`` if it is not UTF-8 text, or GitHub does not give it.
+
+        GitHub gives no content for a file over 1 MB, and asking again would not change that. A failure that
+        passes (GitHub is down, asks to slow down, refuses the key) is raised.
+        """
         where = f"{self._root}/contents/{quote(path)}"
-        return decoded(await self._get(where, {"ref": _commit_id(commit)}))
+        try:
+            return decoded(await self._get(where, {"ref": _commit_id(commit)}))
+        except SourceError as exc:
+            if exc.status == NOT_FOUND or exc.code in _NOT_GIVEN:
+                return None
+            raise
 
     async def services(self, commit: str) -> ServicesRead:
         """The providers found at exactly ``commit``, and whether more files could tell than were read."""
@@ -162,7 +172,8 @@ class GitHubChanges:
         texts = {path: text for path, text in zip(wanted, read, strict=True) if text is not None}
         found = await asyncio.to_thread(detect, paths, texts)
         shown = {p.id: tuple(dict.fromkeys(e.partition(": ")[0] for e in p.evidence)) for p in found}
-        return ServicesRead(found=shown, read=len(texts), capped=capped or len(texts) < len(wanted))
+        unread = frozenset(wanted) - texts.keys()
+        return ServicesRead(found=shown, read=len(texts), capped=capped or bool(unread), unread=unread)
 
     async def open_pulls(self) -> OpenPulls:
         """The open pull requests, the last updated first."""

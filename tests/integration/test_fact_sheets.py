@@ -35,8 +35,8 @@ TODAY = datetime.now(UTC)  # the database itself judges how old a used sheet is
 
 
 def new(at: datetime = MORNING, **more: Any) -> NewSheet:
-    fields = {"sheet": SHEET, "base": None, "checkpoint": None}
-    return NewSheet(uuid4(), at.date(), at, **(fields | more))
+    fields: dict[str, Any] = {"day": at.date(), "sheet": SHEET, "base": None, "checkpoint": None}
+    return NewSheet(sheet_id=uuid4(), made_at=at, **(fields | more))
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +143,69 @@ def test_old_sheets_go_but_never_the_last_a_night_was_given(test_db: ScratchDb) 
             assert await rows.get(made[150].sheet_id) is not None  # the last a night was given
             assert await rows.get(made[80].sheet_id) is not None
             assert await rows.forget(TODAY + timedelta(days=400)) == 0  # a wrong clock deletes nothing early
+
+    run(body())
+
+
+def test_only_the_newest_few_that_people_asked_for_are_kept_of_a_day(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = FactSheetRows(db.scoped(TENANT, GARDEN.workspace_id))
+            old = (TODAY - timedelta(days=3)).replace(hour=1)
+            for start, days in ((old, "past"), (TODAY - timedelta(hours=6), "today")):
+                asked = [new(start + timedelta(minutes=n), day=start.date()) for n in range(5)]
+                for place, one in enumerate(asked):
+                    await rows.put(one)
+                    await rows.use(one.sheet_id, at=one.made_at, night=place == 0)
+                if days == "past":
+                    past = asked
+            assert await rows.forget(TODAY) == 1  # of the past day's four; its night's is not one of them
+            left = [one.sheet_id for one in past if await rows.get(one.sheet_id) is not None]
+            assert left == [past[0].sheet_id, *(one.sheet_id for one in past[2:])]
+            assert await rows.forget(TODAY) == 0
+            assert await rows.forget(TODAY + timedelta(days=400)) == 0  # a wrong clock deletes nothing early
+
+    run(body())
+
+
+def test_the_database_refuses_to_delete_one_of_the_newest_few(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            scope = db.scoped(TENANT, GARDEN.workspace_id)
+            for n in range(3):
+                one = new(TODAY - timedelta(days=3, minutes=n))
+                await FactSheetRows(scope).put(one)
+                await FactSheetRows(scope).use(one.sheet_id, at=one.made_at, night=False)
+            async with scope.connection() as conn:
+                await conn.execute("DELETE FROM agentzaaheen.fact_sheets")
+
+    with pytest.raises(StoreError) as caught:
+        run(body())
+    assert caught.value.code is StoreErrorCode.REJECTED
+
+
+def test_an_archived_project_keeps_nothing_older_than_90_days(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            control = FactSheetControl(db, TENANT)
+            old, unused = new(TODAY - timedelta(days=100)), new(TODAY - timedelta(days=95))
+            await control.save(GARDEN, old)
+            await control.use(GARDEN, old.sheet_id, at=old.made_at, night=True)
+            await control.save(GARDEN, unused)
+            assert await control.archived() == []
+            conn = await connect_as(test_db.app_url, TENANT, GARDEN.workspace_id)
+            try:
+                await conn.execute(
+                    "UPDATE agentzaaheen.workspaces SET state = 'archived', step_up_at = now(),"
+                    " state_changed_by = 'user:chairman', state_changed_at = now() WHERE workspace_id = $1",
+                    GARDEN.workspace_id,
+                )
+            finally:
+                await conn.close()
+            (gone,) = await control.archived()
+            assert gone.workspace_id == GARDEN.workspace_id
+            assert await control.forget(gone, TODAY, archived=True) == 2
+            assert await control.newest(gone) is None
 
     run(body())
 

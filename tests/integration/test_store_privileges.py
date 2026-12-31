@@ -142,7 +142,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "workspace_sources": read_add,  # removed only with the workspace, by the owner function
         "scout_runs": read_add,  # plus UPDATE on how a run moves and ends (column grants)
         "daily_summaries": read_add,  # plus UPDATE on made_at and facts: a day made again replaces it
-        # Fact sheets (0081): plus UPDATE on everything but whose it is (column grants). A trigger refuses
+        # Fact sheets (0082): plus UPDATE on everything but whose it is (column grants). A trigger refuses
         # both UPDATE and DELETE of one that was used, for 90 days.
         "fact_sheets": {"SELECT", "INSERT", "DELETE"},
         "briefings": read_add,  # plus UPDATE on whether it was sent (column grants)

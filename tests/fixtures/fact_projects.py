@@ -39,6 +39,7 @@ from agentzaaheen.core.api.views import (
 from agentzaaheen.core.llm_gateway.cloud_check import KnownNames
 from agentzaaheen.core.llm_gateway.route import FixedNames, NameSource
 from agentzaaheen.core.metrics import Freshness
+from agentzaaheen.core.policy.fact_sheets import Start
 from agentzaaheen.core.scheduler import Schedule
 from agentzaaheen.core.store import NewSheet, SheetRow, StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
 from tests.fixtures.pretend_github import PretendGitHub
@@ -154,9 +155,9 @@ class Kept:
         nights = [row for row in self._of(workspace) if row.night_at is not None]
         return max(nights, key=lambda row: row.night_at or row.made_at, default=None)
 
-    async def forget(self, workspace: WorkspaceRow, now: datetime) -> int:
-        rows, last = self._of(workspace), await self.last_night(workspace)
-        old = [r for r in rows if r.used_at and r.used_at < now - timedelta(days=90) and r != last]
+    async def forget(self, workspace: WorkspaceRow, now: datetime, *, archived: bool = False) -> int:
+        rows, last = self._of(workspace), None if archived else await self.last_night(workspace)
+        old = [r for r in rows if (r.used_at or r.made_at) < now - timedelta(days=90) and r != last]
         rows[:] = [row for row in rows if row not in old]
         return len(old)
 
@@ -179,6 +180,9 @@ class World:
     customers: tuple[str, ...] | None = ()  # None: the owner never set up the list of names
     approved: tuple[str, ...] | None = ("README.md",)  # None: no setup was approved
     documents_down: bool = False
+    # When the agents of every project start (``None``: their schedules cannot be read): 20:00 each day.
+    starts: Sequence[Start] | None = ((time(20, 0), 127),)
+    archived: Sequence[WorkspaceRow] = ()
     slow: str | None = None  # this project's GitHub never answers
     asked: list[str] = field(default_factory=list)
 
@@ -252,6 +256,14 @@ class World:
             raise down()
         return self.approved
 
+    async def scheduled(self, _workspace: WorkspaceRow) -> Sequence[Start]:
+        if self.starts is None:
+            raise down()
+        return self.starts
+
+    async def gone(self) -> Sequence[WorkspaceRow]:
+        return self.archived
+
     async def proposals(self, workspace_id: UUID) -> int:
         if workspace_id == HARBOUR.workspace_id:
             raise down()
@@ -271,9 +283,11 @@ class World:
         async def opened() -> object:
             return control
 
+        world = self
+
         class Directory:
             def all(self) -> Sequence[WorkspaceRow]:
-                return EVERYONE
+                return [one for one in EVERYONE if one not in world.archived]
 
         code = ProjectCode(GitHubKeys(vault=self.vault), self.saved, httpx.MockTransport(self.serve))
         return LaptopFactSheets(
@@ -282,9 +296,10 @@ class World:
             clock=self.clock,
             schedule=self.schedule,
             settle_s=settle_s,
+            archived=self.gone,
             sources=SheetSources(
                 portfolio=self, services=SERVICES, links=self.links, code=code, earlier=self.earlier,
-                names=self.names, documents=self.documents,
+                names=self.names, documents=self.documents, starts=self.scheduled,
                 waiting={"proposals of agents wait for a person's approval": self.proposals},
             ),
         )  # fmt: skip

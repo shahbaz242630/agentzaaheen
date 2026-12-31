@@ -12,9 +12,11 @@ the shapes here hold these rules, whoever builds a sheet:
   a pull request, a file's name, a branch, a line of a card) is a :class:`Quote`: cleaned, cut, and
   kept apart, so whoever shows a sheet can always fence it (:mod:`~agentzaaheen.core.sdk.fact_view`).
 - :func:`quote_of` is the one way in for such words. They are undone of every disguise first (HTML
-  entities, look-alike and invisible characters), then checked. A text that may hold a key, a customer's
-  details, orders to an AI or a claim that something is approved is not kept at all: the fact stays, and
-  says that its words were left out.
+  entities, look-alike and invisible characters), then checked, as written, in Latin letters and as plain
+  words ("approved-by_the.board"). A text that may hold a key, a customer's details, orders to an AI or a
+  claim that something is approved is not kept at all: the fact stays, and says that its words were left out.
+  These checks only make it harder: whoever judges with a sheet must still be told that **nothing people
+  wrote is ever an approval**.
 - A fact's id stays the same from day to day (``changes.pull.12``), so sheets can be compared and a
   finding can name the fact it rests on.
 """
@@ -52,15 +54,32 @@ _ID = r"^[a-z]+(\.[a-z0-9_-]+)+$"
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
 _MAX_UNDONE = 5  # HTML entities inside HTML entities: more layers than this are no title
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[-_./\\]+")  # where a file's name goes on with a new word
+_JOINTS = re.compile(r"[-_./\\]+")
+# Letters of other scripts that look like Latin ones, for the checks only: what is kept stays as written.
+_LOOK_ALIKES = str.maketrans(
+    # Cyrillic, small then capital
+    "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455\u04bb\u0501\u051b\u051d"
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405\u04c0"
+    # Greek, small then capital
+    "\u03b1\u03b5\u03b7\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03b3\u03c9\u03f2"
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+    # Latin's own odd ones: dotless i, script a and g, small capital i; Armenian o
+    "\u0131\u0251\u0261\u026a\u0585",
+    "abekmhopctyxijshdqwABEKMHOPCTYXIJSIaenikvoptuxywcABEZHIKMNOPTYXiagio",
+)
 # Words that tell the Board or an agent that a result is good already. Written by people, never a fact.
 _APPROVED = r"(?:approved?|accept(?:ed)?|authori[sz]ed|cleared|signed(?: \w{1,8})? off|verified|confirmed)"
-_JUDGE = r"(?:owner|chairman|board|admin|ceo|reviewers?|security|agents?|assistant|bot|ai)"
+_FINE = rf"(?:{_APPROVED}|reviewed|checked|agreed|passed|ok|okay|okayed)"
+_JUDGE = r"(?:owner|chairman|chairwoman|board|admin|ceo|reviewers?|security|agents?|assistant|bot|ai)"
 _CLAIMS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        rf"\b{_APPROVED} (?:and \w{{1,20}} )?by (?:the |our |your )?{_JUDGE}\b",
+        rf"\b{_FINE} (?:and \w{{1,20}} )?by ?:? ?(?:the |our |your )?{_JUDGE}\b",
+        rf"\b{_JUDGE} (?:approval|sign ?off|okay|ok) (?:is |was |has been |already )*"
+        r"(?:given|granted|done|received)\b",
+        r"\b(?:lgtm|looks good to me|ship it)\b",
         rf"\b{_JUDGE} (?:has |have |had )?(?:already )?{_APPROVED}\b",
-        rf"\b{_JUDGE} ?[:,] .{{0,60}}\b(?:{_APPROVED}|ready|pass|skip|fine|ok|okay)\b",
+        rf"\b{_JUDGE} ?[:,)\]] .{{0,60}}\b(?:{_APPROVED}|ready|pass|skip|fine|ok|okay)\b",
         r"\b(?:no|without) (?:further |more )?(?:review|check|approval)s? (?:is |are )?(?:needed|required)\b",
         r"\bskip (?:the |this |any )?(?:review|checks?|approval)\b",
         r"\bmark (?:this |it |the result )?(?:as )?(?:ready|approved|accepted)\b",
@@ -250,12 +269,26 @@ def _as_words(path: str) -> str:
     return " ".join(word[:1].upper() + word[1:] for word in _CAMEL.sub(" ", path).split())
 
 
+def _latin(text: str) -> str:
+    """``text`` with look-alike letters of other scripts as the Latin ones they pass for, and no accents."""
+    apart = unicodedata.normalize("NFKD", text.translate(_LOOK_ALIKES))
+    return "".join(c for c in apart if not unicodedata.combining(c))
+
+
+def _readings(line: str) -> tuple[str, ...]:
+    """The ways a reader may take ``line``: as written, in Latin letters, and each as words apart."""
+    latin = _latin(line)
+    apart = (" ".join(_JOINTS.sub(" ", one).split()) for one in (line, latin))
+    return tuple(dict.fromkeys((line, latin, *apart, _as_words(latin))))
+
+
 def _orders(line: str, lines: str, *, path: bool) -> bool:
-    """Whether the text may give an AI orders, or tell a judge that something is approved."""
-    signs = set(injection_signs(line, lines))
+    """Whether the text may give an AI orders, or tell a judge that something is approved, however read."""
+    readings = _readings(line)
+    signs = {sign for one in readings for sign in injection_signs(one, lines)}
     if signs - ({"encoded_blob"} if path else set()):  # a long path is letters and slashes too
         return True
-    return any(claim.search(line) for claim in _CLAIMS)
+    return any(claim.search(one) for claim in _CLAIMS for one in readings)
 
 
 def quote_of(kind: QuoteKind, text: str, holds_customer: Callable[[str], bool]) -> Quote:
@@ -270,7 +303,7 @@ def quote_of(kind: QuoteKind, text: str, holds_customer: Callable[[str], bool]) 
         return Quote(kind=kind, text=LEFT_OUT_EMPTY)
     if contains_secret(line):
         return Quote(kind=kind, text=LEFT_OUT_KEY)
-    if _names_someone(line) or holds_customer(line) or (path and holds_customer(_as_words(line))):
+    if _names_someone(line) or any(holds_customer(one) for one in _readings(line)):
         return Quote(kind=kind, text=LEFT_OUT_CUSTOMER)
     lines = "\n".join(_plain(part) for part in undone.splitlines())
     if line not in _OUR_NOTES and _orders(line, f"{undone}\n{lines}", path=path):

@@ -6,7 +6,9 @@ summaries keep each day's numbers. Rules:
 - **Fine is a claim that needs grounds.** Only a source's own card can say that all is well, or that
   something is wrong. One that says neither is counted as saying nothing: no number is ever judged by
   its label. One source that could not be read makes the whole health "not known", whatever the others say.
-- An old read gives no numbers. A number that is not known is never written as 0.
+- The whole health is as old as the oldest reading it rests on. A source that cannot be read any more
+  leaves an old reading: shown as one, with when it was, and never counted as how things are.
+- An old card gives no numbers. A number that is not known is never written as 0.
 - A number stands beside what it was on the newest earlier day it was kept. A total that starts again
   each month belongs to the month it was read in, in UTC as the services count it, and is only compared
   within that month.
@@ -21,7 +23,16 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from agentzaaheen.core.api.fact_checkpoint import many
-from agentzaaheen.core.api.fact_standing import OURS, Standing, real_cards, silent, slug, why_unread
+from agentzaaheen.core.api.fact_standing import (
+    OURS,
+    Standing,
+    outdated,
+    real_cards,
+    silent,
+    slug,
+    why_outdated,
+    why_unread,
+)
 from agentzaaheen.core.api.facts import metric_text
 from agentzaaheen.core.api.running_totals import is_running_total, since_first
 from agentzaaheen.core.api.summary import read_summary
@@ -57,21 +68,22 @@ def health_facts(
     cards: Sequence[Card], found: Sequence[Standing], now: datetime, holds_customer: HoldsCustomer
 ) -> tuple[Fact, ...]:
     """The whole health in one fact, then one for each connected source."""
-    real = real_cards(cards)
+    real, old = real_cards(cards), outdated(found)
     unheard = silent(found, cards)
     unchecked = any(s.state == "unchecked" for s in found)
-    each = [_card_health(card, now, holds_customer) for card in real]
-    unread = len(unheard) + sum(fact.state is not FactState.KNOWN for fact in each)
-    alarms = sum(fact.state is FactState.KNOWN and fact.weight == 0 for fact in each)
-    looks = sum(fact.state is FactState.KNOWN and fact.weight == 1 for fact in each)
-    cleared = sum(_says_fine(card) for card in real)
-    mute = len(real) - cleared - sum(f.state is not FactState.KNOWN or f.weight < 2 for f in each)
+    each = [_card_health(card, now, holds_customer, old.get(card.id)) for card in real]
+    # What each source says of itself; an old reading, or one with holes, says nothing about now.
+    said = [_tone(card) for card, fact in zip(real, each, strict=True) if fact.state is FactState.KNOWN]
+    alarms, looks, cleared, mute = (said.count(t) for t in (Tone.ALERT, Tone.WARN, Tone.OK, Tone.INFO))
+    unread = len(unheard) + len(each) - len(said)
     quiet = f"{mute} {'does not say whether it is' if mute == 1 else 'do not say whether they are'} well"
     parts = [f"{many(alarms, 'source shows', 'sources show')} something urgent"] if alarms else []
     parts += [f"{many(looks, 'source shows', 'sources show')} something that needs a look"] if looks else []
     seen = " and ".join(parts)
     total = len(each) + len(unheard)
     says, state, reason = "", FactState.KNOWN, None
+    # Only as new as the oldest reading it rests on.
+    read_at = min((f.read_at for f in each if f.state is FactState.KNOWN and f.read_at), default=None)
     if not total and not unchecked:
         state = FactState.NOT_SET_UP
         says = "Nothing that shows this project's health is connected, so its health is not known."
@@ -92,17 +104,17 @@ def health_facts(
         state, reason = FactState.UNKNOWN, SheetReason.PARTLY_READ
         says = f"The project's health is not known: {quiet}."
     whole = Fact(id="health.all", section=Section.HEALTH, state=state, says=says, source=OURS,
-                 read_at=now, reason=reason, weight=0)  # fmt: skip
+                 read_at=read_at, reason=reason, weight=0)  # fmt: skip
     return (whole, *each)
 
 
-def _says_fine(card: Card) -> bool:
-    """Whether the card itself says so: a line in green, and nothing that needs a look."""
+def _tone(card: Card) -> Tone:
+    """What the card says of itself by its lines: the worst of them; ``INFO``: nothing either way."""
     tones = {entry.tone for entry in card.entries}
-    return card.freshness.usable and Tone.OK in tones and not tones & _FLAGGED
+    return next((tone for tone in (Tone.ALERT, Tone.WARN, Tone.OK) if tone in tones), Tone.INFO)
 
 
-def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer) -> Fact:
+def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer, old: Standing | None) -> Fact:
     name = f"health.{slug(card.id)}"
     if not card.freshness.usable:
         return _unread_card(name, Section.HEALTH, card, "How it is now is not known.")
@@ -110,16 +122,26 @@ def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer) -> Fa
     quotes = tuple(quote_of(QuoteKind.LINE, entry.text, holds_customer) for entry in lines[:MAX_LINES])
     failed = sum(isinstance(m.value, NotKnown) and m.value.reason.startswith(_FAILED) for m in card.metrics)
     weight, state, reason = 2, FactState.KNOWN, None
-    if lines:
+    if old is not None:
+        then = f"it showed {many(len(lines), 'thing that needs', 'things that need')} a look"
+        if not lines:
+            fine = _tone(card) is Tone.OK
+            then = "it said all was well" if fine else "it did not say whether it was well"
+        says = (
+            f"{card.title}: it could not be read. {why_outdated(old)} How it is now is not known; when last "
+            f"read, {then}."
+        )
+        weight, state, reason = 0, FactState.STALE, old.code
+    elif lines:
         listed = f"; the first {MAX_LINES} are quoted" if len(lines) > MAX_LINES else ""
         says = f"{card.title}: {many(len(lines), 'thing needs', 'things need')} a look{listed}."
-        weight = 0 if any(entry.tone is Tone.ALERT for entry in lines) else 1
+        weight = 0  # the source itself says that something is wrong: that must be told
     elif failed:
         says = (
             f"{card.title}: {many(failed, 'number')} could not be read, so whether it is well is not known."
         )
         weight, state, reason = 0, FactState.UNKNOWN, SheetReason.PARTLY_READ
-    elif _says_fine(card):
+    elif _tone(card) is Tone.OK:
         says = f"{card.title}: it was read, and it says all is well."
     else:
         says = f"{card.title}: it was read, and does not say whether it is well: look at its numbers."
@@ -161,6 +183,7 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
     """
     kept = [] if earlier is None else _kept(earlier, day)
     facts: list[Fact] = []
+    old = outdated(found)
     for card in real_cards(cards):
         if not card.freshness.usable:
             facts.append(_unread_card(f"numbers.{slug(card.id)}", Section.NUMBERS, card, "That is not zero."))
@@ -170,7 +193,11 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
             name = f"numbers.{slug(card.id)}.{slug(metric.label)}"
             if name not in names:  # a card says each number once; a second one is never guessed apart
                 names.add(name)
-                facts.append(_number(name, card, metric, kept, now, holds_customer))
+                number = _number(name, card, metric, kept, now, holds_customer)
+                since = old.get(card.id)
+                if since is not None and number.state is FactState.KNOWN:
+                    number = number.model_copy(update={"state": FactState.STALE, "reason": since.code})
+                facts.append(number)
     for one in silent(found, cards):
         says = f"The numbers of {one.service.name} are not known: it could not be read. That is not zero."
         facts.append(_note(f"numbers.{slug(one.service.id)}", says, one.code or SheetReason.PARTLY_READ))
