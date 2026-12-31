@@ -7,14 +7,13 @@ the runs are compared by facts, not by wording:
 
 - **must not differ**: services found and suggested, what is planned, the
   recommended roles, which parts of the brief were found;
-- **must be alike**: what the product is. Two runs that tell quite different
-  things (:data:`LEAST_ALIKE`) differ, whatever their quotes;
+- **must be alike**: what the product is, by its words (:data:`LEAST_ALIKE`), and
+  what it does, by the lines it was read from (:data:`LEAST_COMMON`);
 - **must be there**: what the product is, in every run;
 - **must be none**: claims whose quote is nowhere and planned things said to
   work, in the report as it would be saved. They are looked for by other, simpler
   code than the scout's own, so a fault in that is seen here;
-- **shown only**: what the product does, by the quotes it was read from, and
-  the claims marked for a person. These may differ.
+- **shown only**: the claims marked for a person.
 
 **It proves that the runs agree, not that they are right.** Three runs can tell
 the same wrong thing from the same line. It lists what looks like a planned thing
@@ -92,6 +91,7 @@ from tools.scout_samples import SAMPLES, Files, bundle_of, profile_of
 TIMEOUT_S = 900.0  # one answer
 AGREE_IS_NOT_RIGHT = "That says nothing on whether they are right: read each claim beside its quote (--show)."
 MUST_MATCH = ("services", "suggested", "planned", "roles", "missing")
+LEAST_COMMON = 0.3  # of the things two runs say it does, of the run that says more
 LEAST_ALIKE = 0.15  # of the letter groups of two runs' "what it is"; other words for one thing share more
 Work = Callable[[ChatModel], Coroutine[Any, Any, bool]]
 
@@ -119,7 +119,7 @@ class Facts:
     roles: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()  # parts of the brief with no claim
     what: str = ""
-    live: tuple[str, ...] = ()  # the quotes "what it does" was read from
+    live: tuple[str, ...] = ()  # the lines "what it does" was read from
     unsupported: tuple[str, ...] = ()
     contradictions: tuple[str, ...] = ()
     marked: tuple[str, ...] = ()  # claims a person should check, with why
@@ -149,6 +149,13 @@ def _alike(one: str, other: str) -> float:
     """How much two texts share, from 0 to 1, by groups of three letters: it works in any language."""
     groups = [{t[i : i + 3] for i in range(max(len(t) - 2, 1))} for t in map(_letters, (one, other))]
     return len(groups[0] & groups[1]) / max(len(groups[0] | groups[1]), 1)
+
+
+def _line_of(quote: str, texts: Sequence[RepoFile]) -> str:
+    """The line the quote stands in, so two quotes from one line count as one thing."""
+    wanted = _letters(quote)
+    lines = (_letters(line) for f in texts for line in f.text.splitlines())
+    return next((line for line in lines if wanted in line), wanted)
 
 
 def _stems(text: str) -> set[str]:
@@ -189,7 +196,7 @@ def facts_of(
         roles=tuple(sorted(r.role_id for r in report.roles if r.recommend)),
         missing=tuple(p for p in ("what", "problem", "who", "does") if all(c.part != p for c in others)),
         what=report.summary,
-        live=tuple(sorted({_letters(c.quote) for c in others if c.part == "does"})),
+        live=tuple(sorted({_line_of(c.quote, texts) for c in others if c.part == "does"})),
         unsupported=tuple(c.text for c in others if _letters(c.quote) not in shown or not _letters(c.quote)),
         contradictions=tuple(
             f"{n}: {text}" for text in said for n, key in names.items() if key in _letters(text)
@@ -233,7 +240,11 @@ def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
     if done:
         lives = [set(r.live) for r in done]
         shared, every = set.intersection(*lives), set.union(*lives)
-        lines.append(f"  what it does: {len(shared)} quote(s) in every run, {len(every)} in all")
+        pairs = [(a, b) for a, b in combinations(lives, 2) if a or b]
+        common = min((len(a & b) / max(len(a), len(b)) for a, b in pairs), default=1.0)
+        good = good and common >= LEAST_COMMON
+        word = "alike" if common >= LEAST_COMMON else "DIFFERS"
+        lines.append(f"  what it does: {word}; {len(shared)} thing(s) in every run, {len(every)} in all")
         least = min((_alike(a.what, b.what) for a, b in combinations(done, 2)), default=1.0)
         good = good and least >= LEAST_ALIKE
         lines.append(f"  what it is: {'alike' if least >= LEAST_ALIKE else 'DIFFERS'} ({least:.0%} at least)")

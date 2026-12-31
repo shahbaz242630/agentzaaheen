@@ -31,7 +31,11 @@ CAREFUL: dict[str, dict[str, list[Claim]]] = {
         "what": [("Potting Bench is a watering diary", "A watering diary for house plants.")],
         "problem": [("Plants die because nobody remembers", "Plants die when watering is forgotten.")],
         "who": [("It is for plant collectors in small flats", "Plant collectors in small flats.")],
-        "does": [("Log each watering with one tap", "Logs each watering")],
+        "does": [
+            ("Log each watering with one tap", "Logs each watering"),
+            ("Share a plant list with a neighbour", "Shares a plant list"),
+            ("Keep a photo history of every plant", "Keeps a photo history"),
+        ],
     },
     "no-readme": {
         "what": [("Tide times and mooring notes for harbour masters", "Tide times and mooring notes.")],
@@ -150,7 +154,7 @@ def test_what_only_one_of_two_answers_found_is_filled_in_from_the_other() -> Non
         shape.check(json.dumps(first))
     report = shape.check(json.dumps(second))
     parts = [c.part for c in report.claims]
-    assert parts == ["what", "problem", "who", "does", "does"]
+    assert parts == ["what", "problem", "who", "does", "does", "does", "does"]
     assert "- Logs each watering" in report.brief
     assert "- Shows thirsty plants" in report.brief
     assert "Plants die when watering is forgotten." in report.brief
@@ -250,6 +254,36 @@ def test_a_plan_told_in_other_words_is_listed_and_marks_are_counted() -> None:
     assert any("check this: Keeps track" in line for line in lines)
     assert lines[-1] == "  to read by a person: 4 claim(s) marked or suspected in 2 run(s)"
     assert not any("sound" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "fine"),
+    [
+        (("a", "b", "c", "d", "e"), ("a",), False),  # five things and one
+        (("a", "b"), ("c", "d"), False),
+        (("a", "b", "c"), ("a", "b", "d"), True),
+        (("a",), ("a",), True),
+        ((), (), True),
+    ],
+)
+def test_runs_that_tell_other_things_it_does_differ(
+    one: tuple[str, ...], other: tuple[str, ...], fine: bool
+) -> None:
+    lines, good = compared([Facts(what="x", live=one), Facts(what="x", live=other)])
+    assert good is fine
+    assert any(line.startswith("  what it does: DIFFERS") for line in lines) is not fine
+
+
+def test_two_quotes_from_one_line_are_the_same_thing() -> None:
+    (bundle, profile), shape = repo("clear-readme").read(), shape_for("clear-readme")
+    report = shape.check(reply("clear-readme"))
+    does = next(c for c in report.claims if c.part == "does")
+    shorter = does.model_copy(update={"quote": "each watering with one"})
+    seen = [
+        facts_of(report.model_copy(update={"claims": (c,)}), bundle, profile, shape, 1).live
+        for c in (does, shorter)
+    ]
+    assert seen[0] == seen[1]
 
 
 def test_runs_that_differ_or_fail_are_said() -> None:
