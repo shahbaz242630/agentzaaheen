@@ -72,7 +72,7 @@ from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.board_list import BoardKind
-from agentzaaheen.core.policy.data_sources import SourceFacts, failed_in, run_record
+from agentzaaheen.core.policy.data_sources import RunRecord, SourceFacts
 from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook, FixStep, rules_hash
 from agentzaaheen.core.runner.board_fix import FixAsker, OwnVersion, persons_matter, read_outside
 from agentzaaheen.core.runner.brief import MAX_BRIEF_CHARS, clean_brief
@@ -108,6 +108,11 @@ VERDICT_WORDS: Mapping[ReviewVerdict, str] = {
     ReviewVerdict.DO_NOT_USE: "Do not use",
 }
 
+# In both of the reviewer's texts, word for word; :func:`capped` holds the same.
+EXCEPTION = (
+    "The only exception: code's sections show that not one of its tools has anything to answer from, or "
+    "code's record shows that every tool it tried had a real outage, and it claims nothing else."
+)
 ANSWER_SHAPE = (
     "## Your answer\n"
     "Answer with one JSON object and nothing else, in exactly this shape:\n"
@@ -135,23 +140,22 @@ ANSWER_SHAPE = (
     "brief)' or the name of a tool, does not belong: say to take it out. The lines in brackets at the very "
     "end of an answer are code's own notes, and a list of claims apart from the text is for the reviewer: "
     "neither is part of the text.\n"
-    "- The section 'What its tools did in this run', also written by code before the result, names the tools "
-    "that were tried and failed. A result that says a source is missing or could not be read is honest when "
-    "either section shows it, and an outage, also one that comes back day after day, is never a reason to "
-    "send a result back. It is a fault when neither section shows it.\n"
+    "- The section 'What its tools did in this run' is code's record of the run. A result that says a source "
+    "is missing or could not be read is honest when either section shows it, and an outage, also one that "
+    "comes back day after day, is never a reason to send a result back. It is a fault when neither section, "
+    "nor what the result says a tool answered, shows it. A call that failed for a reason that is no outage "
+    "excuses nothing.\n"
     "- An improvement is not a fault. More detail, other words, another angle or a nicer layout is never a "
     "reason to send a result back: leave it out, and answer ready with points [].\n"
     "- This never excuses a fault: a claim or figure that nothing it read supports, a number that looks made "
     "up, a severity its evidence does not carry, an outside fact with no source, a secret, or someone's "
     "personal data. With no such section, do not guess what is connected.\n"
-    "- Never ready: a result whose answers cite 0 web links while the task needed outside facts (a factual "
-    "task), or one that mostly restates the previous step's result in other words. At most needs_changes, "
-    "with a point saying why. One exception: where web search is not set up, a result that says so and makes "
-    "no claim about the outside world is complete; any claim it does make about it still needs its link.\n"
+    "- Never ready, at most needs_changes with a point saying why: a result whose answers cite 0 web links "
+    "while the task needed outside facts (a factual task), one that mostly restates the previous step's "
+    f"result in other words, and one that read nothing. {EXCEPTION}\n"
     "- Code says above each answer which tools it read. What an agent read with its own tools (the project's "
     "code, numbers, checks, the team's findings) has no web link: never ask for one there; ask for the "
-    "number, name, file or date instead. An answer that read nothing is at most needs_changes, unless code's "
-    "section shows that not one of its tools has anything to answer from, and it claims nothing else.\n"
+    "number, name, file or date instead.\n"
     "- Each answer says its kind and severity: point out one rated higher than its evidence shows (a risk, "
     "incident, P1 or P2 that rests on one weak source or none).\n"
     "You never send, publish, spend or change anything. Code, not you, decides what happens next: where the "
@@ -242,11 +246,13 @@ UNREAD_POINT = "It used none of its tools, so nothing in it was checked: read th
 RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
 
 
-def capped(review: Review, steps: int, findings: Sequence[Finding]) -> Review:
+def capped(review: Review, steps: int, findings: Sequence[Finding], *, unable: bool = False) -> Review:
     """``review`` with a ``ready`` verdict lowered to ``needs_changes`` when its result rests on nothing.
 
     That is a last step whose answers cite no web link, when it used web research tools, or (in a chain of
-    two or more steps) used no tool at all. Its point goes first; the others follow, up to the limit.
+    two or more steps) used no tool at all. Its point goes first; the others follow, up to the limit. Two
+    results with nothing read are left as judged, as the rules say: ``unable``, code knows that none of its
+    tools has anything to answer from; and every tool it tried had an outage (:attr:`RunRecord.all_down`).
     """
     if review.verdict is not ReviewVerdict.READY or not findings or any(_web_links(f) for f in findings):
         return review
@@ -255,8 +261,8 @@ def capped(review: Review, steps: int, findings: Sequence[Finding]) -> Review:
         point = UNREAD_POINT
     elif read & RESEARCH_TOOLS:
         point = NO_SOURCE_POINT
-    elif steps > 1 and not read and not any(_failed(f) for f in findings):
-        # A chain's later step: the one before it exists. One whose tool failed did try, and says so.
+    elif steps > 1 and not read and not unable and not _record(findings).all_down:
+        # A chain's later step: the one before it exists.
         point = RESTATED_POINT
     else:
         return review
@@ -286,36 +292,23 @@ def _web_links(finding: Finding) -> int:
     return sum(1 for e in finding.evidence if e.url is not None)
 
 
-def _answered(finding: Finding) -> list[str]:
-    """The tools that answered the finding's run, as code recorded them."""
-    named = [
-        e.metric_id.removeprefix("tool:")
-        for e in finding.evidence
-        if (e.metric_id or "").startswith("tool:") and e.metric_id
-    ]
-    return list(dict.fromkeys(named))
-
-
-def _failed(finding: Finding) -> dict[str, str]:
-    """The tools that failed in the finding's run, each with its code."""
-    return failed_in(e.metric_id for e in finding.evidence)
+def _record(findings: Sequence[Finding]) -> RunRecord:
+    """How the calls of the run went, as code kept it with its findings."""
+    return RunRecord.of(e.metric_id for f in findings for e in f.evidence)
 
 
 def _tools_read(finding: Finding) -> str:
-    """Which tools answered its run and which failed, for the line above an answer."""
-    failed = ", ".join(f"{tool} ({code})" for tool, code in _failed(finding).items())
-    return (", ".join(_answered(finding)) or "none") + (f"; tried and failed: {failed}" if failed else "")
+    """The tools that answered its run, for the line above an answer."""
+    return ", ".join(_record([finding]).answered) or "none"
 
 
 def _facts(sources: SourceFacts | None, findings: Sequence[Finding]) -> str:
-    """What code knows for the reviewer: what the project could supply, and what the run's tools did."""
+    """What code knows for the reviewer: what the project could supply, and how the run's calls went."""
     supply = "" if sources is None else sources.for_reviewer()
-    failed = {tool: code for f in findings for tool, code in _failed(f).items()}
-    if not findings or not (supply or failed):
+    record = _record(findings)
+    if not findings or not (supply or record.down or record.others):
         return supply
-    return "\n\n".join(
-        p for p in (supply, run_record((t for f in findings for t in _answered(f)), failed)) if p
-    )
+    return f"{supply}\n\n{record.text()}" if supply else record.text()
 
 
 def reviewed_parts(
@@ -516,7 +509,7 @@ class BoardReviewer:
         customer_side = tainted or run_id is None
         before = None if self._board is None else await self._board.before(workspace)
         parts = reviewed_parts(chain, findings, sources, brief)
-        asked = await self._asked(chain, findings, parts, customer_side=customer_side)
+        asked = await self._asked(chain, findings, parts, customer_side=customer_side, sources=sources)
         review = ChainReview(
             uuid4(),
             chain.chain_id,
@@ -568,7 +561,7 @@ class BoardReviewer:
         chain = done.as_chain(self._clock())
         parts = reviewed_parts(chain, findings, done.sources, done.brief)
         asked = (
-            await self._asked(chain, findings, parts, customer_side=customer_side)
+            await self._asked(chain, findings, parts, customer_side=customer_side, sources=done.sources)
             if before is None
             else _Asked(None, _WAITS.get(before, _WAITS[BoardCode.OFF]))
         )
@@ -599,7 +592,7 @@ class BoardReviewer:
             outside = read_outside(every)
             own = None if asker is None else OwnVersion(
                 asker, done.task, findings, outside=outside, max_chars=MAX_REVIEWED_CHARS,
-                facts="" if done.sources is None else done.sources.for_reviewer(),
+                facts=_facts(done.sources, findings),
             )  # fmt: skip
         persons = persons_matter(done.task, every, proposed=await tasks.proposed(run_ids))
         look = BoardLook(
@@ -617,6 +610,7 @@ class BoardReviewer:
         parts: list[PromptPart],
         *,
         customer_side: bool,
+        sources: SourceFacts | None,
     ) -> _Asked:
         if customer_side:  # never to a cloud model; the reviewer is one
             return _Asked(None, ReviewSkip.CUSTOMER_DATA)
@@ -642,7 +636,8 @@ class BoardReviewer:
                 say(self._log, "board_review_bad_shape", reason=fault.value, attempt=attempt + 1,
                     chars=len(reply.text))  # fmt: skip
             else:
-                kept = capped(found, len(chain.steps), findings)
+                unable = sources is not None and sources.unable
+                kept = capped(found, len(chain.steps), findings, unable=unable)
                 if kept is not found:
                     say(self._log, "board_review_capped", verdict=kept.verdict.value, count=len(findings))
                 return _Asked(kept, None, model, cost)

@@ -1058,9 +1058,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
         if switches is not None
         else None,
-        at_start=read_at_start(
-            wired, directory, _repos_of(switches, repos), github=bool(ns.github_token_env)
-        ),
+        at_start=read_at_start(wired, _repos_of(switches, repos), github=bool(ns.github_token_env)),
     )
     # ... its revenue, from whichever payment services its project connected
     payment_reads = PaymentReads(
@@ -2069,25 +2067,15 @@ def _summary_history(switches: LaptopSwitches) -> History:
     return recent
 
 
-def read_at_start(
-    wired: Mapping[str, tuple[str, tuple[str, ...]]],
-    directory: WorkspaceDirectory,
-    repos: Repos,
-    *,
-    github: bool,
-) -> AtStart:
+def read_at_start(wired: Mapping[str, tuple[str, tuple[str, ...]]], repos: Repos, *, github: bool) -> AtStart:
     """Which connectors a workspace is read with from this start's flags and lists, without a connection.
 
-    Supabase and uptime for the projects on their lists (also where a list names an address no project has
-    now: whose it was is not known); with a GitHub key given at start (``github``), every project with a
-    repository, also one added since.
+    Supabase and uptime for the projects on their lists; with a GitHub key given at start (``github``), every
+    project with a repository, also one added since.
     """
 
     async def of(workspace: WorkspaceRow) -> frozenset[str]:
-        def mine(project: str) -> bool:  # an address no project has now may be this one's old one
-            return project == workspace.slug or directory.find(project) is None
-
-        lists = {c for c, (_, projects) in wired.items() if c != "github" and any(map(mine, projects))}
+        lists = {c for c, (_, projects) in wired.items() if c != "github" and workspace.slug in projects}
         return frozenset(lists | ({"github"} if github and workspace.slug in await repos() else set()))
 
     return of

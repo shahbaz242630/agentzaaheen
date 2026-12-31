@@ -16,8 +16,9 @@ agent's tools says how it stands in the workspace (:class:`SourceState`, given w
 at is :attr:`~SourceState.UNCHECKED`. None of them ever stops a run.
 
 **What happened while it worked** is recorded too: a tool that failed, or answered that it could not read all
-of its source (:class:`PartlyRead`), is kept with the finding (:func:`failed_mark`) and shown to the reviewer
-(:func:`run_record`), so an honest "it could not be read" is told apart from an excuse.
+of its source (:class:`PartlyRead`), is kept with the finding (:func:`call_mark`) and shown to the reviewer
+(:class:`RunRecord`), so an honest "it could not be read" is told apart from an excuse. Only a real outage
+(:data:`OUTAGES`) is one: a call the agent got wrong is told as no more than that.
 
 These words stand outside the prompts' untrusted fences, so every one of them is fixed here: no project name,
 no vendor's answer, no error text, and a tool this module does not know is never named.
@@ -40,6 +41,7 @@ class SourceState(StrEnum):
     PARTLY = "partly"  # several services behind one tool: some were read, at least one was not
     PAUSED = "paused"  # read, and it says itself that it is paused
     TROUBLED = "troubled"  # read, and it says itself that it is not running as it should
+    UNSETTLED = "unsettled"  # read, and it is starting, or in a state we do not know: neither well nor unwell
     KEPT = "kept"  # taken away, and what was read before is still here
     UNREADABLE = "unreadable"  # set up, but it gives nothing now: failing, paused, stopped or not read yet
     UNCHECKED = "unchecked"  # we could not look
@@ -87,8 +89,13 @@ _STATE_WORDS: Mapping[SourceState, str] = {
         "what it does not give is unknown, never zero"
     ),
     SourceState.TROUBLED: (
-        "CONNECTED, BUT NOT RUNNING AS IT SHOULD (unhealthy, failed, restarting or removed). That is news to "
-        "report, whatever its numbers say; what it does not give is unknown, never zero"
+        "CONNECTED, BUT NOT RUNNING AS IT SHOULD (unhealthy, failed or removed). That is news to "
+        "report, "
+        " whatever its numbers say; what it does not give is unknown, never zero"
+    ),
+    SourceState.UNSETTLED: (
+        "connected, and it is starting or in a state this app does not know: say so, and call it neither "
+        "well nor broken"
     ),
     SourceState.KEPT: (
         "NOT CONNECTED ANY MORE: only what was read before is kept here, and nothing new comes in. Say so"
@@ -130,6 +137,17 @@ class SourceFacts:
     needs: frozenset[str] = frozenset()  # any one of these is enough to do the job (the card's own row)
     # A person gave it tools of a custom server: those may hold what a source here does not.
     custom: bool = False
+    # The task or the project's brief gives an https address, so a page can be opened without a search.
+    address: bool = False
+
+    @property
+    def _no_search(self) -> bool:
+        return self.states.get("web.search") in _MISSING
+
+    @property
+    def _opens_given(self) -> bool:
+        """Whether it has no search, but an address to open and the tool for it."""
+        return self._no_search and self.address and self.states.get("web.read") is SourceState.READY
 
     @property
     def nothing(self) -> bool:
@@ -137,6 +155,7 @@ class SourceFacts:
         return (
             bool(self.needs)
             and not self.custom
+            and not ("web.search" in self.needs and self._opens_given)
             and all(self.states.get(tool) in _MISSING for tool in self.needs)
         )
 
@@ -144,10 +163,10 @@ class SourceFacts:
     def unable(self) -> bool:
         """Whether not one tool of the agent has anything to answer from here.
 
-        Opening web pages does not count without a search: nothing says which page to open.
+        Opening web pages does not count without a search or a given address: nothing says which to open.
         """
-        without_search = self.states.get("web.search") in _MISSING
-        tools = [t for t in self.states if not (t == "web.read" and without_search)]
+        idle = self._no_search and not self.address
+        tools = [t for t in self.states if not (t == "web.read" and idle)]
         return bool(tools) and not self.custom and all(self.states[t] in _MISSING for t in tools)
 
     def _to_connect(self) -> list[_Source]:
@@ -175,9 +194,15 @@ class SourceFacts:
         ways = _either([one.connect for one in found])
         return f"No {missing} is connected in this project. Connect {ways} and I can do this."
 
+    def _words(self, tool: str, state: SourceState) -> str:
+        if tool == "web.read" and state is SourceState.READY and self._no_search:
+            gives = f"{'the task or' if self.address else 'neither the task nor'} the brief gives"
+            return f"opens only an address it is given, as there is no search to find one; {gives} one"
+        return _STATE_WORDS[state]
+
     def _lines(self) -> str:
         said = [
-            f"- {_SOURCES[tool].what} ({tool}): {_STATE_WORDS[state]}."
+            f"- {_SOURCES[tool].what} ({tool}): {self._words(tool, state)}."
             for tool, state in sorted(self.states.items())
             if tool in _SOURCES
         ]
@@ -228,53 +253,122 @@ class PartlyRead(str):
         return made
 
 
-FAILED_MARK = "tool_failed:"  # how a finding's evidence names a tool that failed in its run
-_CODE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+# What counts as an outage: the source itself did not answer, or not in time. A short, closed list: a call the
+# agent got wrong, an address it made up, or a custom server's own error is none, whatever it says.
+OUTAGES = frozenset(
+    {
+        "source.unavailable",
+        "source.auth",
+        "source.rate_limited",
+        "source.bad_response",
+        "net.timeout",
+        "net.unavailable",
+        "net.auth",
+        "net.rate_limited",
+        "net.server_error",
+        "net.bad_response",
+        "freshness.stale",
+        "freshness.alert",
+        "freshness.never",
+    }
+)
+# The agent chooses the pages it opens: a name that does not exist or a page closed to us is not down.
+_PAGE_OUTAGES = frozenset({"net.timeout", "net.rate_limited", "net.server_error"})
+NO_OUTAGE = "call.no_outage"  # the call was refused, or failed for a reason that is no outage we know of
+_FAILED = "tool_failed:"
+_NO_OUTAGE = "tool_no_outage:"
+RUN_MARKS = (_FAILED, _NO_OUTAGE)  # evidence that says how a call went: it backs nothing
+_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 
 
-def failed_mark(tool: str, code: str) -> str:
-    """The evidence entry of a tool that failed: its name and a fixed code, never a vendor's words."""
-    kept = code[:48].rstrip(".")
-    return f"{FAILED_MARK}{tool[:60].rstrip('.')}:{kept if _CODE.fullmatch(kept) else 'source.unavailable'}"
+def call_code(tool: str, code: str) -> str:
+    """``code`` when it says the tool's source was down; any other failed call is only that."""
+    if tool.startswith("mcp."):  # another server's own word for it: we cannot tell why
+        return NO_OUTAGE
+    return code if code in (_PAGE_OUTAGES if tool == "web.read" else OUTAGES) else NO_OUTAGE
 
 
-def failed_in(marks: Iterable[str | None]) -> dict[str, str]:
-    """The tools the ``marks`` say failed, each with its code; an entry of another shape is left out."""
-    found: dict[str, str] = {}
-    for mark in marks:
-        if mark is None or not mark.startswith(FAILED_MARK):
-            continue
-        tool, _, code = mark.removeprefix(FAILED_MARK).partition(":")
-        if _CODE.fullmatch(tool) and _CODE.fullmatch(code):
-            found.setdefault(tool, code)
-    return found
+def call_mark(tool: str, code: str) -> str:
+    """The evidence entry of a call that failed: the tool's name, and the outage's code if it was one."""
+    name = tool[:80].rstrip(".")
+    return f"{_NO_OUTAGE}{name}" if code == NO_OUTAGE else f"{_FAILED}{name}:{code}"
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """How the calls of one run went, as code recorded them with its findings."""
+
+    answered: tuple[str, ...] = ()
+    down: Mapping[str, str] = field(
+        default_factory=dict
+    )  # tool to outage code, also of one that answered too
+    others: tuple[str, ...] = ()  # tools with a call that failed for a reason that is no outage
+
+    @classmethod
+    def of(cls, marks: Iterable[str | None]) -> RunRecord:
+        """The record the evidence entries ``marks`` hold; one of another shape is left out."""
+        answered: dict[str, None] = {}
+        down: dict[str, str] = {}
+        others: dict[str, None] = {}
+        for mark in marks:
+            kind, _, rest = (mark or "").partition(":")
+            tool, _, code = rest.partition(":")
+            if not _NAME.fullmatch(tool):
+                continue
+            if kind == "tool":
+                answered[tool] = None
+            elif f"{kind}:" == _FAILED and call_code(tool, code) != NO_OUTAGE:
+                down.setdefault(tool, code)
+            elif f"{kind}:" == _NO_OUTAGE:
+                others[tool] = None
+        return cls(tuple(answered), down, tuple(others))
+
+    @property
+    def all_down(self) -> bool:
+        """Whether every tool the run tried had an outage, and none answered."""
+        return bool(self.down) and not self.answered and not set(self.others) - set(self.down)
+
+    def text(self) -> str:
+        """For the reviewer, in fixed words and codes."""
+        silent = {t: c for t, c in self.down.items() if t not in self.answered}
+        partly = {t: c for t, c in self.down.items() if t in self.answered}
+        lines = [
+            f"- answered: {_listed(self.answered)}",
+            f"- had an outage and did not answer: {_coded(silent)}",
+        ]
+        if partly:
+            lines.append(f"- answered, but a try failed or part of it could not be read: {_coded(partly)}")
+        if self.others:
+            lines.append(f"- a call failed for a reason that is no outage we know of: {_listed(self.others)}")
+        return (
+            "## What its tools did in this run\n"
+            "Recorded by code as it happened, not written by the agent:\n" + "\n".join(lines)
+        )
+
+
+def _shown(tool: str) -> str:
+    """A tool's name; one of a custom server, whose name is somebody else's words, only as what it is."""
+    return "a custom server's tool" if tool.startswith("mcp.") else tool
 
 
 def _listed(tools: Iterable[str]) -> str:
-    """Tools by name; one of a custom server, whose name is somebody else's words, only as what it is."""
-    shown = ("another tool" if t.startswith("mcp.") or not _CODE.fullmatch(t) else t for t in tools)
-    return ", ".join(dict.fromkeys(shown)) or "none"
+    return ", ".join(dict.fromkeys(map(_shown, tools))) or "none"
 
 
-def run_record(answered: Iterable[str], failed: Mapping[str, str]) -> str:
-    """What code saw the agent's tools do in the run under review, in fixed words and codes."""
-    tried = ", ".join(f"{_listed([tool])} ({code})" for tool, code in failed.items()) or "none"
-    return (
-        "## What its tools did in this run\n"
-        "Recorded by code as it happened, not written by the agent:\n"
-        f"- answered: {_listed(answered)}\n"
-        f"- tried, and failed or could not read all of their source: {tried}"
-    )
+def _coded(tools: Mapping[str, str]) -> str:
+    return ", ".join(f"{_shown(tool)} ({code})" for tool, code in tools.items()) or "none"
 
 
 __all__ = [
-    "FAILED_MARK",
     "NOT_CONNECTED",
+    "NO_OUTAGE",
+    "OUTAGES",
+    "RUN_MARKS",
     "PartlyRead",
+    "RunRecord",
     "SourceFacts",
     "SourceState",
     "absent",
-    "failed_in",
-    "failed_mark",
-    "run_record",
+    "call_code",
+    "call_mark",
 ]

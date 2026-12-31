@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
@@ -95,6 +95,7 @@ class WorkNote:
     body: str
     answers: UUID | None = None
     customer_side: bool = False  # what it says may hold customer words (beyond its role's own rule)
+    once: bool = False  # its id is its task's and step's, so posting it again changes nothing
 
 
 @dataclass(frozen=True)
@@ -196,7 +197,7 @@ class WorkBoard:
                     workspace_id, workspace, note, role=role, verdict=NoteVerdict.HELD_BACK, message=None
                 )
                 return NotePosted(NoteVerdict.HELD_BACK)
-            message_id = uuid4()
+            message_id = uuid5(note.task_id, note.step.value) if note.once else uuid4()
             message = BoardMessage(
                 id=message_id,
                 tenant_id=self._tenant,

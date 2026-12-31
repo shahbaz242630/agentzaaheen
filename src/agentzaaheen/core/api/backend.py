@@ -69,10 +69,12 @@ def backend_card(health: BackendHealth, *, source_label: str, schedule: timedelt
     return card.model_copy(update={"trouble": trouble_of(health)})
 
 
-def trouble_of(health: BackendHealth) -> Literal["paused", "unwell"] | None:
+def trouble_of(health: BackendHealth) -> Literal["paused", "unwell", "unsettled"] | None:
     """What is wrong with the backend, from its own state and its services' only, never from a number."""
     if health.state is ProjectState.PAUSED:
         return "paused"
+    if health.state in {ProjectState.STARTING, ProjectState.UNKNOWN}:
+        return "unsettled"
     well = health.state is ProjectState.HEALTHY and all(service.healthy for service in health.services)
     return None if well else "unwell"
 

@@ -154,7 +154,7 @@ from urllib.parse import urlsplit
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
-from agentzaaheen.core.policy.data_sources import SourceFacts, failed_mark
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, SourceFacts, call_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
@@ -1378,7 +1378,7 @@ class ToolLoopWork:
         seen = ""
         called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
-        failed: dict[str, str] = {}  # the tools whose source failed in this run, each with its first code
+        failed: dict[str, str] = {}  # each tool with a call that failed: the outage's code if one was
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
         covers: list[DayCover] = []  # which days each day-by-day answer had numbers for
         prices = SourcePrices()  # the amounts each page showed: a price's source number is checked
@@ -1430,8 +1430,8 @@ class ToolLoopWork:
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
             called.append(step.tool)
-            if said.failed is not None:
-                failed.setdefault(step.tool, said.failed)
+            if said.failed is not None and failed.get(step.tool, NO_OUTAGE) == NO_OUTAGE:
+                failed[step.tool] = said.failed
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
@@ -1594,11 +1594,12 @@ class ToolLoopWork:
         evidence.append(Evidence(metric_id=f"agent_run:{ticket.run_id}"))
         tools = list(dict.fromkeys(read))[:MAX_TOOL_EVIDENCE]  # each tool once, e.g. github.read
         evidence += [Evidence(metric_id=f"tool:{name}") for name in tools]
-        evidence += [Evidence(metric_id=failed_mark(name, code)) for name, code in failed.items()]
+        evidence += [Evidence(metric_id=call_mark(name, code)) for name, code in failed.items()]
         body = answer.body
         notes = list(answer.notes)
-        if failed:
-            notes.append(f"In this run it tried {', '.join(failed)}, which could not read all of its source.")
+        down = [name for name, code in failed.items() if code != NO_OUTAGE]
+        if down:
+            notes.append(f"In this run {', '.join(down)} had an outage, for a time or for a part.")
         weak = unchecked_strong(body, answer.sources, opened)
         if weak:
             notes.append(

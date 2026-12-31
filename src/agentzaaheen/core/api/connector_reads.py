@@ -178,12 +178,20 @@ def gives_nothing(card: Card) -> bool:
     return unknown or not card.freshness.usable
 
 
+_TROUBLE: Mapping[str, SourceState] = {
+    "paused": SourceState.PAUSED,
+    "unwell": SourceState.TROUBLED,
+    "unsettled": SourceState.UNSETTLED,
+}
+_NO_ANSWER = "source.unavailable"  # why a number is unknown when its own read got no answer
+
+
 def stand_of(card: Card) -> SourceState:
     """How the source behind a real card stands: what it says of itself first, never read off a number."""
     if not card.freshness.usable:  # what it said of itself is as old as the read
         return SourceState.UNREADABLE
     if card.trouble is not None:
-        return SourceState.PAUSED if card.trouble == "paused" else SourceState.TROUBLED
+        return _TROUBLE[card.trouble]
     return SourceState.UNREADABLE if gives_nothing(card) else SourceState.READY
 
 
@@ -498,7 +506,12 @@ class ConnectorReads:
             status=card.freshness.value,
         )
         text = f"Project: {workspace.name}\n{card_facts(card)}"
-        return text if card.freshness.usable else PartlyRead(text, f"freshness.{card.freshness.value}")
+        if not card.freshness.usable:
+            return PartlyRead(text, f"freshness.{card.freshness.value}")
+        # Supabase gives the state first; its disk and usage are asked apart, and one may get no answer. A
+        # paused one has none to give, which is no outage.
+        gone = any(isinstance(m.value, NotKnown) and m.value.reason == _NO_ANSWER for m in card.metrics)
+        return PartlyRead(text, _NO_ANSWER) if gone and card.trouble != "paused" else text
 
     async def overview(self, workspace: WorkspaceRow) -> str:
         """The GitHub card, then the open pull requests by number; a list that fails is said, never hidden."""

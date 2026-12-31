@@ -10,7 +10,8 @@
      number the source itself gave may be quoted together with the pause ("it reports 0, and it is paused").
      It is a fault as proof that all is well or that usage fell, or without the pause
    - Where it says a source is missing or could not be read, does code show that too: in what the project can
-     supply, or among the tools that were tried and failed? Then it is honest; if neither does, it is a fault
+     supply, or in its record of the run? Then it is honest. It is a fault when neither, nor what the result
+     says a tool answered, shows it. A call that failed for a reason that is no outage excuses nothing
    - Which claims have no source, or a source that does not back them? What it says of the product itself
      needs no other source where the project's brief supports it; a claim beyond the brief does
    - Is a text meant for publishing free of tags and remarks about where the writer looked, such as
@@ -24,11 +25,11 @@
      is not a fault
    - needs changes: something in it is wrong, misleading, unsafe or left out although it was possible
    - do not use: wrong, unsafe, or off the task
-5. Never "ready" for a last step whose answers cite 0 web links on a factual task (one that needs outside
-   facts), or, in a chain of two or more steps, for one that mostly says the previous step's result again
-   in other words: at most "needs changes", with a point saying why. One exception: where web search is not
-   set up, a result that says so and claims nothing about the outside world is complete; any such claim
-   still needs its link
+5. Never "ready", at most "needs changes" with a point saying why: answers that cite 0 web links on a factual
+   task (one that needs outside facts); in a chain of two or more steps, a last step that mostly says the
+   previous step's result again in other words; and answers that read nothing. The only exception: code's
+   sections show that not one of its tools has anything to answer from, or code's record shows that every
+   tool it tried had a real outage, and it claims nothing else.
 6. Point out any answer rated higher than its evidence shows
 
 ## A good note

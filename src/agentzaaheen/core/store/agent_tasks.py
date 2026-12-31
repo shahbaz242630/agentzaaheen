@@ -166,7 +166,7 @@ ORDER BY asked_at DESC, task_id LIMIT $4
 _LAST_SCHEDULED = f"""
 SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3
-    AND asked_by = 'system:agent-schedule-' || agent_id::text
+    AND asked_by = 'system:agent-schedule-' || agent_id::text AND task_id IS DISTINCT FROM $4
 ORDER BY asked_at DESC, task_id LIMIT 1
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _LATEST = f"""
@@ -416,10 +416,10 @@ class AgentTasks:
         async with self._scope.connection() as conn:
             return [_task(row) for row in await conn.fetch(_OF_AGENT, *self._key, agent_id, limit)]
 
-    async def last_scheduled(self, agent_id: UUID) -> AgentTask | None:
-        """The newest task the agent's own schedule gave it, or ``None``."""
+    async def last_scheduled(self, agent_id: UUID, *, but: UUID | None = None) -> AgentTask | None:
+        """The newest task the agent's own schedule gave it (``but`` this one), or ``None``."""
         async with self._scope.connection() as conn:
-            row = await conn.fetchrow(_LAST_SCHEDULED, *self._key, agent_id)
+            row = await conn.fetchrow(_LAST_SCHEDULED, *self._key, agent_id, but)
         return None if row is None else _task(row)
 
     async def latest(self) -> dict[UUID, AgentTask]:

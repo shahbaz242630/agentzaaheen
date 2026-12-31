@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import time, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -20,18 +20,20 @@ from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.llm_gateway import ChatModel, FixedNames, PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewReply
-from agentzaaheen.core.policy import Ledger, RunTools
+from agentzaaheen.core.policy import AuditDraft, Ledger, RunTools
 from agentzaaheen.core.policy.data_sources import NOT_CONNECTED
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.board_decide import BoardDecider
 from agentzaaheen.core.runner.chain_review import BoardReviewer
-from agentzaaheen.core.runner.work_posts import NotePosted, NoteVerdict, WorkBoard
+from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.runner.work_posts import NotePosted, NoteVerdict, WorkBoard, WorkNote, WorkStep
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import (
     TASK_NOT_CONNECTED,
     AgentSchedule,
     AgentTask,
+    AgentTasks,
     AuditRows,
     ResultDecision,
     StoreError,
@@ -55,6 +57,7 @@ from tests.unit.test_data_sources import paused_backend
 from tests.unit.test_payment_reads import card, unread_card
 from tools import dashboard
 from tools.dashboard_ask import LaptopAsk
+from tools.dashboard_web import web_runs, web_tools
 
 CARD = """# {title}
 
@@ -69,6 +72,7 @@ CARD = """# {title}
 Know the numbers.
 """
 TOOLS = "revenue.read, supabase.read, github.read"
+OPEN_WRONG = '```tool\nname: web.read\nargs: {"address": "x"}\n```'
 READ = "```tool\nname: {}\nargs: {{}}\n```"
 SAID = "```answer\ntitle: {}\nsources: none\n{}\n```"
 GAP = SAID.format(
@@ -89,6 +93,7 @@ def library(tmp_path: Path) -> RoleLibrary:
     cards = {
         "money": ("Money", "revenue.read", "| **Needs one of** | revenue.read |\n"),
         "trends": ("Trends", TOOLS, f"| **Needs one of** | {TOOLS} |\n"),
+        "scout": ("Scout", "web.search, web.read", "| **Needs one of** | web.search |\n"),
         "plain": ("Plain", "revenue.read", ""),  # a card from before the row, or a customer's own
     }
     for name, (title, tools, needs) in cards.items():
@@ -155,8 +160,10 @@ class Laptop(LoopSwitches):
         self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
     ) -> Runner:
         r = self._r
+        tools = {**CONNECTOR_TOOLS, **REVENUE_TOOLS, **web_tools(search=False)}
         return Runner(
-            r.db, TENANT, self.control, {**CONNECTOR_TOOLS, **REVENUE_TOOLS}, r.clock, model=model,
+            r.db, TENANT, self.control, tools, r.clock,
+            model=model, tool_runs=web_runs(),
             names=FixedNames(NAMES), mcp_tools=r.tools, workspace_tools=workspace_tools,
         )  # fmt: skip
 
@@ -167,6 +174,7 @@ class Nights:
     def __init__(self, r: Rig, agent: UUID, project: Project, model: ScriptedModel, claude: Claude) -> None:
         self.r, self.agent, self.project, self.model, self.claude = r, agent, project, model, claude
         self.phone: list[tuple[str, str]] = []
+        self.task = TASK
         self.brief = ""  # what the project is, as its owner approved it
         self.switches = Laptop(r)
 
@@ -190,7 +198,7 @@ class Nights:
         """Its schedule wakes it once, and whatever comes of that is done."""
         self.r.clock.now += timedelta(minutes=5)
         now = self.r.clock()
-        schedule = AgentSchedule(self.agent, TASK, time(1, 0), 127, True, OWNER.actor, now, now)
+        schedule = AgentSchedule(self.agent, self.task, time(1, 0), 127, True, OWNER.actor, now, now)
         board = (await self.switches.runner(None)).work_board()
         asked = await self.asking.start_scheduled(WORKSPACE, schedule, board)
         await self.asking.wait()
@@ -428,6 +436,105 @@ def test_a_note_that_was_not_kept_is_said_again_the_next_night(
         assert await n.night() == "ask.started"  # it does not go quiet: nobody was told yet
         assert len([m for m in await notes(r) if "Connect a payment service" in m]) == 1
         assert await n.night() == NOT_CONNECTED
+        assert len(n.phone) == 1  # the first night's: the note was new, the news was not
+
+    rig(test_db, library, use)
+
+
+def test_a_note_that_can_never_be_kept_alerts_once_and_rings_no_bell_after_that(
+    test_db: ScratchDb, library: RoleLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(*_args: Any) -> NotePosted:
+        return NotePosted(NoteVerdict.HELD_BACK)
+
+    async def use(r: Rig) -> None:
+        n = await nights(r, "money", Project(), ScriptedModel([]), Claude())
+        monkeypatch.setattr(WorkBoard, "post", lost)
+        for _ in range(3):
+            assert await n.night() == "ask.started"
+        assert len(n.phone) == 1
+        assert len(await n.asking.unseen([WORKSPACE])) == 1  # the first one, until it is read
+
+    rig(test_db, library, use)
+
+
+def test_a_passing_database_fault_after_the_note_says_nothing_twice_and_nothing_wrong(
+    test_db: ScratchDb, library: RoleLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    end, faults = AgentTasks.end, [1]
+
+    async def once(self: AgentTasks, *args: Any, **kw: Any) -> None:
+        if faults:
+            faults.pop()
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        await end(self, *args, **kw)
+
+    async def use(r: Rig) -> None:
+        n = await nights(r, "money", Project(), ScriptedModel([]), Claude())
+        record = n.switches.record
+
+        async def unrecorded(entry: AuditDraft) -> None:
+            if entry.action == "agent.schedule_skipped":
+                raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+            await record(entry)
+
+        monkeypatch.setattr(AgentTasks, "end", once)
+        monkeypatch.setattr(n.switches, "record", unrecorded)
+        await n.night()
+        (task,) = await n.tasks()
+        assert (task.state, task.code) == (TaskState.FINISHED, "task.not_connected.payments")
+        (note,) = await notes(r)  # one note, and none that says it is blocked
+        assert "Connect a payment service" in note
+        assert len(n.phone) == 1
+
+    rig(test_db, library, use)
+
+
+def test_the_same_note_posted_again_changes_nothing(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> None:
+        n = await nights(r, "money", Project(), ScriptedModel([]), Claude())
+        board = (await n.switches.runner(None)).work_board()
+        note = WorkNote(uuid4(), n.agent, WorkStep.NOT_CONNECTED, "Connect it.", once=True)
+        first, again = [await board.post("eva", EVA, note) for _ in range(2)]
+        assert first.message_id is not None
+        assert first == again
+        assert await notes(r) == ["Connect it."]
+
+    rig(test_db, library, use)
+
+
+@pytest.mark.parametrize(
+    ("task", "brief", "runs"),
+    [
+        ("Look around.", "", False),
+        ("Read https://a.example/news and report.", "", True),
+        ("Look around.", "Teapot lives at https://teapot.example.", True),
+    ],
+)
+def test_research_without_a_search_runs_when_the_task_or_the_brief_gives_an_address(
+    test_db: ScratchDb, library: RoleLibrary, task: str, brief: str, runs: bool
+) -> None:
+    async def use(r: Rig) -> None:
+        n = await nights(r, "scout", Project(), ScriptedModel([GAP, GAP]), Claude(NEEDS))
+        n.brief, n.task = brief, task
+        await n.night()
+        (kept,) = [t for t in await n.tasks() if t.again is None]
+        assert (kept.outcome != TASK_NOT_CONNECTED) is runs
+        assert (await n.night() == NOT_CONNECTED) is not runs
+
+    rig(test_db, library, use)
+
+
+def test_a_call_the_gate_refused_is_on_the_record_and_is_no_outage(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> None:
+        agent = await r.agent("scout", switched_on=True)
+        runner = await Laptop(r).runner(ScriptedModel([OPEN_WRONG, GAP]))
+        await runner.run(EVA, agent, ToolLoopWork("scout", "Look."))
+        (found,) = await findings(r)
+        assert "tool_no_outage:web.read" in str(found["evidence"])
+        assert "outage, for a time" not in found["body"]
 
     rig(test_db, library, use)
 
@@ -446,10 +553,9 @@ def test_a_source_that_fails_in_the_run_is_shown_to_the_reviewer_in_every_round(
         assert len(claude.shown) == 2
         for shown in claude.shown:
             assert "(supabase.read): can be read" in shown[1]  # so it was, before the run
-            assert "all of their source: supabase.read (source.unavailable)" in shown[1]
-            assert "tried and failed: supabase.read (source.unavailable)" in shown[2]
+            assert "had an outage and did not answer: supabase.read (source.unavailable)" in shown[1]
         found = await findings(r)
-        assert "it tried supabase.read, which could not read all of its source" in found[0]["body"]
+        assert "(In this run supabase.read had an outage, for a time or for a part.)" in found[0]["body"]
         assert (await _review(n)).decision is ResultDecision.ACCEPTED
 
     rig(test_db, library, use)

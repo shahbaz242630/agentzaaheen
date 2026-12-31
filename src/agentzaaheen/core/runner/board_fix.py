@@ -69,9 +69,10 @@ FIX_RULES = (
     "you write before it counts.\n\n"
     "## Rules\n"
     "- Fix what the reviewer's notes name, and keep everything else the result says.\n"
-    "- Add no new fact, name, price, date or number: use only what the result, the task or the section "
-    "'What this project can supply' says. Code wrote that section: from it, say what is not set up, paused "
-    "or cannot be read. Leave out a claim you cannot support from them, or say it is not known.\n"
+    "- Add no new fact, name, price, date or number: use only what the result, the task or the sections "
+    "'What this project can supply' and 'What its tools did in this run' say. Code wrote those two: from "
+    "them, say what is not set up, paused or could not be read. Leave out a claim you cannot support from "
+    "them, or say it is not known.\n"
     "- Keep each source number, like [1], on the claim it stands on. Never write a link.\n"
     "- Each line with numbers keeps the place they came from, and a change keeps the number it started "
     "from.\n"
@@ -196,7 +197,8 @@ def fix_parts(
 ) -> list[PromptPart]:
     """What the Board is asked with: the owner's task, then the result and the notes, fenced as untrusted.
 
-    ``facts``: what the project could supply, in code's own fixed words (the review's own section).
+    ``facts``: what the project could supply and how the run's calls went, in code's own fixed words (the
+    review's own sections).
     """
     notes = "\n".join(f"- {' '.join(p.split())}" for p in points)
     return [
@@ -289,7 +291,7 @@ class OwnVersion:
         max_chars: int,
         facts: str = "",
     ) -> None:
-        self._facts = facts  # what the project could supply, as the reviewer read it
+        self._facts = facts  # code's own sections, as the reviewer read them
         self._asker = asker
         self._task = task
         self._made = material(findings)

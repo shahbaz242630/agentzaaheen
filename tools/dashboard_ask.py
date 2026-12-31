@@ -60,7 +60,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -112,6 +114,7 @@ from tools.dashboard_turns import Turns
 
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
 _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
+_ADDRESS = re.compile(r"https://\w")  # a page the task or the brief gives
 UNSAID = "unsaid"  # behind the code of a task whose note on what to connect was not kept
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
@@ -224,7 +227,7 @@ class LaptopAsk:
     ) -> Asked:
         """Give the agent its standing task; a refusal is audited, logged and noted on the board."""
         agent_id, actor = schedule.agent_id, agent_schedule_actor(schedule.agent_id)
-        waiting = await self._still_not_connected(workspace, agent_id)
+        waiting = await self._still_not_connected(workspace, schedule)
         if waiting is not None:  # said already, and nothing changed since: no task, no note
             await self._audit_not_connected(workspace, agent_id, waiting)
             role_id = await self._role_of(workspace, agent_id)
@@ -257,15 +260,22 @@ class LaptopAsk:
             await board.post(workspace.slug, workspace.workspace_id, note)
         return asked
 
-    async def _still_not_connected(self, workspace: WorkspaceRow, agent_id: UUID) -> SourceFacts | None:
+    async def _still_not_connected(
+        self, workspace: WorkspaceRow, schedule: AgentSchedule
+    ) -> SourceFacts | None:
         """What the agent's job still lacks, when its last scheduled task already ended by saying so."""
         if self._model is None:  # the ask says that first
             return None
+        agent_id = schedule.agent_id
         last = await (await self._switches.agent_tasks(workspace.workspace_id)).last_scheduled(agent_id)
         if last is None or last.outcome != TASK_NOT_CONNECTED:
             return None
         runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
-        facts = await self._sources(workspace, runner, agent_id)
+        try:
+            given = f"{schedule.task}\n{await self._brief(workspace)}"
+        except StoreError:  # the task itself says so
+            return None
+        facts = await self._sources(workspace, runner, agent_id, given=given)
         return facts if facts is not None and facts.nothing and facts.code == last.code else None
 
     async def _audit_not_connected(self, workspace: WorkspaceRow, agent_id: UUID, facts: SourceFacts) -> None:
@@ -415,13 +425,18 @@ class LaptopAsk:
             return approved
         return "" if self._briefs is None else self._briefs(workspace.slug)
 
-    async def _sources(self, workspace: WorkspaceRow, runner: Runner, agent_id: UUID) -> SourceFacts | None:
+    async def _sources(
+        self, workspace: WorkspaceRow, runner: Runner, agent_id: UUID, *, given: str
+    ) -> SourceFacts | None:
         """How the agent's data tools stand here; ``None`` when that could not be worked out.
+
+        ``given``: the task and the project's brief, which may hold an address to open.
 
         Then the task is worked as if nothing was known: this look never stops one.
         """
         try:
-            return await runner.sources(workspace.workspace_id, agent_id)
+            facts = await runner.sources(workspace.workspace_id, agent_id)
+            return replace(facts, address=_ADDRESS.search(given) is not None)
         except Exception as exc:  # noqa: BLE001  # whatever failed, "not known" is never "not connected"
             code = exc.code.value if isinstance(exc, StoreError) else f"ask.sources.{type(exc).__name__}"
             say(self._log, "agent_sources_unread", workspace=workspace.slug, code=code.lower()[:60])
@@ -441,21 +456,35 @@ class LaptopAsk:
 
         The note comes first: a task that ends with ``facts.code`` keeps the next days quiet, so it ends so
         only once the note is on the board. One that was not kept ends with :data:`UNSAID` behind its code,
-        and the next scheduled day says it again.
+        and the next scheduled day tries the note again: that alone, with no second alert and no bell.
         """
+        before = await tasks.last_scheduled(task.agent_id, but=task.task_id)
+        told = before is not None and before.code in {facts.code, f"{facts.code}.{UNSAID}"}
         words = not_connected_text(self._title(role_id), facts.to_connect)
-        noted = await self._note(workspace, board, task, WorkStep.NOT_CONNECTED, words, answers=None)
-        code = facts.code if noted is not None else f"{facts.code}.{UNSAID}"
-        await tasks.end(
-            task.task_id, TaskState.FINISHED, self._clock(), outcome=TASK_NOT_CONNECTED, code=code
-        )
+        note = WorkNote(task.task_id, task.agent_id, WorkStep.NOT_CONNECTED, words, once=True)
+        noted = (await board.post(workspace.slug, workspace.workspace_id, note)).message_id is not None
+        code = facts.code if noted else f"{facts.code}.{UNSAID}"
+        for last_try in (False, True):  # the note is out: a passing fault must not have it said twice
+            try:
+                await tasks.end(
+                    task.task_id, TaskState.FINISHED, self._clock(), outcome=TASK_NOT_CONNECTED, code=code
+                )
+                break
+            except StoreError:
+                if last_try:
+                    raise
         say(self._log, "agent_not_connected", workspace=workspace.slug, role=role_id, code=NOT_CONNECTED)
-        await self._audit_not_connected(workspace, task.agent_id, facts)
-        if self._phone is not None:
+        if told:
+            await tasks.mark_seen(self._clock(), [task.task_id])
+        elif self._phone is not None:
             await self._phone(
                 f"{self._title(role_id)} needs something connected",
                 f"In {workspace.name}. Open Agent Zaaheen to read it.",
             )
+        try:
+            await self._audit_not_connected(workspace, task.agent_id, facts)
+        except StoreError as exc:  # the task has ended, and well: it never ends a second time as failed
+            say(self._log, "agent_ask_failed", workspace=workspace.slug, role=role_id, code=exc.code.value)
 
     async def _work(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> None:
         """Work one task as one run (its notes on the board around it), and keep how it ended."""
@@ -467,7 +496,8 @@ class LaptopAsk:
         try:
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
-            facts = await self._sources(workspace, runner, task.agent_id)
+            brief = await self._brief(workspace)
+            facts = await self._sources(workspace, runner, task.agent_id, given=f"{task.task}\n{brief}")
             if facts is not None and facts.nothing and nobody_waits(task):
                 await self._not_connected(workspace, tasks, task, role_id=role_id, facts=facts, board=board)
                 return
@@ -476,7 +506,6 @@ class LaptopAsk:
             if self.results is not None and task.again is not None:  # done again: the points to fix
                 handed = await self.results.handed(workspace, task)
             product = await self._product_name(workspace)
-            brief = await self._brief(workspace)
             work = ToolLoopWork(
                 role_id,
                 task.task,

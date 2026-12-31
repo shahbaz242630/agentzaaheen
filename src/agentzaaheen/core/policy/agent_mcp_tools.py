@@ -44,7 +44,7 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
-from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, PartlyRead, SourceState
 from agentzaaheen.core.policy.gate import MAX_TOOLS_PER_AGENT, Target
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
@@ -363,7 +363,7 @@ class AgentMcpTools:
                     detail_code=result.verdict.value,
                 )
             if result.is_error:
-                return PartlyRead(f"[The server says this call failed.]\n{result.text}", "mcp_call.error")
+                return PartlyRead(f"[The server says this call failed.]\n{result.text}", NO_OUTAGE)
             return result.text
 
         return run

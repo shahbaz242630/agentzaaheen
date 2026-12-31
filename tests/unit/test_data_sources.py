@@ -330,7 +330,7 @@ def test_the_reviewer_judges_what_was_possible_and_stays_strict() -> None:
         "This never excuses a fault",
         "a number that looks made up",
         "0 web links while the task needed outside facts",
-        "An answer that read nothing is at most needs_changes",
+        "and one that read nothing. The only exception",
     ):
         assert rule in words, rule
 
@@ -341,7 +341,7 @@ def test_a_look_that_breaks_never_stops_a_task() -> None:
             raise RuntimeError("broken")
 
     asking = LaptopAsk(None, None, None, clock=lambda: NOW)  # type: ignore[arg-type]
-    assert asyncio.run(asking._sources(WORKSPACE, Runner(), EVA)) is None  # type: ignore[arg-type]
+    assert asyncio.run(asking._sources(WORKSPACE, Runner(), EVA, given="")) is None  # type: ignore[arg-type]
 
 
 class _NoDb:
