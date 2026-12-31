@@ -510,6 +510,28 @@ def test_in_another_file_or_only_in_the_quote_it_is_marked_with_both_lines() -> 
     assert kept["what"].check.startswith(other_line)
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "README.md": "It answers your calls at night.",
+            "web/app/page.tsx": CAFE[2],
+        },  # marked in another file
+        {
+            "README.md": "- It answers your calls at night\n- Phone desk: calls answered by people (soon)"
+        },  # a list
+    ],
+)
+def test_a_working_thing_is_only_marked_by_another_file_or_when_it_is_listed_itself(
+    files: dict[str, str],
+) -> None:
+    read = tuple(RepoFile(path=p, text=t, cut=False) for p, t in files.items())
+    bundle = BUNDLE.model_copy(update={"paths": tuple(files), "files": read})
+    given = brief(does=[claim("Answers calls", "answers your calls at night")])
+    (does,) = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "does"]
+    assert does.check.startswith("it may be planned: ")
+
+
 def test_two_shared_words_that_live_lines_hold_too_only_mark() -> None:
     page = (
         "Shopping list from what is missing.",
