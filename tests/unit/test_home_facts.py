@@ -209,6 +209,16 @@ def test_a_usual_day_for_six_projects_is_within_1500_characters() -> None:
     assert len(text) <= 1_500, len(text)
 
 
+def test_a_backends_change_is_named_as_one_never_as_a_site_down() -> None:
+    projects = [project("alpha", "Alpha")]
+    paused = Change(at=NOW, kind="backend.changed", from_state="fine", to_state="paused", line="x")
+    text = home_facts_text(
+        projects, newest={}, changes={"alpha": [paused]}, today=DAY, waiting={}, requests=0
+    )
+    assert "Alpha: backend changed 1x" in text
+    assert "site down" not in text
+
+
 def test_no_email_subject_sender_or_customer_name_can_reach_it() -> None:
     projects, newest, changes, waiting = busy_portfolio()
     text = home_facts_text(projects, newest=newest, changes=changes, today=DAY, waiting=waiting, requests=0)

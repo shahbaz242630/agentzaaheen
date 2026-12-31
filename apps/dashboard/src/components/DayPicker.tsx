@@ -171,7 +171,19 @@ const KIND_DOT: Record<string, string> = {
   "site.down": "bg-alert",
   "site.up": "bg-ok",
 };
-const STATE_DOT: Record<string, string> = { ok: "bg-ok", warn: "bg-warn", alert: "bg-alert" };
+const STATE_DOT: Record<string, string> = {
+  ok: "bg-ok",
+  warn: "bg-warn",
+  alert: "bg-alert",
+  // a hosted backend's own states (backend.changed)
+  fine: "bg-ok",
+  paused: "bg-alert",
+  unhealthy: "bg-alert",
+  failed: "bg-alert",
+  removed: "bg-alert",
+  unread: "bg-warn",
+  unknown: "bg-warn",
+};
 
 // One day's changes, oldest first, each at the viewer's own time. ``empty``: what to say when there are none.
 export function ChangeList({ changes, empty }: { changes: readonly TimelineChange[]; empty: string }) {

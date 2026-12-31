@@ -65,7 +65,7 @@ from agentzaaheen.core.api.summary import (
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.llm_gateway.scout import ScoutReport
 from agentzaaheen.core.net import HeartbeatClient, PushClient
-from agentzaaheen.core.notify import Alert
+from agentzaaheen.core.notify import SITE, Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
 from agentzaaheen.core.policy.board import BOARD_SEATS
 from agentzaaheen.core.scheduler import (
@@ -136,11 +136,11 @@ class AlertLog:
         self._waiting: list[tuple[datetime, Alert]] = []
 
     def add(self, alerts: Sequence[Alert]) -> None:
-        """Remember these alerts (down or back up) at the time now."""
+        """Remember these alerts at the time now; only a site's count as down or back up."""
         now = self._clock()
         with self._lock:
             self._seen = [seen for seen in self._seen if seen[0] >= now - KEEP_ALERTS]
-            self._seen += [(now, alert.project_id, alert.down) for alert in alerts]
+            self._seen += [(now, a.project_id, a.down) for a in alerts if a.kind == SITE]
             self._waiting = [*self._waiting, *((now, alert) for alert in alerts)][-MAX_WAITING:]
 
     def take_new(self) -> list[tuple[datetime, Alert]]:

@@ -213,7 +213,13 @@ from agentzaaheen.core.policy.tenant_settings import (
     TenantSettingsControl,
     settings_problem,
 )
-from agentzaaheen.core.policy.timeline import HEALTH_WORDS, TimelineControl, health_change, site_change
+from agentzaaheen.core.policy.timeline import (
+    HEALTH_WORDS,
+    TimelineControl,
+    backend_change,
+    health_change,
+    site_change,
+)
 from agentzaaheen.core.policy.workspaces import Added, LifecycleVerdict, Removal, WorkspaceControl, slug_of
 
 __all__ = [
@@ -369,6 +375,7 @@ __all__ = [
     "append",
     "audit_draft",
     "authorize",
+    "backend_change",
     "connect_purpose",
     "data_allowed",
     "decide",

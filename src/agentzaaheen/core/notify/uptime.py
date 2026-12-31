@@ -48,7 +48,8 @@ class Alert:
     message: str
     priority: str
     kind: str = SITE  # what it is about: an address (SITE) or a hosted backend (BACKEND)
-    state: str = ""  # a backend's state, one of our own codes (an address is only up or down)
+    state: str = ""  # a backend's state now, one of our own codes (an address is only up or down)
+    was: str | None = None  # ... and the one before (None: nothing was known)
 
 
 def alert_token(project: str, url: str) -> str:

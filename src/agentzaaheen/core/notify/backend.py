@@ -95,6 +95,7 @@ def backend_alert(news: BackendNews) -> Alert:
         _priority([news]),
         kind=BACKEND,
         state=news.change.stand.value,
+        was=None if news.change.was is None else news.change.was.value,
     )
 
 
