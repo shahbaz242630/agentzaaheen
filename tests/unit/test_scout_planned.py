@@ -60,6 +60,12 @@ def test_plainly_another_thing(line: str, text: str) -> None:
     assert not PlannedThing(line.split(" | ", maxsplit=1)[0], line).overlaps(text)
 
 
+def test_a_description_without_spaces_is_compared_by_its_runs() -> None:
+    thing = PlannedThing("音声メモ", "音声メモ | 毎日の支出を簡単に記録できる")
+    assert thing.overlaps("家族の支出を簡単に記録します")
+    assert not thing.overlaps("家族の写真を安全に保存します")
+
+
 def test_words_that_are_ordinary_in_the_project_do_not_count() -> None:
     thing = PlannedThing("Team walls", "Team walls | Share garden plans with a club.")
     assert thing.overlaps("Draw garden plans.")

@@ -543,6 +543,22 @@ def test_too_few_things_it_does_are_asked_again_when_the_documents_hold_more() -
     assert all(f.why != "thin" for f in enough.faults)
 
 
+def test_things_that_wait_for_the_owner_count_too_so_a_true_list_is_not_asked_again() -> None:
+    text = f"{MANY}\n## Roadmap\n- Label maker\n- Move planner"
+    does = [claim(f"{v}s", f"{v} the plants of your whole garden") for v in ("Water", "Label", "Move")]
+    does[1]["text"], does[2]["text"] = "Is a label maker", "Has a move planner"
+    found = read_answer(answer(brief=brief(does=does)), files_bundle({"README.md": text}), None, ROLES)
+    assert len(found.report.unclear) == 2
+    assert all(f.why != "thin" for f in found.faults)
+
+
+def test_words_read_from_a_planned_paragraph_wait_for_the_owner_too() -> None:
+    text = "A diary of walks.\n\n## Roadmap\nTeams get a wall of maps."
+    given = brief(does=[claim("Groups share charts", "Teams get a wall of maps")])
+    report = check_answer(answer(brief=given), files_bundle({"README.md": text}), None, ROLES)
+    assert (report.planned, report.unclear) == ((), ("Groups share charts",))
+
+
 def test_a_small_library_is_not_pushed_to_say_more() -> None:
     text = "# tinyroman\nTurns whole numbers into Roman numerals.\n\nIt has no dependencies at all."
     one = brief(does=[claim("Turns numbers into Roman numerals", "Turns whole numbers into Roman numerals")])
