@@ -15,10 +15,13 @@ What it does:
     finds in it (F17 slice 5b-1). ``GitHubCode`` reads, only when an agent
     asks, one pull request (title, description, changed files with patches)
     or one file's text, cut at the SDK's caps and always untrusted.
+    ``GitHubChanges`` reads what reached the main branch between two commits, for the
+    project's fact sheet (titles, first lines and paths: untrusted, cut, cleaned by the core).
 
 Public interface:
     ``GitHubSource``, ``FakeGitHubSource``, ``GitHubBuildLog``,
     ``FakeGitHubBuildLog``, ``GitHubFiles``, ``GitHubProfile``, ``Head``, ``GitHubRepos``, ``GitHubCode``,
+    ``GitHubChanges``,
     ``BASE_URL``, ``ALLOWED_HOSTS``, ``LOG_HOST``, ``API_HEADERS``, ``SOURCE``.
     Manifest: ``plugin.yaml`` next to this file.
 
@@ -30,13 +33,15 @@ How to test:
 Must never:
     Call anything but its named GET endpoints; read an issue title, a body, a
     name or a commit message (people write those, so they are untrusted), the
-    one build log, the scout's files and an agent's pull request or file
-    aside, which are read only on demand and handed on untrusted; read or list a secret file (the SDK's list);
+    one build log, the scout's files, an agent's pull request or file and
+    the fact sheet's titles aside, which are handed on untrusted; read or list a secret file
+    (the SDK's list);
     hold or log the token (the core's client carries it); guess a count
     GitHub says is incomplete.
 """
 
 from agentzaaheen.plugins.connectors.github.adapter import ALLOWED_HOSTS, API_HEADERS, BASE_URL, GitHubSource
+from agentzaaheen.plugins.connectors.github.changes import GitHubChanges
 from agentzaaheen.plugins.connectors.github.fake import FakeGitHubBuildLog, FakeGitHubSource
 from agentzaaheen.plugins.connectors.github.files import (
     DocList,
@@ -60,6 +65,7 @@ __all__ = [
     "FakeGitHubBuildLog",
     "FakeGitHubSource",
     "GitHubBuildLog",
+    "GitHubChanges",
     "GitHubCode",
     "GitHubDocs",
     "GitHubFiles",

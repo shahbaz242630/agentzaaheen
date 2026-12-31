@@ -1,6 +1,6 @@
 id: github
 type: connector
-version: 0.7.0
+version: 0.8.0
 sdk: ">=1.20,<2"
 permissions: [read]
 egress: [api.github.com, "productionresultssa<n>.blob.core.windows.net"]
@@ -16,6 +16,10 @@ endpoints:
   - GET /repos/{owner}/{repo}/languages
   - GET /repos/{owner}/{repo}/pulls/{number}
   - GET /repos/{owner}/{repo}/pulls/{number}/files
+  - GET /repos/{owner}/{repo}/pulls
+  - GET /repos/{owner}/{repo}/git/ref/heads/{branch}
+  - GET /repos/{owner}/{repo}/compare/{base}...{head}
+  - GET /repos/{owner}/{repo}/commits/{commit}/pulls
 credentials:
   - name: token
     scope_hint: "fine-grained, read-only: contents, issues, pull requests, actions, metadata; chosen repositories only"
