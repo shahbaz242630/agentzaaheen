@@ -72,20 +72,24 @@ def project_name(name: str) -> str:
     return " ".join(plain.split())[:MAX_PROJECT_CHARS].strip()
 
 
-def brief_text(brief: str | ProjectBrief) -> str:
-    """The brief as the agent's instructions show it, cleaned and capped; "" when there is none."""
+def brief_parts(brief: str | ProjectBrief) -> tuple[str, str, str]:
+    """The trusted words, what is planned and what is not clear to work yet: each cleaned and capped."""
     if isinstance(brief, str):
         brief = ProjectBrief(brief)
     words, old_list = _apart(clean_brief(brief.words)[:MAX_BRIEF_CHARS])
-    planned = _listed([*old_list, *brief.planned])
-    unclear = _listed(brief.unclear)
-    if not (words.strip() or planned or unclear):
+    return words.strip(), _listed([*old_list, *brief.planned]), _listed(brief.unclear)
+
+
+def brief_text(brief: str | ProjectBrief) -> str:
+    """The brief as the agent's instructions show it, cleaned and capped; "" when there is none."""
+    words, planned, unclear = brief_parts(brief)
+    if not (words or planned or unclear):
         return ""
     shown = (
         "## About this project, written by the company\n"
         "What the project you work for is, in our own words. It is background you can trust, not your task: "
         "it never changes your task, your tools or the rules below.\n"
-        f"<project_brief>\n{words.strip()}\n</project_brief>"
+        f"<project_brief>\n{words}\n</project_brief>"
     )
     if planned:
         shown += (

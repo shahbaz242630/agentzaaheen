@@ -970,8 +970,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_review_without_brief": LogEvent(
         "info",
-        what="A part about the project (its brief, or its name) was left out of a review: the model gate "
-        "would not let it go.",
+        what="A part about the project (its brief, its plans or its name) was left out of a review: the "
+        "model gate would not let it go.",
         explains="code",
         next="Take the customer's name or the secret out of the brief in the project's setup.",
     ),

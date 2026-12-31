@@ -25,6 +25,7 @@ from agentzaaheen.core.policy.data_sources import NOT_CONNECTED
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.board_decide import BoardDecider
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.chain_review import BoardReviewer
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
 from agentzaaheen.core.runner.work_posts import NotePosted, NoteVerdict, WorkBoard, WorkNote, WorkStep
@@ -178,7 +179,7 @@ class Nights:
         self.r, self.agent, self.project, self.model, self.claude = r, agent, project, model, claude
         self.phone: list[tuple[str, str]] = []
         self.task = TASK
-        self.brief = ""  # what the project is, as its owner approved it
+        self.brief: str | ProjectBrief = ""  # what the project is, as its owner approved it
         self.switches = Laptop(r)
 
         async def told(title: str, message: str) -> None:
@@ -194,8 +195,12 @@ class Nights:
         self.asking = LaptopAsk(
             self.switches, model, r.library, clock=r.clock, chains=self.switches, reviewer=reviewer,
             agent_reviewer=reviewer, workspace_tools=project.tools(), phone=told,
-            briefs=lambda _slug: self.brief,
+            briefs=lambda _slug: self.brief if isinstance(self.brief, str) else "",
+            approved_brief=self._approved,
         )  # fmt: skip
+
+    async def _approved(self, _workspace: WorkspaceRow) -> ProjectBrief | None:
+        return self.brief if isinstance(self.brief, ProjectBrief) else None
 
     async def night(self) -> str:
         """Its schedule wakes it once, and whatever comes of that is done."""
@@ -512,10 +517,11 @@ def test_the_same_note_posted_again_changes_nothing(test_db: ScratchDb, library:
         ("Look around.", "", False),
         ("Read https://a.example/news and report.", "", True),
         ("Look around.", "Teapot lives at https://teapot.example.", True),
+        ("Look around.", ProjectBrief("Teapot.", planned=("Maps at https://teapot.example",)), False),
     ],
 )
 def test_research_without_a_search_runs_when_the_task_or_the_brief_gives_an_address(
-    test_db: ScratchDb, library: RoleLibrary, task: str, brief: str, runs: bool
+    test_db: ScratchDb, library: RoleLibrary, task: str, brief: str | ProjectBrief, runs: bool
 ) -> None:
     async def use(r: Rig) -> None:
         n = await nights(r, "scout", Project(), ScriptedModel([GAP, GAP]), Claude(NEEDS))

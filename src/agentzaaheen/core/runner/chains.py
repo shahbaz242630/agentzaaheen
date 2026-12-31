@@ -59,6 +59,7 @@ from uuid import UUID, uuid4
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.data_sources import SourceFacts
 from agentzaaheen.core.runner.board_decide import FixStep, board_note, sent_back_note
+from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.shape import needed_a_look
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed, SentBack
@@ -247,7 +248,7 @@ class ResultReviewer(Protocol):
         tainted: bool,
         fix: FixStep | None = None,
         sources: SourceFacts | None = None,
-        brief: str = "",
+        brief: str | ProjectBrief = "",
     ) -> ChainReview | None:
         """The round's kept review (or why none), or ``None`` when that round already had one."""
         ...
@@ -285,7 +286,7 @@ class StepEnd:
     code: str | None = None  # why it did not finish (the run's own code), e.g. "run.needs_a_look"
     declined: bool = False  # it finished by declining the task (outside its job card): the run stops
     sources: SourceFacts | None = None  # what its agent was told it could read; the reviewer reads the same
-    brief: str = field(default="", repr=False)  # the project's brief as its agent read it
+    brief: str | ProjectBrief = field(default="", repr=False)  # the project's, as its agent read it
 
 
 class ChainRuns:

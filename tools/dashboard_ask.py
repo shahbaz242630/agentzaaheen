@@ -91,7 +91,7 @@ from agentzaaheen.core.runner import (
     started_text,
 )
 from agentzaaheen.core.runner.agent_results import AgentResultReviewer, AgentResults
-from agentzaaheen.core.runner.brief import ProjectBrief
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts
 from agentzaaheen.core.runner.chain_review import agent_schedule_actor, nobody_waits
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
@@ -272,7 +272,7 @@ class LaptopAsk:
             return None
         runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
         try:
-            given = f"{schedule.task}\n{await self._brief(workspace)}"
+            given = f"{schedule.task}\n{brief_parts(await self._brief(workspace))[0]}"
         except StoreError:  # the task itself says so
             return None
         facts = await self._sources(workspace, runner, agent_id, given=given)
@@ -430,7 +430,7 @@ class LaptopAsk:
     ) -> SourceFacts | None:
         """How the agent's data tools stand here; ``None`` when that could not be worked out.
 
-        ``given``: the task and the project's brief, which may hold an address to open.
+        ``given``: the task and the brief's own words, which may hold an address to open.
 
         Then the task is worked as if nothing was known: this look never stops one.
         """
@@ -497,7 +497,8 @@ class LaptopAsk:
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
             brief = await self._brief(workspace)
-            facts = await self._sources(workspace, runner, task.agent_id, given=f"{task.task}\n{brief}")
+            given = f"{task.task}\n{brief_parts(brief)[0]}"  # the lists' words are never ours to follow
+            facts = await self._sources(workspace, runner, task.agent_id, given=given)
             if facts is not None and facts.nothing and nobody_waits(task):
                 await self._not_connected(workspace, tasks, task, role_id=role_id, facts=facts, board=board)
                 return

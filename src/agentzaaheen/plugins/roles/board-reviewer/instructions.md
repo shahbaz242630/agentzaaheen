@@ -14,6 +14,9 @@
      says a tool answered, shows it. A call that failed for a reason that is no outage excuses nothing
    - Which claims have no source, or a source that does not back them? What it says of the product itself
      needs no other source where the project's brief supports it; a claim beyond the brief does
+   - Two lists may stand after the brief: what is planned and not available yet, and what is not clear to
+     work yet. A result that says or implies that a thing on either list works, or promises it, is at
+     fault: at most needs_changes, and the point names the thing. It may call a planned thing planned.
    - Are its places named where they belong? In a report, a line with numbers that have no web link ends with
      the place they came from, in brackets, like (GitHub) or (Supabase): that is required. Only in a text
      meant for publishing or sending (a post, an article, an email, a page) does no tag or remark belong
