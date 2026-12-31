@@ -42,6 +42,10 @@ MAX_FILES = 20  # files read
 MAX_FILE_CHARS = 2000  # characters kept from one code or settings file, so several fit
 MAX_DOC_CHARS = 5000  # characters kept from one document: the product often comes after the contents
 MAX_DOCS_CHARS = 11000  # characters kept from all documents, so the code is always read too
+# A website's own words are often the only text on the product, and what tells most (who it is for, what it
+# does not do) comes last, in its questions and answers. With the documents they leave room for the code.
+MAX_SITE_CHARS = 4000
+MAX_PRODUCT_CHARS = 15000
 MAX_TOTAL_CHARS = 18000  # characters kept from all files (about 4.5k tokens; the path list is extra)
 MAX_FILE_BYTES = 200_000  # larger files are not read at all
 
@@ -192,11 +196,14 @@ class ReadingRoom:
     def __init__(self) -> None:
         self._room = MAX_TOTAL_CHARS
         self._docs = MAX_DOCS_CHARS
+        self._product = MAX_PRODUCT_CHARS
 
     def left(self, path: str) -> int:
         """Characters the file at ``path`` may still take; ``0``: do not read it."""
         if _is_text_doc(path):
-            return min(MAX_DOC_CHARS, self._docs, self._room)
+            return min(MAX_DOC_CHARS, self._docs, self._product, self._room)
+        if is_site_file(path):
+            return min(MAX_SITE_CHARS, self._product, self._room)
         return min(MAX_FILE_CHARS, self._room)
 
     def take(self, path: str, text: str) -> RepoFile:
@@ -207,6 +214,8 @@ class ReadingRoom:
         self._room -= len(kept)
         if _is_text_doc(path):
             self._docs -= len(kept)
+        if _is_text_doc(path) or is_site_file(path):
+            self._product -= len(kept)
         return RepoFile(path=path, text=kept, cut=len(words) > keep)
 
 

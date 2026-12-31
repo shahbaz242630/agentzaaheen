@@ -17,7 +17,13 @@ from agentzaaheen.core.sdk import (
     pick_documents,
     pick_files,
 )
-from agentzaaheen.core.sdk.repo_files import MAX_DOC_CHARS, MAX_DOCS_CHARS, MAX_DOCUMENTS
+from agentzaaheen.core.sdk.repo_files import (
+    MAX_DOC_CHARS,
+    MAX_DOCS_CHARS,
+    MAX_DOCUMENTS,
+    MAX_PRODUCT_CHARS,
+    MAX_SITE_CHARS,
+)
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 
@@ -207,3 +213,16 @@ def test_a_website_page_is_read_as_words_not_code() -> None:
     kept = ReadingRoom().take("site/src/pages/index.astro", page)
     assert kept.text == "# Meal plans\n\nFor busy families."
     assert not kept.cut
+
+
+def test_a_websites_own_words_get_room_and_still_leave_some_for_the_code() -> None:
+    page = "\n".join(f"<p>The words of line {'abcdefgh'[n % 8]} go on and on.</p>" * 1 for n in range(8))
+    long = "".join(f"<p>{'word ' * 30}{chr(97 + n % 26) * 5}</p>" for n in range(60))
+    room = ReadingRoom()
+    assert len(room.take("web/app/page.tsx", page).text) < MAX_SITE_CHARS
+    kept = [room.take(p, long) for p in ("web/app/landing.tsx", "web/app/marketing.tsx")]
+    assert [(len(f.text), f.cut) for f in kept] == [(MAX_SITE_CHARS, True), (MAX_SITE_CHARS, True)]
+    docs = [room.take(f"docs/{n}.md", "d" * 9_000) for n in range(3)]
+    assert sum(len(f.text) for f in docs) <= MAX_DOCS_CHARS
+    assert room.left("web/app/home.tsx") <= MAX_PRODUCT_CHARS
+    assert room.left("src/pay.ts") > 0
