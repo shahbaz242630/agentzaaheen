@@ -645,6 +645,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its role's job card names {tool}; it answers from what the watches already hold for this "
         "project only, with the time of the read, and calls an old read stale.",
     ),
+    "watch_tool_not_checked": LogEvent(
+        "warning",
+        what="An agent asked {tool} for {project}, but which services it connected could not be read. The "
+        "agent was told so, never that nothing is set up.",
+        explains="code",
+    ),
     "watch_tool_not_set_up": LogEvent(
         "info",
         what="An agent asked {tool} for {project}, but nothing is set up there for it to read.",
@@ -2360,8 +2366,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "connector_slowed": LogEvent(
         "warning",
-        what="{source} said it was asked too often for {project}; nothing more is read there for {delay_s} "
-        "seconds.",
+        what="Asked too often for {project}, {source} said to slow down: nothing more is read there for "
+        "{delay_s} seconds.",
         why="Its limit counts every reader of the same account, not only ours. The pause grows each time it "
         "says so again.",
         next="Nothing to do if it passes. If it goes on, see what else reads that account.",

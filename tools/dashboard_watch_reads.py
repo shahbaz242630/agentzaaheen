@@ -11,6 +11,9 @@ Monitoring agent calls the tools, and until 30 Dec 2026 nothing answered them (`
   read may hold other projects' checks or names: only the ones listed for this project are shown.
 - **Never a false "all fine".** Every read says when it was made; one that is too old is called stale and
   its results are not shown; a project with nothing set up is told so, and that nobody is watching.
+- **Not read is not "not set up".** A service connected on the page but not read yet, one whose reading was
+  stopped, and connections that could not be looked at are each said as what they are; only a project whose
+  connections were checked and hold none is told that nothing is set up.
 
 The answers are internal and, like every connector's, untrusted. Log lines name the tool, the project and how
 the read stood.
@@ -24,6 +27,7 @@ from uuid import UUID
 
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.api.held import HeldRead
+from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.metrics import freshness
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
@@ -38,7 +42,7 @@ from agentzaaheen.core.sdk import (
     get_logger,
     say,
 )
-from agentzaaheen.core.store import WorkspaceRow
+from agentzaaheen.core.store import StoreError, WorkspaceRow
 from agentzaaheen.plugins.agents.monitoring import CERTS_FRESH, DOMAINS_FRESH, FRESH, TARGETS_FRESH
 from tools.dashboard_monitoring import (
     CERTS_READ,
@@ -73,6 +77,14 @@ _DATES: Mapping[str, str] = {
     "cert.wrong_name": "NOT VALID: the certificate is for another name",
     "cert.invalid": "NOT VALID: the certificate is not trusted",
 }
+_UNKNOWN = "Its state is unknown: say so, never that it is fine, and never that it is not set up."
+_BY_STATUS: Mapping[str, str] = {  # a connection of this project with no read held
+    "live": f"connected, but not read yet, or reading it is switched off. {_UNKNOWN}",
+    "failing": f"connected, but it could not be read. {_UNKNOWN}",
+    "refused_now_writes": "connected, but reading it was STOPPED: its key can now change things, so the "
+    f"owner must give a new read-only key. {_UNKNOWN}",
+}
+_UNCHECKED = "whether it is connected could not be checked just now: say so, not that it is not set up."
 _KINDS = {CERTS_READ: (ExpiryKind.CERT, CERTS_FRESH), DOMAINS_READ: (ExpiryKind.DOMAIN, DOMAINS_FRESH)}
 
 
@@ -154,8 +166,14 @@ class WatchReads:
         held: HeldOf,
         workspace_of: Callable[[UUID], WorkspaceRow | None],
         clock: Callable[[], datetime],
+        *,
+        statuses: Statuses | None = None,
     ) -> None:
-        """``watched``: what the start's lists hold for a project (``None``: no watch on this machine)."""
+        """``watched``: what the start's lists hold for a project (``None``: no watch on this machine).
+
+        ``statuses`` says how a workspace's connections stand (none: this copy keeps no connections).
+        """
+        self._statuses = statuses
         self._watched = watched
         self._held = held
         self._workspace_of = workspace_of
@@ -174,19 +192,22 @@ class WatchReads:
             if args:
                 say(self._log, "connector_tool_bad_args", tool=tool, project=workspace.slug)
                 return f"Not read: {tool} takes no arguments, only {{}}. It always reads this project."
-            return self.answer(tool, workspace)
+            return await self.answer(tool, workspace)
 
         return run
 
-    def answer(self, tool: str, workspace: WorkspaceRow) -> str:
+    async def answer(self, tool: str, workspace: WorkspaceRow) -> str:
         """The tool's answer for ``workspace``'s project, from the reads held now."""
         project = workspace.slug
         lists = None if self._watched is None else self._watched(project)
         now = self._clock()
         if tool == UPTIME_READ:
-            parts = [*self._listed_uptime(lists, now), *self._connected(tool, project, "uptime", now)]
+            parts = [*self._listed_uptime(lists, now), *await self._connected(tool, workspace, "uptime", now)]
         elif tool == HEALTHCHECKS_READ:
-            parts = [*self._listed_checks(lists, now), *self._connected(tool, project, "healthchecks", now)]
+            parts = [
+                *self._listed_checks(lists, now),
+                *await self._connected(tool, workspace, "healthchecks", now),
+            ]
         elif tool == TARGETS_READ:
             parts = self._target(lists, now)
         else:
@@ -198,11 +219,13 @@ class WatchReads:
             say(self._log, "watch_tool_read", tool=tool, project=project)
         return "\n".join((f"Project: {workspace.name} (now {time_text(now)})", *parts))
 
-    def _connected(self, tool: str, project: str, connector: str, now: datetime) -> list[str]:
+    async def _connected(
+        self, tool: str, workspace: WorkspaceRow, connector: str, now: datetime
+    ) -> list[str]:
         """The answer from the service connected on the Customize page, if this project has one."""
-        held = self._held(project, connector)
+        held = self._held(workspace.slug, connector)
         if held is None:
-            return []
+            return await self._not_held(tool, workspace, connector)
         why = explain(held.code, vendor=_WHAT[tool]).what if held.failures else ""
         read = held.read
         if read is None or not freshness(read.fetched_at, held.schedule, now).usable:
@@ -210,6 +233,17 @@ class WatchReads:
         if isinstance(read, UptimeReport):
             return [uptime_text(read)]
         return [heartbeats_text(read, None)] if isinstance(read, HeartbeatReport) else []
+
+    async def _not_held(self, tool: str, workspace: WorkspaceRow, connector: str) -> list[str]:
+        """Why there is no read of ``connector``: nothing at all when this project has not connected it."""
+        if self._statuses is None:
+            return []
+        try:
+            status = (await self._statuses(workspace)).get(connector, "")
+        except StoreError as exc:
+            say(self._log, "watch_tool_not_checked", tool=tool, project=workspace.slug, code=exc.code.value)
+            return [f"{_WHAT[tool]}: {_UNCHECKED}"]
+        return [f"{_WHAT[tool]}: {_BY_STATUS[status]}"] if status in _BY_STATUS else []
 
     @staticmethod
     def _listed_uptime(lists: Watched | None, now: datetime) -> list[str]:

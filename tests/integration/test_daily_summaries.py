@@ -12,7 +12,7 @@ Healthchecks check once; a briefing that was not sent never does.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -28,7 +28,15 @@ from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.notify import Alert
 from agentzaaheen.core.policy import SummaryControl
-from agentzaaheen.core.store import AuditRows, Briefings, DailySummaries, Database, StoreError, WorkspaceRow
+from agentzaaheen.core.store import (
+    AuditRows,
+    Briefings,
+    DailySummaries,
+    Database,
+    StoreError,
+    StoreErrorCode,
+    WorkspaceRow,
+)
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tools.dashboard_summaries import NO_TOPIC, AlertLog, ClaudeLines, LaptopSummaries
 from tools.key_dates import KeyDate
@@ -114,6 +122,7 @@ def job(  # the database, the clock, the phone, and what the job may count
     claude: ClaudeLines | None = None,
     key_dates: tuple[KeyDate, ...] = (),
     backends: Callable[[datetime], Sequence[str]] | None = None,
+    switched_off: Callable[[], Awaitable[Sequence[str]]] | None = None,
 ) -> LaptopSummaries:
     control = SummaryControl(db, TENANT, clock)
 
@@ -134,6 +143,7 @@ def job(  # the database, the clock, the phone, and what the job may count
         ping=ping,
         transport=(phone or Phone()).transport(),
         backends=backends,
+        switched_off=switched_off,
     )
 
 
@@ -449,3 +459,28 @@ def test_a_backends_change_is_in_the_next_briefing_counted_from_the_last_one(tes
     assert said in first.splitlines()
     assert said not in second
     assert asked[1] == NOW + timedelta(hours=2)  # when the first briefing was made
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_connector_an_update_switched_off_is_said_every_morning_while_it_is_off(
+    test_db: ScratchDb, *, readable: bool
+) -> None:
+    line = "Switched off by an update: Supabase is not read for Shop until you approve it again."
+
+    async def switched_off() -> tuple[str, ...]:
+        if not readable:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return (line,)
+
+    async def body() -> list[str]:
+        clock, phone = Clock(NOW + timedelta(hours=2)), Phone()
+        async with open_db(test_db.app_url) as db:
+            work = job(db, clock, phone, switched_off=switched_off)
+            await work.tick()
+            clock.at += timedelta(days=1)
+            await work.tick()
+        return [request.content.decode() for request in phone.seen]
+
+    for text in run(body()):
+        assert (line in text) is readable
+        assert ("Whether an update switched a connector off could not be read" in text) is not readable

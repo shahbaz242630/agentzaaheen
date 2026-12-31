@@ -192,6 +192,7 @@ class LaptopSummaries:
         email_report: EmailMorning | None = None,
         board_digest: BoardDigests | None = None,
         backends: Callable[[datetime], Sequence[str]] | None = None,
+        switched_off: Callable[[], Awaitable[Sequence[str]]] | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -216,6 +217,7 @@ class LaptopSummaries:
         self._inbox = inbox
         self._email_report = email_report  # when given, it makes the inbox counts (and the report)
         self._board_digest = board_digest
+        self._switched_off = switched_off  # the lines of the connectors in use an update switched off
         self._backends = backends  # the lines of the hosted backends that changed since a time
         self._gathered: date | None = None
         self._next_try: datetime | None = None
@@ -492,6 +494,15 @@ class LaptopSummaries:
         recommended = tuple(advice.role_id for advice in report.roles if advice.recommend)
         return ScoutFact(state="done", at=run.finished_at or run.started_at, recommended=recommended[:40])
 
+    async def _switched_off_lines(self) -> tuple[str, ...]:
+        """Every connector in use that an update switched off; if they cannot be read, that is said."""
+        if self._switched_off is None:
+            return ()
+        try:
+            return tuple(await self._switched_off())
+        except StoreError as exc:
+            return (f"Whether an update switched a connector off could not be read ({exc.code.value}).",)
+
     async def _stop_lines(self) -> tuple[str, ...]:
         """Every stop switch that is on, by name; if they cannot be read, the briefing says so."""
         if self._stops is None:
@@ -564,7 +575,7 @@ class LaptopSummaries:
                 late=due.late,
                 keys=key_lines(self._key_dates, due.day),
                 claude=await self._claude_lines(),
-                stops=await self._stop_lines(),
+                stops=(*await self._stop_lines(), *await self._switched_off_lines()),
                 board=await self._board_lines(control, due),
                 backends=()
                 if self._backends is None

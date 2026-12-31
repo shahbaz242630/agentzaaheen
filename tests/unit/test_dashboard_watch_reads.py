@@ -14,6 +14,7 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.api.live import LivePortfolio
+from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import RunTools
@@ -32,7 +33,7 @@ from agentzaaheen.core.sdk import (
     ToolLevel,
     UptimeReport,
 )
-from agentzaaheen.core.store import AgentRow, WorkspaceRow
+from agentzaaheen.core.store import AgentRow, StoreError, StoreErrorCode, WorkspaceRow
 from tools.dashboard import _held_by, _workspace_tools, agent_tools
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_watch_reads import WatchReads
@@ -70,7 +71,7 @@ class Held:
 class World:
     """What the app holds for the three projects at ``now``."""
 
-    def __init__(self, now: datetime = NOW) -> None:
+    def __init__(self, now: datetime = NOW, *, statuses: Statuses | None = None) -> None:
         self.now = now
         self.uptime: dict[str, UptimeReport] = {
             "acme": UptimeReport(
@@ -120,7 +121,9 @@ class World:
         self.page = LivePortfolio(
             SamplePortfolio(NOW), names=lambda: {"bolt": "Bolt"}, clock=lambda: self.now
         )
-        self.reads = WatchReads(self.lists.watched, _held_by(self.page), directory.by_id, lambda: self.now)
+        self.reads = WatchReads(
+            self.lists.watched, _held_by(self.page), directory.by_id, lambda: self.now, statuses=statuses
+        )
 
     def connect_bolt(self) -> None:
         up = UptimeReport(sites=(site("bolt.example"),), fetched_at=NOW)
@@ -206,6 +209,34 @@ def test_a_connected_service_that_was_never_read_says_why() -> None:
     assert "nothing is set up" not in said
     world.page.hide("bolt", "healthchecks")  # disconnected
     assert "nothing is set up" in world.ask(BOLT, "healthchecks.read")
+
+
+@pytest.mark.parametrize("tool", ["uptime.read", "healthchecks.read"])
+def test_not_read_yet_stopped_not_checked_and_not_connected_are_four_answers(tool: str) -> None:
+    connector = tool.removesuffix(".read")
+    said = {}
+    for status in ("live", "failing", "refused_now_writes", "disconnected", None):
+
+        async def statuses(workspace: WorkspaceRow, now: str | None = status) -> dict[str, str]:
+            assert workspace == CORD  # only the run's own project is looked at
+            return {} if now is None else {connector: now}
+
+        said[status] = World(statuses=statuses).ask(CORD, tool)
+    assert "connected, but not read yet" in said["live"]
+    assert "connected, but it could not be read" in said["failing"]
+    assert "reading it was STOPPED" in said["refused_now_writes"]
+    for known in ("live", "failing", "refused_now_writes"):
+        assert "nothing is set up" not in said[known]
+        assert "never that it is fine" in said[known]
+    assert "nothing is set up for this project" in said["disconnected"]
+    assert said[None] == said["disconnected"]
+
+    async def broken(_workspace: WorkspaceRow) -> dict[str, str]:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+    unchecked = World(statuses=broken).ask(CORD, tool)
+    assert "could not be checked just now" in unchecked
+    assert "nothing is set up" not in unchecked
 
 
 def test_the_specs_say_they_take_no_arguments_and_stay_internal_reads() -> None:

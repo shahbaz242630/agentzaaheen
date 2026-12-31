@@ -208,6 +208,7 @@ from tools.dashboard_connections import (
     joined_close,
     joined_start,
 )
+from tools.dashboard_connector_changes import Lines, changed_connectors, connections_in_use
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
@@ -1112,7 +1113,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # ... and an asked Monitoring agent its project's newest health reads: the watches' and the page's.
     watch_reads = WatchReads(
-        None if monitoring is None else monitoring.watched, _held_by(chosen), directory.by_id, clock
+        None if monitoring is None else monitoring.watched,
+        _held_by(chosen),
+        directory.by_id,
+        clock,
+        statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
+        if switches is not None
+        else None,
     )
     asking = _asking(
         routes.chat,
@@ -1168,6 +1175,16 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         inbox=email.inbox_fact if email is not None else None,
         email_report=email.morning_report if email is not None else None,
         backends=hosted.lines,
+        # A connector in use whose files an update changed is off until approved again: said each morning.
+        switched_off=changed_connectors(
+            switches.standing,
+            registry,
+            connections_in_use(switches.database, laptop_db.LAPTOP_TENANT),
+            directory,
+            {connector: projects for connector, (_, projects) in wired.items()},
+        )
+        if switches is not None
+        else None,
     )
     # What changed and when (sites down and up, health), recorded once a minute for good (V1 review 5).
     timeline = _timeline(
@@ -1946,6 +1963,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
     inbox: Inbox | None = None,
     email_report: EmailMorning | None = None,
     backends: Callable[[datetime], Sequence[str]] | None = None,
+    switched_off: Lines | None = None,
 ) -> LaptopSummaries | None:
     """The daily summaries and the morning briefing, if there is a database to keep them in."""
     if switches is None:
@@ -1979,6 +1997,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
         email_report=email_report,  # each morning's email report on the workspace's board (8 Dec 2026)
         board_digest=LaptopBoardApprovals(switches, clock=clock).digest,  # what the Board decided (ADR-051)
+        switched_off=switched_off,
         backends=backends,  # hosted backends that paused, broke or came back since yesterday
     )
 
