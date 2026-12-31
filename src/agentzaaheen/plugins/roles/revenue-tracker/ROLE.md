@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Read |
 | **Tools** | revenue.read, findings.read |
+| **Needs one of** | revenue.read |
 | **Wakes on** | Daily |
 
 ## Mission

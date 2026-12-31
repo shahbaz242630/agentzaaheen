@@ -70,6 +70,7 @@ class WorkStep(StrEnum):
     CHAIN_FINISHED = "chain_finished"
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
     AGENT_SKIPPED = "agent_skipped"  # an agent's own scheduled task was refused (0077)
+    NOT_CONNECTED = "not_connected"  # its scheduled task had nothing to work on: what to connect
     CHAIN_REVIEWED = "chain_reviewed"  # the Board reviewer's note on the run's result (slice d), or why none
     RESULT_REVIEWED = "result_reviewed"  # the same for a single agent's scheduled result (0079)
     BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself, or sent it back (ADR-051)
@@ -139,6 +140,14 @@ def skipped_text(name: str, code: str) -> str:
     """'Research did not start its scheduled task: It did not run: this agent is switched off. ...'."""
     said = explain(code)
     return f"{name} did not start its scheduled task: {said.what} {said.fix}"
+
+
+def not_connected_text(name: str, to_connect: str) -> str:
+    """'Revenue did not start its scheduled task: No payment service is connected ...': said once."""
+    return (
+        f"{name} did not start its scheduled task: {to_connect} I look again at every scheduled time and "
+        "start by myself once it is there; I will not repeat this note until something changes."
+    )
 
 
 # What each verdict says: its log event, its audit action and reason code (those of every agent post).

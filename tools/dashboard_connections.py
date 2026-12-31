@@ -79,8 +79,8 @@ from agentzaaheen.core.api.connections import (
     ServiceAbout,
     control_maker,
 )
+from agentzaaheen.core.api.connector_reads import Statuses
 from agentzaaheen.core.api.live import LivePortfolio, Offer
-from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential

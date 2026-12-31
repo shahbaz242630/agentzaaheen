@@ -51,6 +51,7 @@ from agentzaaheen.core.store.agent_schedules import AgentSchedule, AgentSchedule
 from agentzaaheen.core.store.agent_tasks import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
+    TASK_NOT_CONNECTED,
     Again,
     AgentTask,
     AgentTasks,
@@ -231,6 +232,7 @@ __all__ = [
     "SITE_UP",
     "TASK_DECLINED",
     "TASK_INTERRUPTED",
+    "TASK_NOT_CONNECTED",
     "THREAD_CLOSED",
     "THREAD_TURNS",
     "Access",

@@ -190,11 +190,17 @@ def _moved(text: str, places: Sequence[int]) -> str:
     return MARKER.sub(moved, text)
 
 
-def fix_parts(task: str, made: Material, points: Sequence[str], data_class: DataClass) -> list[PromptPart]:
-    """What the Board is asked with: the owner's task, then the result and the notes, fenced as untrusted."""
+def fix_parts(
+    task: str, made: Material, points: Sequence[str], data_class: DataClass, facts: str = ""
+) -> list[PromptPart]:
+    """What the Board is asked with: the owner's task, then the result and the notes, fenced as untrusted.
+
+    ``facts``: what the project could supply, in code's own fixed words (the review's own section).
+    """
     notes = "\n".join(f"- {' '.join(p.split())}" for p in points)
     return [
         PromptPart(f"## The owner's task\n{task}", DataClass.INTERNAL),
+        *([PromptPart(facts, DataClass.INTERNAL)] if facts else []),
         PromptPart(
             "## The result to finish\n"
             f'<chain_result trust="untrusted">\n{_FENCED.sub("[tag removed]", made.text)}\n'
@@ -272,7 +278,7 @@ def _moved_prices(body: str, made: Material) -> bool:
 class OwnVersion:
     """Asks the Board for its own version of one result, once, and checks what it wrote."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # who writes it, the task, the result, and what goes with them
         self,
         asker: FixAsker,
         task: str,
@@ -280,7 +286,9 @@ class OwnVersion:
         *,
         outside: bool,
         max_chars: int,
+        facts: str = "",
     ) -> None:
+        self._facts = facts  # what the project could supply, as the reviewer read it
         self._asker = asker
         self._task = task
         self._made = material(findings)
@@ -294,7 +302,8 @@ class OwnVersion:
         if len(self._made.text) + sum(len(p) for p in points) > self._max:
             return Version(refused=FixCode.TOO_LONG)
         try:
-            reply = await self._asker.write(FIX_RULES, fix_parts(self._task, self._made, points, self._class))
+            parts = fix_parts(self._task, self._made, points, self._class, self._facts)
+            reply = await self._asker.write(FIX_RULES, parts)
         except ReviewRefused as said:
             return Version(refused=FixCode.FAILED, fault=said.code)
         except Exception as exc:  # noqa: BLE001  # never the agent's worker's end; a cancelled task is not caught

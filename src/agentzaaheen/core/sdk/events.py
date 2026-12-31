@@ -656,6 +656,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="An agent asked {tool} for {project}, but nothing is set up there for it to read.",
         why="It was told that nothing is watched, which is never the same as fine.",
     ),
+    "connector_tool_not_checked": LogEvent(
+        "warning",
+        what="What is connected in {project} could not be read, so its agents are told that is not known, "
+        "never that nothing is connected.",
+        explains="code",
+    ),
     "connector_tool_bad_args": LogEvent(
         "info",
         what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
@@ -1113,6 +1119,26 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The {role} agent of {workspace} did not start its scheduled task today.",
         explains="code",
         next="It is not tried again today; it starts on its next scheduled day. The board says why.",
+    ),
+    "agent_not_connected": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} did not start its scheduled task: nothing its job needs is "
+        "connected in this project.",
+        explains="code",
+        next="The board says once what to connect; it then starts by itself at its next scheduled time.",
+    ),
+    "agent_still_not_connected": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} still waits: nothing its job needs is connected yet, so "
+        "nothing was started today.",
+        explains="code",
+        next="The board said it the first time and is not told again until something changes.",
+    ),
+    "agent_sources_unread": LogEvent(
+        "warning",
+        what="What an agent of {workspace} can read in its project could not be worked out, so its task goes "
+        "on without being told.",
+        explains="code",
     ),
     "agent_schedule_failed": LogEvent(
         "warning",

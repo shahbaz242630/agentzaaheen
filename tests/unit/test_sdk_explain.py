@@ -12,6 +12,7 @@ from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import RETRY_BUSY, RETRY_SERVER_ERROR, NetErrorCode
 from agentzaaheen.core.policy import RunRefusal
 from agentzaaheen.core.policy.chains import ChainVerdict
+from agentzaaheen.core.policy.data_sources import NOT_CONNECTED
 from agentzaaheen.core.policy.email_send import SendCode
 from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
 from agentzaaheen.core.runner import NEEDS_A_LOOK, TASK_ERROR, RunCode
@@ -46,6 +47,7 @@ RAISED = sorted(
         NEEDS_A_LOOK,
         TASK_INTERRUPTED,
         TASK_ERROR,
+        NOT_CONNECTED,  # a scheduled task with nothing to work on
         "loop.no_model",
         "loop.no_door",
         MODEL_TIMEOUT,

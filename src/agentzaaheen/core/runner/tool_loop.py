@@ -153,6 +153,7 @@ from urllib.parse import urlsplit
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
+from agentzaaheen.core.policy.data_sources import SourceFacts
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
@@ -1210,6 +1211,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     product: str = "",
     project: str = "",
     scheduled: bool = False,
+    sources: SourceFacts | None = None,
 ) -> list[dict[str, str]]:
     """The conversation the model starts from: its own project's ``brief`` first, when it has one.
 
@@ -1218,6 +1220,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     ``today`` (UTC) and ``past`` (its own newest findings, untrusted) come after the lessons. ``product`` is
     the tenant's own product name (white label): never ours unless it is ours. ``project`` is the name of the
     project it works for; ``scheduled``: its own schedule started it, so nobody names a topic.
+    ``sources``: what its data tools can answer here, worked out by code (:mod:`.data_sources`' fixed words).
     """
     can_open = any(t.name == WEB_READ for t in tools)
     about = brief_text(brief)
@@ -1239,6 +1242,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         f"{recent_section(today, past)}"
         f"{handed_text(handed)}"
         f"{sent_back_text(handed)}"
+        f"{'' if sources is None else sources.for_agent()}"
         f"{'## This run' + chr(10) + CHOOSE_TOPIC + chr(10) + chr(10) if scheduled else ''}"
         "## How to reply\n"
         "Each reply is exactly one fenced block. To use a tool:\n"
@@ -1318,6 +1322,7 @@ class ToolLoopWork:
     # Its own schedule woke it, so nobody waits for its answer: a finding it said lately is not saved again.
     only_new: bool = False
     project: str = ""  # the name of the project it works for; "" says nothing
+    sources: SourceFacts | None = None  # how its data tools stand in its project; none: not worked out
 
     @property
     def customer_side_input(self) -> bool:
@@ -1354,6 +1359,7 @@ class ToolLoopWork:
             product=self.product,
             project=self.project,
             scheduled=self.only_new,
+            sources=self.sources,
         )
         seen = ""
         called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed

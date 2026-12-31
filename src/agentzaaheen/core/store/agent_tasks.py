@@ -34,6 +34,9 @@ TASK_INTERRUPTED = "task.interrupted"  # the dashboard stopped while the task wa
 # A finished task's outcome when its agent said the task is outside its job card (agent quality, 21 Dec):
 # not a failure, and never retried. Any outcome fits agent_tasks' own check (0058), so no migration.
 TASK_DECLINED = "declined"
+# A scheduled task that was not worked: nothing its agent's job needs is connected in the project. Finished,
+# with no run; its code says what to connect. (Fits 0058's own check too.)
+TASK_NOT_CONNECTED = "not_connected"
 
 
 class TaskState(StrEnum):
@@ -158,6 +161,13 @@ _OF_AGENT = f"""
 SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3
 ORDER BY asked_at DESC, task_id LIMIT $4
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# The newest task the agent's own schedule gave it (never one done again, which the Board asked for).
+_LAST_SCHEDULED = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3
+    AND asked_by = 'system:agent-schedule-' || agent_id::text
+ORDER BY asked_at DESC, task_id LIMIT 1
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _LATEST = f"""
 SELECT DISTINCT ON (agent_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
@@ -405,6 +415,12 @@ class AgentTasks:
             raise ValueError(f"list 1 to {MAX_TASKS} tasks")
         async with self._scope.connection() as conn:
             return [_task(row) for row in await conn.fetch(_OF_AGENT, *self._key, agent_id, limit)]
+
+    async def last_scheduled(self, agent_id: UUID) -> AgentTask | None:
+        """The newest task the agent's own schedule gave it, or ``None``."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_LAST_SCHEDULED, *self._key, agent_id)
+        return None if row is None else _task(row)
 
     async def latest(self) -> dict[UUID, AgentTask]:
         """Each agent's newest task (the grid's idle / working / finished)."""

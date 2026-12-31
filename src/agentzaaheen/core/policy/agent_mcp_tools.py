@@ -44,6 +44,7 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
+from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.policy.gate import MAX_TOOLS_PER_AGENT, Target
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
@@ -197,6 +198,8 @@ class RunTools:
 
     A workspace may also say who owns a target kind (``owners``), how its tools' arguments are checked
     (``args``) and how a draft tool's proposal is built (``drafters``): e.g. ``email.draft`` (ADR-045 E4).
+    ``stands`` says how the source behind a tool stands there now, also for a tool it has nothing to run for;
+    ``unsure``: one of the workspace's sources failed, so a tool that is not here may only be out of sight.
     """
 
     specs: dict[str, ToolSpec] = field(default_factory=dict)
@@ -205,6 +208,8 @@ class RunTools:
     owners: dict[str, TargetOwner] = field(default_factory=dict)
     args: dict[str, ArgsCheck] = field(default_factory=dict)
     drafters: dict[str, Drafter] = field(default_factory=dict)
+    stands: dict[str, SourceState] = field(default_factory=dict)
+    unsure: bool = False
 
     def owns(self, _project_id: UUID, target: Target) -> bool:
         """An acting custom tool's target is that tool itself, and only if this run was given it."""

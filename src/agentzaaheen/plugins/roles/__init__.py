@@ -6,6 +6,10 @@ Each sub-folder is one role pack in the same shape the role loader reads
 written for any small software or SaaS business, so a fresh install has agents
 it can give before anyone writes their own packs. A team that keeps its own
 library passes that folder instead, and it is used in place of this one.
+
+A job card may have a row ``| **Needs one of** | revenue.read, github.read |``: the tools (of its "Tools"
+row) the job rests on. In a project where not one of them is set up, the agent's own schedule does not start
+it; it says once what to connect and starts by itself after that. A card without the row always runs.
 """
 
 from __future__ import annotations

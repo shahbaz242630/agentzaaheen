@@ -236,6 +236,30 @@ const declined = (task: AgentTask) => task.state === "finished" && task.outcome 
 const DECLINED_WORDS = "Declined: not this agent's job";
 const DECLINED_HINT = "It said this task is outside its job card. Its answer says who should do it instead.";
 
+// A scheduled task that had nothing to work on (31 Dec): the end of its code names what to connect.
+const NOT_CONNECTED = "not_connected";
+const NOT_CONNECTED_CODE = "task.not_connected";
+const notConnected = (task: AgentTask) => task.state === "finished" && task.outcome === NOT_CONNECTED;
+const NOT_CONNECTED_WORDS = "Waiting for a connection";
+const TO_CONNECT: Record<string, string> = {
+  folder: "a folder set to Our server",
+  github: "GitHub",
+  mailbox: "a mailbox",
+  paddle: "Paddle",
+  payments: "a payment service",
+  supabase: "Supabase",
+  web: "a web search service",
+};
+
+function whatToConnect(code: string | null): string {
+  const named = (code ?? "").slice(NOT_CONNECTED_CODE.length + 1).split(".");
+  const ways = named.map((one) => TO_CONNECT[one]).filter((one) => one !== undefined);
+  if (ways.length === 0) return "Nothing this agent's job needs is available here, so there is nothing for it to read.";
+  const last = ways.pop() ?? "";
+  const all = ways.length === 0 ? last : `${ways.join(", ")} or ${last}`;
+  return `Nothing this agent's job needs is connected in this project. Connect ${all}, and it starts by itself at its next scheduled time.`;
+}
+
 function StateMark({ state, turnedDown }: { state: AgentTask["state"]; turnedDown: boolean }) {
   const cls = "size-4 shrink-0";
   if (turnedDown) return <CircleSlash className={`${cls} text-muted`} strokeWidth={1.8} aria-hidden="true" />;
@@ -250,8 +274,8 @@ function TaskRow({ task }: { task: AgentTask }) {
   return (
     <li id={`task-${task.task_id}`} className="border-b border-line px-4 py-3.5 last:border-b-0">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted">
-        <StateMark state={task.state} turnedDown={declined(task)} />
-        <span className="font-medium text-ink">{declined(task) ? DECLINED_WORDS : STATE[task.state]}</span>
+        <StateMark state={task.state} turnedDown={declined(task) || notConnected(task)} />
+        <span className="font-medium text-ink">{declined(task) ? DECLINED_WORDS : notConnected(task) ? NOT_CONNECTED_WORDS : STATE[task.state]}</span>
         <span aria-hidden="true">·</span>
         <time dateTime={when}>{new Date(when).toLocaleString()}</time>
       </p>
@@ -265,6 +289,7 @@ function TaskRow({ task }: { task: AgentTask }) {
 }
 
 function Result({ task }: { task: AgentTask }) {
+  if (notConnected(task)) return <p className="mt-2 text-[13px] text-muted">{whatToConnect(task.code)}</p>;
   if (task.answers.length === 0) {
     const why = endedWhy(task.code);
     return <p className="mt-2 text-[13px] text-muted">{task.code === "run.nothing_new" ? why : `No answer. ${why}`.trim()}</p>;

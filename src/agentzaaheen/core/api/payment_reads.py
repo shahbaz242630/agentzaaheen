@@ -21,7 +21,7 @@ use the tool is decided by the agent's frozen job card.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
@@ -35,7 +35,9 @@ from agentzaaheen.core.api.connector_reads import (
     Clock,
     History,
     PortfolioNow,
+    Statuses,
     WorkspaceOf,
+    gives_nothing,
     history_text,
     since_problem,
 )
@@ -44,6 +46,7 @@ from agentzaaheen.core.api.home_facts import REVENUE_CARD
 from agentzaaheen.core.api.summary import read_summary
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.policy import RunTools, Target
+from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust, get_logger, say
 from agentzaaheen.core.sdk.revenue import PAYMENT_SERVICES, REVENUE_READ, PaymentService
 from agentzaaheen.core.store import StoreError, SummaryRow, WorkspaceRow
@@ -61,8 +64,6 @@ REVENUE_TOOLS: Mapping[str, ToolSpec] = {
     )
 }
 
-# How each connection of one workspace stands now: connector id to its status (``store.connections``).
-Statuses = Callable[[WorkspaceRow], Awaitable[Mapping[str, str]]]
 # read: a real card with usable numbers; failed: its read did not work or is too old; waiting: connected,
 # nothing read yet; stopped: its key can now change things; unchecked: we could not look; none: not connected.
 State = Literal["read", "failed", "waiting", "stopped", "unchecked", "none"]
@@ -168,7 +169,8 @@ class PaymentReads:
                 return f"Not read: {problem}. {HISTORY_ARGS.strip()}"
             return await self.days(workspace, SINCE[str(args["since"])])
 
-        return RunTools(runs={REVENUE_READ: run})
+        stands = {REVENUE_READ: _as_source(await self._standings(workspace))}
+        return RunTools(runs={REVENUE_READ: run}, stands=stands)
 
     async def newest(self, workspace: WorkspaceRow) -> str:
         """Each connected service's Revenue card as text, or why there are no numbers."""
@@ -257,6 +259,18 @@ class PaymentReads:
             source=one.service.connector,
             status=one.state if one.card is None else one.card.freshness.value,
         )
+
+
+def _as_source(found: Sequence[Standing]) -> SourceState:
+    """How all the payment services stand together: not set up only when each was checked and none is."""
+    connected = [f for f in found if f.state not in ("none", "unchecked")]
+    if not connected:
+        unsure = any(f.state == "unchecked" for f in found)
+        return SourceState.UNCHECKED if unsure else SourceState.NOT_SET_UP
+    given = [f for f in connected if f.state == "read" and f.card is not None and not gives_nothing(f.card)]
+    if not given:
+        return SourceState.UNREADABLE
+    return SourceState.READY if len(given) == len(connected) else SourceState.PARTLY
 
 
 def _standing(service: PaymentService, card: Card | None, statuses: Mapping[str, str] | None) -> Standing:

@@ -243,6 +243,9 @@ def test_a_finished_run_gets_the_reviewers_note_once_and_a_stopped_one_none(
     )
     (parts,) = claude.asked
     assert parts[0].text == "## The owner's task\nFind the news, then write it up."
-    assert '<chain_result trust="untrusted">' in parts[1].text
-    assert body in parts[1].text  # reviewed as words, inside the fence
+    facts, result = parts[1].text, parts[2].text
+    assert facts.startswith("## What this project can supply")  # code's own words, outside the fence
+    assert body not in facts
+    assert '<chain_result trust="untrusted">' in result
+    assert body in result  # reviewed as words, inside the fence
     assert audit.count("chain.reviewed") == 1

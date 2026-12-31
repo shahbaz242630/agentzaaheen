@@ -17,6 +17,7 @@ Read the result of every finished agent chain and scheduled task before the owne
 
 ## Owns
 - One short note per finished result: a verdict, a summary and up to five points
+- Judging each result against what its project could supply, as code worked it out
 - Pointing out claims with no source, anything that would publish, send or spend, and secrets or personal data inside
 
 ## Does not own

@@ -46,6 +46,14 @@ Every project's agents share one local model, so tasks nobody waits for take tur
 across projects (:mod:`tools.dashboard_turns`). A task a person gave needs no turn
 (nor does a later step of a chain run a person started), and an agent works it before
 any scheduled one still in its queue.
+
+Before a task is worked, code looks at how the sources of the agent's data tools stand in
+its project (:mod:`agentzaaheen.core.policy.data_sources`; no model, nothing new fetched).
+The run is told, and so is the Board's reviewer. A task its **own schedule** gave, whose job
+card names what it needs ("Needs one of") and none of that is set up, is not worked at all:
+it ends finished (:data:`~agentzaaheen.core.store.TASK_NOT_CONNECTED`) and says once what to
+connect. While that stays so the next scheduled days start nothing and say nothing; the
+first day something is connected, or something else is missing, it goes on by itself.
 """
 
 from __future__ import annotations
@@ -65,6 +73,7 @@ from agentzaaheen.core.api.agent_ask import Asked, TaskView, Unseen
 from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.net import PushClient
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
+from agentzaaheen.core.policy.data_sources import NOT_CONNECTED, SourceFacts
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import (
     TASK_ERROR,
@@ -75,6 +84,7 @@ from agentzaaheen.core.runner import (
     WorkStep,
     blocked_text,
     finished_text,
+    not_connected_text,
     skipped_text,
     started_text,
 )
@@ -88,6 +98,7 @@ from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logge
 from agentzaaheen.core.store import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
+    TASK_NOT_CONNECTED,
     AgentRun,
     AgentSchedule,
     AgentTask,
@@ -212,6 +223,13 @@ class LaptopAsk:
     ) -> Asked:
         """Give the agent its standing task; a refusal is audited, logged and noted on the board."""
         agent_id, actor = schedule.agent_id, agent_schedule_actor(schedule.agent_id)
+        waiting = await self._still_not_connected(workspace, agent_id)
+        if waiting is not None:  # said already, and nothing changed since: no task, no note
+            await self._audit_not_connected(workspace, agent_id, waiting)
+            role_id = await self._role_of(workspace, agent_id)
+            say(self._log, "agent_still_not_connected", workspace=workspace.slug, role=role_id,
+                code=NOT_CONNECTED)  # fmt: skip
+            return Asked(NOT_CONNECTED)
         asked = await self.ask(workspace, agent_id, schedule.task, actor=actor)
         role_id = await self._role_of(workspace, agent_id)
         if asked.verdict == AskVerdict.STARTED:
@@ -237,6 +255,32 @@ class LaptopAsk:
             note = WorkNote(uuid4(), agent_id, WorkStep.AGENT_SKIPPED, words)
             await board.post(workspace.slug, workspace.workspace_id, note)
         return asked
+
+    async def _still_not_connected(self, workspace: WorkspaceRow, agent_id: UUID) -> SourceFacts | None:
+        """What the agent's job still lacks, when its last scheduled task already ended by saying so."""
+        if self._model is None:  # the ask says that first
+            return None
+        last = await (await self._switches.agent_tasks(workspace.workspace_id)).last_scheduled(agent_id)
+        if last is None or last.outcome != TASK_NOT_CONNECTED:
+            return None
+        runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
+        facts = await self._sources(workspace, runner, agent_id)
+        return facts if facts is not None and facts.nothing and facts.code == last.code else None
+
+    async def _audit_not_connected(self, workspace: WorkspaceRow, agent_id: UUID, facts: SourceFacts) -> None:
+        await self._switches.record(
+            AuditDraft(
+                at=self._clock(),
+                actor=agent_schedule_actor(agent_id),
+                action="agent.schedule_skipped",
+                outcome=AuditOutcome.DENY,
+                reason_code=NOT_CONNECTED,
+                correlation_id=uuid4(),
+                project_id=workspace.workspace_id,
+                target_ref=f"agent:{agent_id}",
+                details={"verdict": facts.code},
+            )
+        )
 
     async def step_refusal(self, workspace: WorkspaceRow, agent_id: UUID) -> str | None:
         """Why a chain's step for this agent would be refused now (as an ask would be), or ``None``."""
@@ -370,13 +414,56 @@ class LaptopAsk:
             return approved
         return "" if self._briefs is None else self._briefs(workspace.slug)
 
+    async def _sources(self, workspace: WorkspaceRow, runner: Runner, agent_id: UUID) -> SourceFacts | None:
+        """How the agent's data tools stand here; ``None`` when that could not be worked out.
+
+        Then the task is worked as if nothing was known: this look never stops one.
+        """
+        try:
+            return await runner.sources(workspace.workspace_id, agent_id)
+        except Exception as exc:  # noqa: BLE001  # whatever failed, "not known" is never "not connected"
+            code = exc.code.value if isinstance(exc, StoreError) else f"ask.sources.{type(exc).__name__}"
+            say(self._log, "agent_sources_unread", workspace=workspace.slug, code=code.lower()[:60])
+            return None
+
+    async def _not_connected(  # noqa: PLR0913  # the task, whose, what it lacks, and where it is said
+        self,
+        workspace: WorkspaceRow,
+        tasks: AgentTasks,
+        task: AgentTask,
+        *,
+        role_id: str,
+        facts: SourceFacts,
+        board: WorkBoard,
+    ) -> None:
+        """End a scheduled task that has nothing to work on: finished, no run, and what to connect."""
+        await tasks.end(
+            task.task_id, TaskState.FINISHED, self._clock(), outcome=TASK_NOT_CONNECTED, code=facts.code
+        )
+        say(self._log, "agent_not_connected", workspace=workspace.slug, role=role_id, code=NOT_CONNECTED)
+        await self._audit_not_connected(workspace, task.agent_id, facts)
+        words = not_connected_text(self._title(role_id), facts.to_connect)
+        await self._note(workspace, board, task, WorkStep.NOT_CONNECTED, words, answers=None)
+        if self._phone is not None:
+            await self._phone(
+                f"{self._title(role_id)} needs something connected",
+                f"In {workspace.name}. Open Agent Zaaheen to read it.",
+            )
+
     async def _work(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> None:
         """Work one task as one run (its notes on the board around it), and keep how it ended."""
         role_id = await self._role_of(workspace, task.agent_id)
         name = self._title(role_id)
         board: WorkBoard | None = None
         opened: UUID | None = None  # the "started" note, which the last note answers
+        facts: SourceFacts | None = None  # what it can read here: told to the run and to the reviewer
         try:
+            runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
+            board = runner.work_board()
+            facts = await self._sources(workspace, runner, task.agent_id)
+            if facts is not None and facts.nothing and nobody_waits(task):
+                await self._not_connected(workspace, tasks, task, role_id=role_id, facts=facts, board=board)
+                return
             # A chain's step reads the previous step's result: untrusted words, never orders (ADR-049).
             handed = None if self.chains is None else await self.chains.handed(workspace, task)
             if self.results is not None and task.again is not None:  # done again: the points to fix
@@ -391,9 +478,8 @@ class LaptopAsk:
                 product=product,
                 only_new=nobody_waits(task),
                 project=workspace.name,
+                sources=facts,
             )
-            runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
-            board = runner.work_board()
             opened = await self._note(
                 workspace, board, task, WorkStep.STARTED, started_text(name, task.task), answers=None
             )
@@ -438,7 +524,14 @@ class LaptopAsk:
         await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
         declined = finished and report.declined
         ended = StepEnd(
-            task, finished, board, opened, tainted, code=None if finished else code, declined=declined
+            task,
+            finished,
+            board,
+            opened,
+            tainted,
+            code=None if finished else code,
+            declined=declined,
+            sources=facts,
         )
         await self._chain_after(ended, workspace, answers=report.findings)
         await self._tell(workspace, task, role_id, finished=finished)

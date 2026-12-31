@@ -30,6 +30,7 @@ from uuid import UUID
 
 from agentzaaheen.core.policy import RunTools, Target
 from agentzaaheen.core.policy.agent_mcp_tools import DraftPlan
+from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.policy.email_drafts import (
     EMAIL_DRAFT,
     EMAIL_DRAFT_SPEC,
@@ -68,6 +69,7 @@ EMAIL_READ_SPEC = ToolSpec(
 # Both are ours: a job card names them; email.draft also needs a person's yes (ADR-045 E4).
 EMAIL_TOOLS: Mapping[str, ToolSpec] = {EMAIL_READ: EMAIL_READ_SPEC, EMAIL_DRAFT: EMAIL_DRAFT_SPEC}
 NO_REPLY = "email.no_reply_class"  # an L0 email (newsletter, bounce, auto-reply) is never answered
+MAILBOXES = ("gmail", "outlook")  # the connectors that fill a workspace's stored emails
 ToolRunFn = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
 WorkspaceOf = Callable[[UUID], WorkspaceRow | None]
 _CLASS_WORDS = {
@@ -128,11 +130,14 @@ class EmailReads:
         workspace_of: WorkspaceOf,
         *,
         link_hosts: Collection[str] = (),
+        statuses: Callable[[WorkspaceRow], Awaitable[Mapping[str, str]]] | None = None,
     ) -> None:
         """``database``: the store, opened on first use; ``workspace_of``: an active workspace by its id.
 
         ``link_hosts``: the hosts a draft's links may name exactly (none by default: a link fails).
+        ``statuses``: how the workspace's connections stand (none: whether it has a mailbox is not known).
         """
+        self._statuses = statuses
         self._link_hosts = frozenset(h.lower() for h in link_hosts)
         self._database = database
         self._tenant = tenant
@@ -179,7 +184,24 @@ class EmailReads:
             owners={EMAIL_THREAD: owns},
             args={EMAIL_DRAFT: lambda args: args_problem(args, hosts)},
             drafters={EMAIL_DRAFT: drafter},
+            stands={EMAIL_READ: await self._stands(workspace, stored=bool(answerable))},
         )
+
+    async def _stands(self, workspace: WorkspaceRow, *, stored: bool) -> SourceState:
+        """How the workspace's mailbox stands; ``stored``: some of its emails are kept here to read."""
+        if self._statuses is None:
+            return SourceState.READY if stored else SourceState.UNCHECKED
+        try:
+            statuses = await self._statuses(workspace)
+        except StoreError as exc:
+            say(self._log, "connector_tool_not_checked", project=workspace.slug, code=exc.code.value)
+            return SourceState.UNCHECKED
+        boxes = {statuses.get(connector) for connector in MAILBOXES}
+        if "live" in boxes:
+            return SourceState.READY
+        if boxes & {"failing", "refused_now_writes"}:
+            return SourceState.UNREADABLE
+        return SourceState.READY if stored else SourceState.NOT_SET_UP
 
     async def _answerable(self, workspace: WorkspaceRow) -> dict[str, StoredEmail]:
         """This workspace's newest stored emails by id (none if they cannot be read: nothing to answer)."""
