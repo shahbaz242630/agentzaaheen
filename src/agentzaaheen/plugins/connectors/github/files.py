@@ -232,7 +232,7 @@ class GitHubDocs:
             )
             if tree.get("truncated") is not False:
                 raise _bad("file tree (it was cut short)")
-            blobs = _blob_ids(mapping.objects(tree.get("tree"), "file tree"))
+            blobs = blob_ids(mapping.objects(tree.get("tree"), "file tree"))
         except ValidationError:
             raise _bad("file list").at("read github documents") from None
         except SourceError as exc:
@@ -263,7 +263,7 @@ class GitHubDocs:
             raise
 
 
-def _blob_ids(entries: list[Json]) -> dict[str, tuple[int, str]]:
+def blob_ids(entries: list[Json]) -> dict[str, tuple[int, str]]:
     """Each file's path, size and git blob id. Folders and links are not files."""
     found: dict[str, tuple[int, str]] = {}
     for entry in entries:

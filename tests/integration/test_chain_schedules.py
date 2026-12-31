@@ -23,9 +23,18 @@ from agentzaaheen.core.policy.chains import (
     ChainVerdict,
     schedule_purpose,
 )
+from agentzaaheen.core.policy.fact_sheets import FactSheetControl
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import WorkBoard
-from agentzaaheen.core.store import AgentChains, AgentTasks, AuditRows, ChainState
+from agentzaaheen.core.store import (
+    AgentChains,
+    AgentSchedule,
+    AgentSchedules,
+    AgentTasks,
+    AuditRows,
+    ChainState,
+    WorkspaceRow,
+)
 from tests.fixtures.principals import MEMBER, OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_agent_chains import CAFE, SHOP, TENANT, Clock, Hello, _agents, _chain, signed
@@ -52,6 +61,26 @@ def _workspaces(test_db: ScratchDb) -> None:
 
 
 # ---- the store and the rules (the shop and cafe workspaces of test_agent_chains)
+
+
+def test_a_projects_nights_go_by_its_chains_and_its_agents(test_db: ScratchDb, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            a, b, _, _ = await _agents(db, tmp_path)
+            chains, chain = AgentChains(db.scoped(TENANT, SHOP)), _chain((a, b))
+            await chains.add(chain)
+            sheets, shop = FactSheetControl(db, TENANT), WorkspaceRow(SHOP, "shop", "Shop")
+            assert await sheets.starts(shop) == []
+            assert await chains.set_schedule(
+                chain.chain_id, at=time(6, 0), days=WEEKDAYS, done_on=None, step_up_at=NOW
+            )
+            await AgentSchedules(db.scoped(TENANT, SHOP)).put(
+                AgentSchedule(a, "Write.", time(20, 0), 127, True, OWNER.actor, NOW, NOW, None)
+            )
+            assert await sheets.starts(shop) == [(time(20, 0), 127), (time(6, 0), 31)]
+            assert await sheets.starts(WorkspaceRow(CAFE, "cafe", "Cafe")) == []  # behind the wall
+
+    run(body())
 
 
 def test_a_schedule_is_kept_listed_claimed_once_and_cleared(test_db: ScratchDb, tmp_path: Path) -> None:

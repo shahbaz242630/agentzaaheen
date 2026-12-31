@@ -679,13 +679,29 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     expect(await within(summary).findByRole("alert")).toHaveTextContent("could not be read");
   });
 
+  it("keeps a line that never colours the project (failed payments) on its card, out of the open alerts", async () => {
+    const shown = sample.details.zaaheen;
+    const [first, ...others] = shown.cards;
+    const entries = [
+      { text: "Failed payments this month: 3", tone: "warn", at: null, colours: false },
+      { text: "Disputes (open): 1", tone: "warn", at: null },
+    ];
+    const details = { ...shown, cards: [{ ...first, entries }, ...others] };
+    serve((path) => (path === "/api/workspaces/zaaheen" ? new Response(JSON.stringify(details), { status: 200 }) : undefined));
+    await startOn("Zaaheen");
+    const open = await screen.findByRole("region", { name: "Open alerts" });
+    expect(open).toHaveTextContent("Disputes (open): 1");
+    expect(open).not.toHaveTextContent("Failed payments");
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Failed payments this month: 3");
+  });
+
   it("has tabs: the cards with the open alerts, no agents yet, the message board, and the tech stack with what is read", async () => {
     await startOn("Zaaheen");
     expect(screen.getByText("Everything on this page belongs to Zaaheen only.")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("tab", { name: "Alerts" })).not.toBeInTheDocument();
     const alerts = sample.details.zaaheen.cards.flatMap((c) =>
-      c.entries.filter((e) => e.tone === "alert" || e.tone === "warn"),
+      c.entries.filter((e) => (e.tone === "alert" || e.tone === "warn") && !("colours" in e)),
     );
     const overview = screen.getByRole("tabpanel");
     if (alerts.length === 0) expect(screen.queryByRole("region", { name: "Open alerts" })).not.toBeInTheDocument();

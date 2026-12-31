@@ -1133,7 +1133,7 @@
         "name": "GitHub",
         "category": "Code",
         "description": "Issue, PR and build counts; a failed build's log, a pull request or a file on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted).",
-        "version": "0.7.0",
+        "version": "0.8.0",
         "level": "read",
         "hosts": [
           "api.github.com",
@@ -1150,12 +1150,16 @@
           "GET /user/repos",
           "GET /repos/{owner}/{repo}/languages",
           "GET /repos/{owner}/{repo}/pulls/{number}",
-          "GET /repos/{owner}/{repo}/pulls/{number}/files"
+          "GET /repos/{owner}/{repo}/pulls/{number}/files",
+          "GET /repos/{owner}/{repo}/pulls",
+          "GET /repos/{owner}/{repo}/git/ref/heads/{branch}",
+          "GET /repos/{owner}/{repo}/compare/{base}...{head}",
+          "GET /repos/{owner}/{repo}/commits/{commit}/pulls"
         ],
         "key_slots": [
           "token"
         ],
-        "fingerprint": "1b303cbd24e94dbb82b4f41731606191365a4e72334bd95efd8651b8d5bb5d68",
+        "fingerprint": "9ab5adcd6e9693e7190ed3787274e12cde3711c18ecaa9bcfd47307b563afe99",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1251,7 +1255,7 @@
         "key_slots": [
           "key"
         ],
-        "fingerprint": "60465bdfbf1e0ba68f53088e7164ef8a689386ea657cf58cbe7a0da7cb078adb",
+        "fingerprint": "05ceea73831a10cfd430660eab1918d302300c95987c63be86f43813f852e499",
         "uses": [],
         "state": "on"
       },

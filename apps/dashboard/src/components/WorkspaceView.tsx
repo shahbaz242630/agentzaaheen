@@ -343,7 +343,7 @@ function useEmailsWaiting(slug: string): EmailsWaiting | null {
 // Open alerts at the top of Overview; nothing at all while there are none.
 function Alerts({ cards }: { cards: readonly Card[] }) {
   const open = cards.flatMap((card) =>
-    card.entries.filter((e) => ALERT_TONES.includes(e.tone)).map((e) => ({ card: card.title, ...e })),
+    card.entries.filter((e) => ALERT_TONES.includes(e.tone) && e.colours !== false).map((e) => ({ card: card.title, ...e })),
   );
   if (open.length === 0) return null;
   return (

@@ -50,6 +50,7 @@ from agentzaaheen.core.store import (
     CustomMcpRows,
     CustomPluginRows,
     DailySummaries,
+    FactSheetRows,
     GivenMcpTool,
     IndexedFile,
     InviteRow,
@@ -68,6 +69,7 @@ from agentzaaheen.core.store import (
     NamePrints,
     NewAgent,
     NewPlugin,
+    NewSheet,
     NoNamesRow,
     NoNamesRows,
     PasskeyRow,
@@ -296,6 +298,9 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             uuid4(), repo="owner/walled", model="local-gemma", by=CHAIRMAN, at=NOW, stale_before=NOW
         )
         await DailySummaries(here).put(NOW.date(), {"walled": True}, made_at=NOW)
+        await FactSheetRows(here).put(  # 0082
+            NewSheet(uuid4(), NOW.date(), NOW, {"walled": True}, None, {"walled": True})
+        )
         await Timeline(here).add(health_change(NOW, None, "ok"))
         await Briefings(db.scoped(TENANT)).open(NOW.date(), title="Briefing", message="Walled.", made_at=NOW)
         await ModelCalls(db.scoped(TENANT)).add("heads", "claude-opus-5-5", 1, at=NOW)

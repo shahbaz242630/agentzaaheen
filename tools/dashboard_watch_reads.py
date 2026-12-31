@@ -21,6 +21,7 @@ the read stood.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -28,6 +29,7 @@ from uuid import UUID
 from agentzaaheen.core.api.connector_reads import Statuses
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.api.held import HeldRead
+from agentzaaheen.core.api.live import unplaced_text
 from agentzaaheen.core.metrics import freshness
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
@@ -123,11 +125,17 @@ def uptime_text(report: UptimeReport) -> str:
     return "\n".join((head, *(_site(site) for site in report.sites)))
 
 
+def _several(count: int) -> str:
+    return "check" if count == 1 else "checks"
+
+
 def heartbeats_text(report: HeartbeatReport, slugs: tuple[str, ...] | None) -> str:
     """Each of this project's checks in a fresh read (``None``: the read holds only its own)."""
     found = {check.slug: check for check in report.checks}
     names = tuple(sorted(found)) if slugs is None else tuple(dict.fromkeys(slugs))
-    if not names:
+    # Those with no name we can show, or not read: only a read of this project's own can say they are its own.
+    unnamed, unread = (report.unnamed, report.unread) if slugs is None else ((), 0)
+    if not names and not unnamed and not unread:
         return (
             f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: connected, but no check "
             "belongs to this project, so no job of its own is watched. Say so; it is not the same as fine."
@@ -140,8 +148,16 @@ def heartbeats_text(report: HeartbeatReport, slugs: tuple[str, ...] | None) -> s
             continue
         ping = f", last ping {time_text(check.last_ping)}" if check.last_ping is not None else ""
         lines.append(f"- {name}: {_CHECKS[check.status]}{ping}")
+    for status, count in Counter(unnamed).items():
+        lines.append(f"- {count} {_several(count)} with a name this app cannot show: {_CHECKS[status]}")
+    if unread:
+        lines.append(f"- {unread} {_several(unread)} could not be read: state unknown")
+    if slugs is None and report.unplaced:
+        lines.append(f"- {unplaced_text(report)}.")
     up = sum(1 for name in names if name in found and found[name].status is CheckStatus.UP)
-    head = f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: {up} of {len(names)} checks up."
+    up += unnamed.count(CheckStatus.UP)
+    total = len(names) + len(unnamed) + unread
+    head = f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: {up} of {total} checks up."
     return "\n".join((head, *lines))
 
 

@@ -2331,6 +2331,76 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"It checks again in a minute. {_SEE_DASHBOARD}",
     ),
+    # ---- a project's fact sheet: code collects, agents explain (31 Dec 2026)
+    "fact_sheet_made": LogEvent(
+        "info",
+        what="Made the {workspace} project's fact sheet: {entries} facts, {unread} of them not known or old.",
+        why="Code collects each project's facts about once an hour, whether or not anyone reads them.",
+    ),
+    "fact_sheet_used": LogEvent(
+        "info",
+        what="Handed out a fact sheet of the {workspace} project ({entries} facts).",
+        why="An agent is about to work. A sheet that was handed out never changes, and all agents of one "
+        "night are given the same one, so everyone works from the same facts.",
+    ),
+    "fact_sheet_failed": LogEvent(
+        "warning",
+        what="The {workspace} project's fact sheet could not be made or read in full: {said}",
+        explains="code",
+        next="It is tried again, each time after a longer wait. The last sheet stays, with the time it was "
+        "made.",
+    ),
+    "fact_sheet_source_unread": LogEvent(
+        "warning",
+        what="One source of the {workspace} project's fact sheet could not be read: {said}",
+        explains="code",
+        next="The sheet says that this part is not known. It is read again with the next sheet.",
+    ),
+    "fact_sheet_code_unread": LogEvent(
+        "warning",
+        what="What changed in the {workspace} project's code could not be read for its fact sheet: {said}",
+        explains="code",
+        vendor="source",
+        next="The sheet says so. It is tried again in 15 minutes: the next good read starts from the last "
+        "commit that was checked.",
+    ),
+    "fact_sheet_crashed": LogEvent(
+        "warning",
+        what="The {workspace} project's fact sheet could not be made.",
+        why="It stopped with an unexpected {kind} error.",
+        next="The other projects' sheets are made as usual, and this one is tried again, each time after a "
+        "longer wait. If it keeps happening, tell Claude.",
+    ),
+    "fact_sheet_job_failed": LogEvent(
+        "warning",
+        what="The fact sheet job could not finish this look.",
+        why="It stopped with an unexpected {kind} error.",
+        next="It looks again in a few minutes. If it keeps happening, tell Claude.",
+    ),
+    "fact_sheet_row_odd": LogEvent(
+        "warning",
+        what="The job card of the role {role} asks for a fact sheet in words we do not know ({count} odd).",
+        why='Its "Fact sheet" row is misspelt, or names a part that does not exist.',
+        next="Write the row as | **Fact sheet** | changes, health | with any of: changes, health, numbers, "
+        "connected, open, all, none, public. Until then the role gets what its tools are about.",
+    ),
+    "fact_sheet_kept": LogEvent(
+        "info",
+        what="Kept what was read earlier of the {workspace} project's code on its new fact sheet.",
+        why="The code could not be read as well just now. The sheet says so; everything else on it is new.",
+        next="It is tried again in 15 minutes.",
+    ),
+    "fact_sheets_not_cleaned": LogEvent(
+        "warning",
+        what="Old fact sheets of archived projects could not be removed: {said}",
+        explains="code",
+        next="It is tried again with the next look, in a few minutes.",
+    ),
+    "fact_sheets_removed": LogEvent(
+        "info",
+        what="Removed {count} old fact sheets of the {workspace} project.",
+        why="Fact sheets are kept for 90 days, and of those only used for tasks a person gave, three a day.",
+    ),
     "summary_saved": LogEvent(
         "info",
         what="Saved today's summary for the {workspace} workspace.",

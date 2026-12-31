@@ -18,7 +18,7 @@ from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.plugins import roles
 from tools import dashboard_setup
 from tools.dashboard_ask import LaptopAsk
-from tools.dashboard_knowledge import LaptopKnowledge, _wanted
+from tools.dashboard_knowledge import LaptopKnowledge, wanted_documents
 
 EVA = WorkspaceRow(UUID(int=77), "eva", "Eva")
 SAGE = WorkspaceRow(UUID(int=78), "sage", "Sage")
@@ -50,10 +50,10 @@ def test_the_approved_documents_come_before_the_list() -> None:
     none = WorkspaceRow(UUID(int=79), "none", "None")
 
     async def body() -> None:
-        assert await _wanted(EVA, listed, approved) == ("docs/about.md",)
-        assert await _wanted(SAGE, listed, approved) == ("README.md",)
-        assert await _wanted(none, listed, approved) == ()  # approved with no documents: none are read
-        assert await _wanted(SAGE, {}, approved) is None
+        assert await wanted_documents(EVA, listed, approved) == ("docs/about.md",)
+        assert await wanted_documents(SAGE, listed, approved) == ("README.md",)
+        assert await wanted_documents(none, listed, approved) == ()  # approved with none: none are read
+        assert await wanted_documents(SAGE, {}, approved) is None
 
     asyncio.run(body())
 

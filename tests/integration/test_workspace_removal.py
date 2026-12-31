@@ -41,6 +41,8 @@ from agentzaaheen.core.store import (
     ChatRows,
     DailySummaries,
     Database,
+    FactSheetRows,
+    NewSheet,
     Records,
     RunStart,
     RunStarts,
@@ -68,6 +70,7 @@ PROJECT_TABLES = (
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
     "chat_turns", "timeline", "agent_tasks", "agent_chains", "chain_reviews", "board_fixes",
+    "fact_sheets",
 )  # fmt: skip
 
 
@@ -119,6 +122,10 @@ async def _busy(db: Database, library: RoleLibrary, workspace: UUID) -> UUID:
         f"owner/busy-{workspace.hex[-4:]}", by="user:chairman", at=NOW
     )
     await DailySummaries(db.scoped(TENANT, workspace)).put(NOW.date(), {"busy": True}, made_at=NOW)
+    sheets, one = FactSheetRows(db.scoped(TENANT, workspace)), uuid4()
+    await sheets.put(NewSheet(one, NOW.date(), NOW, {"busy": True}, None, None))
+    # Used just now: the app may not delete it for 90 days, and deleting for good still removes it.
+    assert await sheets.use(one, at=datetime.now(UTC), night=True) is not None
     await Timeline(db.scoped(TENANT, workspace)).add(health_change(NOW, "ok", "alert"))
     ran = run_record(
         project_id=workspace, tenant_id=TENANT, agent=str(agent), cost_minor_units=10, started_at=NOW

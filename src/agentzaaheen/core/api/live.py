@@ -28,7 +28,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import MappingProxyType
 from typing import Literal
 
@@ -54,7 +54,7 @@ from agentzaaheen.core.api.views import (
     Tone,
     live_of,
 )
-from agentzaaheen.core.metrics import Freshness, freshness
+from agentzaaheen.core.metrics import Freshness, failed_payments, freshness
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.scheduler import snapshot_from_rows
 from agentzaaheen.core.sdk import (
@@ -64,6 +64,7 @@ from agentzaaheen.core.sdk import (
     CheckStatus,
     ConnectorBatch,
     HeartbeatReport,
+    Payment,
     RepoHealth,
     RevenueBatch,
     RevenueRead,
@@ -83,6 +84,11 @@ PERIOD = "This month"
 FIRST_READ = timedelta(hours=1)  # a connection that has never read: its schedule comes with its first read
 _MAX_ENTRY = 160
 _HEARTBEAT_LABELS = ("Checks up", "Checks down", "Checks late")
+# The payment cards' numbers that need a look whenever they are not 0: the card says so itself. Failed
+# payments are ordinary where people subscribe, so they never turn the project's colour; a dispute has a
+# deadline, so it does.
+_FAILED = ("Failed payments", "Failed payments this month")
+_DISPUTES = "Disputes (open)"
 
 
 def utc_now() -> datetime:
@@ -177,7 +183,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             batch.subscriptions, read_at=read_at, now=now, schedule=schedule, source_label=recipe.source_label
         )
     elif isinstance(batch, RevenueRead):  # the card that fits the business (Stripe's: one-off sales too)
-        return revenue_read_card(
+        card = revenue_read_card(
             batch,
             card_id=recipe.card_id,
             title=recipe.title,
@@ -186,6 +192,9 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             schedule=schedule,
             now=now,
             fallback_currency=recipe.currency or HOME_CURRENCY,
+        )
+        return card.model_copy(
+            update={"entries": (*card.entries, *_trouble(card, batch.batch.payments, read_at))}
         )
     elif isinstance(batch, RevenueTotals):  # the vendor's own totals (RevenueCat)
         card = revenue_totals_card(batch, schedule=schedule, now=now)
@@ -201,7 +210,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             start=month_start(read_at),
             end=now,
         )
-        return revenue_card(
+        card = revenue_card(
             snapshot,
             card_id=recipe.card_id,
             title=recipe.title,
@@ -209,6 +218,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             home_currency=recipe.currency or HOME_CURRENCY,
             period_label=PERIOD,
         )
+        return card.model_copy(update={"entries": (*card.entries, *_trouble(card, batch.payments, read_at))})
     elif isinstance(batch, RepoHealth):
         card = code_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
     elif isinstance(batch, BackendHealth):
@@ -222,14 +232,85 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
     return card.model_copy(update=named)
 
 
+def _trouble(card: Card, payments: Sequence[Payment], read_at: datetime) -> tuple[Entry, ...]:
+    """A line for each number of a payment card that needs a look; none that says all is well."""
+    lines: list[Entry] = []
+    for metric in card.metrics:
+        count = metric.value.value if isinstance(metric.value, Count) else 0
+        if count and metric.label in _FAILED:
+            before = _failed_before_today(payments, read_at)
+            text = f"Failed payments this month: {count}{before}"
+            lines.append(Entry(text=text, tone=Tone.WARN, colours=False))
+        elif count and metric.label == _DISPUTES:
+            lines.append(Entry(text=f"{metric.label}: {count}", tone=Tone.WARN))
+    return tuple(lines)
+
+
+def _failed_before_today(payments: Sequence[Payment], read_at: datetime) -> str:
+    """How many of the month's failed payments there were by the end of the day before; "" on the 1st."""
+    start, today = month_start(read_at), read_at.astimezone(UTC).date()
+    if today.day == 1:
+        return ""
+    midnight = datetime.combine(today, time(), UTC)
+    earlier = failed_payments(payments, start, midnight).count
+    return f" ({earlier} of them by the end of {(today - timedelta(days=1)).isoformat()})"
+
+
+def _heartbeat_lines(report: HeartbeatReport) -> tuple[Entry, ...]:
+    """What is wrong, or that nothing is; no word that all is up while a check never reported or is unread.
+
+    Late inside the allowed time is fine, as the Monitoring agent has it: said, and nothing to look at.
+    """
+    statuses, unread, lost = report.statuses, report.unread, report.unplaced
+    down, late = statuses.count(CheckStatus.DOWN), statuses.count(CheckStatus.GRACE)
+    lines: list[Entry] = []
+    if down:
+        who, they = ("check is", "it") if down == 1 else ("checks are", "they")
+        text = f"{down} {who} down: {they} did not report in time, or {they} reported a failure"
+        lines.append(Entry(text=text, tone=Tone.ALERT))
+    if unread:
+        lines.append(Entry(text=f"{_checks(unread)} could not be read", tone=Tone.WARN))
+    if late:
+        who, their = ("check is", "its") if late == 1 else ("checks are", "their")
+        text = f"{late} {who} late, still inside {their} allowed time"
+        lines.append(Entry(text=text, tone=Tone.INFO))
+    if report.unnamed:
+        have = "has" if len(report.unnamed) == 1 else "have"
+        text = f"{len(report.unnamed)} of them {have} a name this app cannot show"
+        lines.append(Entry(text=f"{_checks(len(statuses) + unread)} in all; {text}", tone=Tone.INFO))
+    if lost:  # of the account, so neutral on each of its projects, unless something is down
+        gone = lost.count(CheckStatus.DOWN)
+        lines.append(Entry(text=unplaced_text(report), tone=Tone.WARN if gone else Tone.INFO))
+    working = set(statuses) - {CheckStatus.PAUSED}
+    fine = CheckStatus.UP in working and working <= {CheckStatus.UP, CheckStatus.GRACE}
+    if fine and not unread and None not in lost and CheckStatus.DOWN not in lost:
+        or_late = ", or late inside its allowed time" if late else ""
+        lines.append(Entry(text=f"Every check that is not paused is up{or_late}", tone=Tone.OK))
+    return tuple(lines)
+
+
+def _checks(count: int) -> str:
+    return f"{count} {'check' if count == 1 else 'checks'}"
+
+
+def unplaced_text(report: HeartbeatReport) -> str:
+    """The checks of a shared account that cannot be placed in one project, said once, of the account."""
+    down = report.unplaced.count(CheckStatus.DOWN)
+    more = f"; {down} of them {'is' if down == 1 else 'are'} down" if down else ""
+    lost = _checks(len(report.unplaced))
+    return f"The shared account has {lost} more that cannot be placed in a project{more}"
+
+
 def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetime) -> Card:
     """A Healthchecks account's card: how many checks are up, down and late (paused ones left out)."""
     fresh = freshness(report.fetched_at, schedule, now)
+    lines: tuple[Entry, ...] = ()
     if not fresh.usable:
         gone = NotKnown(reason=f"freshness.{fresh.value}")
         numbers = tuple(Metric(label=label, value=gone) for label in _HEARTBEAT_LABELS)
     else:
-        statuses = [check.status for check in report.checks]
+        statuses = report.statuses
+        lines = _heartbeat_lines(report)
         numbers = (
             Metric(label=_HEARTBEAT_LABELS[0], value=Count(value=statuses.count(CheckStatus.UP))),
             Metric(label=_HEARTBEAT_LABELS[1], value=Count(value=statuses.count(CheckStatus.DOWN))),
@@ -243,6 +324,7 @@ def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetim
         last_success_at=report.fetched_at,
         sample=False,
         metrics=numbers,
+        entries=lines,
     )
 
 
@@ -489,7 +571,7 @@ def health_of(cards: Sequence[Card]) -> Health:
     real = [card for card in cards if card.connected and not card.sample]
     if not real:
         return Health.UNKNOWN
-    tones = {entry.tone for card in real for entry in card.entries}
+    tones = {entry.tone for card in real for entry in card.entries if entry.colours}
     if Tone.ALERT in tones:
         return Health.ALERT
     if Tone.WARN in tones or any(not card.freshness.usable for card in real):
