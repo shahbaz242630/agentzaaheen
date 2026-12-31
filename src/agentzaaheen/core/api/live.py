@@ -83,6 +83,8 @@ PERIOD = "This month"
 FIRST_READ = timedelta(hours=1)  # a connection that has never read: its schedule comes with its first read
 _MAX_ENTRY = 160
 _HEARTBEAT_LABELS = ("Checks up", "Checks down", "Checks late")
+# The payment cards' numbers that mean trouble whenever they are not 0: the card says so itself.
+_TROUBLE = ("Failed payments", "Failed payments this month", "Disputes (open)")
 
 
 def utc_now() -> datetime:
@@ -177,7 +179,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             batch.subscriptions, read_at=read_at, now=now, schedule=schedule, source_label=recipe.source_label
         )
     elif isinstance(batch, RevenueRead):  # the card that fits the business (Stripe's: one-off sales too)
-        return revenue_read_card(
+        card = revenue_read_card(
             batch,
             card_id=recipe.card_id,
             title=recipe.title,
@@ -187,6 +189,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             now=now,
             fallback_currency=recipe.currency or HOME_CURRENCY,
         )
+        return card.model_copy(update={"entries": (*card.entries, *_trouble(card))})
     elif isinstance(batch, RevenueTotals):  # the vendor's own totals (RevenueCat)
         card = revenue_totals_card(batch, schedule=schedule, now=now)
     elif isinstance(batch, RevenueBatch):
@@ -201,7 +204,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             start=month_start(read_at),
             end=now,
         )
-        return revenue_card(
+        card = revenue_card(
             snapshot,
             card_id=recipe.card_id,
             title=recipe.title,
@@ -209,6 +212,7 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             home_currency=recipe.currency or HOME_CURRENCY,
             period_label=PERIOD,
         )
+        return card.model_copy(update={"entries": (*card.entries, *_trouble(card))})
     elif isinstance(batch, RepoHealth):
         card = code_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
     elif isinstance(batch, BackendHealth):
@@ -222,13 +226,38 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
     return card.model_copy(update=named)
 
 
+def _trouble(card: Card) -> tuple[Entry, ...]:
+    """A line for each number of a payment card that means trouble; none that says all is well."""
+    return tuple(
+        Entry(text=f"{metric.label}: {metric.value.value}", tone=Tone.WARN)
+        for metric in card.metrics
+        if metric.label in _TROUBLE and isinstance(metric.value, Count) and metric.value.value
+    )
+
+
+def _heartbeat_lines(statuses: Sequence[CheckStatus]) -> tuple[Entry, ...]:
+    """What is wrong, or that nothing is; nothing for checks that never reported."""
+    down, late = statuses.count(CheckStatus.DOWN), statuses.count(CheckStatus.GRACE)
+    lines: list[Entry] = []
+    if down:
+        words = "check is down: what it watches" if down == 1 else "checks are down: what they watch"
+        lines.append(Entry(text=f"{down} {words} did not report in time", tone=Tone.ALERT))
+    if late:
+        lines.append(Entry(text=f"{late} {'check is' if late == 1 else 'checks are'} late", tone=Tone.WARN))
+    if set(statuses) - {CheckStatus.PAUSED} == {CheckStatus.UP}:
+        lines.append(Entry(text="Every check that is not paused is up", tone=Tone.OK))
+    return tuple(lines)
+
+
 def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetime) -> Card:
     """A Healthchecks account's card: how many checks are up, down and late (paused ones left out)."""
     fresh = freshness(report.fetched_at, schedule, now)
+    lines: tuple[Entry, ...] = ()
     if not fresh.usable:
         gone = NotKnown(reason=f"freshness.{fresh.value}")
         numbers = tuple(Metric(label=label, value=gone) for label in _HEARTBEAT_LABELS)
     else:
+        lines = _heartbeat_lines([check.status for check in report.checks])
         statuses = [check.status for check in report.checks]
         numbers = (
             Metric(label=_HEARTBEAT_LABELS[0], value=Count(value=statuses.count(CheckStatus.UP))),
@@ -243,6 +272,7 @@ def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetim
         last_success_at=report.fetched_at,
         sample=False,
         metrics=numbers,
+        entries=lines,
     )
 
 
