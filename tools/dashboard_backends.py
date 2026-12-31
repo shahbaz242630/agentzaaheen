@@ -10,11 +10,16 @@ What the reads say and what the phone was told are kept apart (:class:`Kept`), s
 - **Told means sent.** An alert that did not go out is tried again, a little later each time
   (:data:`GAPS`), for as long as it is news. A trouble that ended before it could be told is told together
   with its end, never as an end alone.
-- **Told once, across a restart too.** It is kept in ``backend-alerted.json`` beside the uptime watch's
-  file, straight after each send: codes and times only, a project as a short code.
+- **A trouble that lasts always reaches the phone, whatever came before**, within the longer of
+  :data:`QUIET` and the last of :data:`GAPS`, and the last message sent matches how the backend stands
+  (``tests/unit/test_backend_alert_rule.py`` tries this on any order of events). So a trouble is told again
+  when the backend was fine in between, also if "healthy again" was never sent.
+- **Not repeated by a restart.** What was told is kept in ``backend-alerted.json`` beside the uptime watch's
+  file, straight after each send: codes and times only, a project as a short code. A stop in the moment
+  between the send and the save can repeat that one message; losing it would be worse.
 - **One that comes and goes is not told each time.** After two messages in a day about a backend, the next
-  waits :data:`QUIET` from the last, and "healthy again" is told only once it has held that long. What is
-  then sent is how it stands at that moment.
+  waits :data:`QUIET` from the last; "healthy again", and the same trouble again, are told only once they
+  have held that long. What is then sent is how it stands at that moment.
 - **Projects that change together share one message** that names each of them.
 - **One project never stops another:** each is judged on its own, and a message that is refused for one
   project's sake is sent again project by project.
@@ -122,25 +127,26 @@ class Kept:
     mark: Mark = field(default_factory=Mark)
     changed_at: datetime | None = None  # when it last changed (None: never, since it was first seen)
     told: Stand = Stand.FINE  # what the phone was last told; nothing told yet is "fine"
+    fine_since: bool = False  # it was fine again after that, and the phone was not told
     missed: Missed | None = None  # a trouble since then that it was not told of
     sent: tuple[datetime, ...] = ()  # when the last two messages about it went out
 
     def changed(self, mark: Mark, change: BackendChange, now: datetime) -> Kept:
         """After a change its reads settled."""
-        missed = self.missed
-        if change.stand is not Stand.FINE and self.told is Stand.FINE:
-            missed = Missed(change.stand, change.bad_at)
+        if change.stand is Stand.FINE:
+            return replace(self, mark=mark, changed_at=now, fine_since=self.told is not Stand.FINE)
+        missed = Missed(change.stand, change.bad_at) if self.told is Stand.FINE else self.missed
         return replace(self, mark=mark, changed_at=now, missed=missed)
 
     def was_told(self, now: datetime) -> Kept:
         """After a message with how it stands now went out."""
         stand = self.mark.stand or Stand.FINE
-        return replace(self, told=stand, missed=None, sent=(*self.sent, now)[-2:])
+        return replace(self, told=stand, fine_since=False, missed=None, sent=(*self.sent, now)[-2:])
 
     def news(self, now: datetime) -> tuple[BackendChange, bool] | None:
         """What the phone does not know yet, and whether it is a trouble that came and went untold."""
         stand, mark = self.mark.stand, self.mark
-        if stand is None or stand is self.told:
+        if stand is None or (stand is self.told and not self.again):
             gone = self.missed if stand is Stand.FINE else None
             if gone is None or self.changed_at is None or now - self.changed_at > DAY:
                 return None  # nothing new, or it was over so long ago that it is no news
@@ -148,12 +154,18 @@ class Kept:
         at = self.changed_at or now
         return BackendChange(stand, self.told, mark.fine_at, mark.bad_at, at), False
 
+    @property
+    def again(self) -> bool:
+        """Whether it is in the very trouble the phone was told of, but was fine in between."""
+        return self.fine_since and self.mark.stand is self.told
+
     def due(self, now: datetime) -> bool:
         """Whether its news may go out now, or waits because this backend comes and goes."""
         recent = [at for at in self.sent if timedelta(0) <= now - at < DAY]  # a time ahead: the clock moved
         if len(recent) < 2:
             return True
-        since = self.changed_at if self.mark.stand is Stand.FINE else recent[-1]
+        lasting = self.mark.stand is Stand.FINE or self.again
+        since = self.changed_at if lasting else recent[-1]
         return since is None or not timedelta(0) <= now - since < QUIET
 
 
@@ -208,7 +220,13 @@ class LaptopBackends:
             if held is not None:
                 health = held.read if isinstance(held.read, BackendHealth) else None
                 look = BackendLook(
-                    held.schedule, health, held.state, held.failures, held.failing_since, held.code
+                    every=held.schedule,
+                    health=health,
+                    state=held.state,
+                    state_newest=held.state_newest,
+                    failures=held.failures,
+                    failing_since=held.failing_since,
+                    code=held.code,
                 )
                 found.append((vendor, look))
         return tuple(found)
@@ -217,6 +235,7 @@ class LaptopBackends:
         """Look once at every active project's backends; how many of them the phone was told about."""
         now = self._clock()
         due: list[_Due] = []
+        self._forget_removed()
         for workspace in self._directory.all():
             for vendor in self._vendors:
                 try:
@@ -232,6 +251,11 @@ class LaptopBackends:
             return 0
         return await self._tell(due, now)
 
+    def _forget_removed(self) -> None:
+        """Drop what is kept of projects that are no longer here (one brought back starts afresh)."""
+        here = {alert_token(w.slug, v.id) for w in self._directory.all() for v in self._vendors}
+        self._kept = {token: kept for token, kept in self._kept.items() if token in here}
+
     def _judge(self, workspace: WorkspaceRow, vendor: BackendVendor, now: datetime) -> _Due | None:
         """Take in one backend's newest read; what to tell about it now, if anything."""
         look = next((look for found, look in self.looks(workspace.slug) if found.id == vendor.id), None)
@@ -243,6 +267,7 @@ class LaptopBackends:
         kept = replace(before, mark=mark) if change is None else before.changed(mark, change, now)
         self._kept[token] = kept
         if change is not None:
+            self._tries.pop(token, None)  # other news than what failed to go out: tried at once
             say(self._log, "backend_changed", project=workspace.slug, source=vendor.id,
                 status=change.stand.value)  # fmt: skip
             if self._on_alerts is not None:
@@ -307,16 +332,16 @@ class LaptopBackends:
         return 0
 
     def lines(self, since: datetime) -> tuple[str, ...]:
-        """The briefing's lines: each active project's backend that changed since ``since``."""
-        out = []
+        """The briefing's lines: each project's backend that changed since ``since``, troubles first."""
+        out: list[tuple[bool, str]] = []
         for workspace in self._directory.all():
             for vendor in self._vendors:
                 token = alert_token(workspace.slug, vendor.id)
                 kept = self._kept.get(token)
                 if kept is not None and kept.changed_at is not None and kept.changed_at >= since:
                     line = backend_line(workspace.name, vendor, kept.mark, untold=token in self._tries)
-                    out.append(line)
-        return tuple(out)
+                    out.append((kept.mark.stand is Stand.FINE, line))
+        return tuple(line for _, line in sorted(out, key=lambda found: found[0]))
 
     async def start(self) -> None:
         """Start looking (inside the web server's event loop)."""
@@ -386,6 +411,7 @@ def _write_kept(kept: Kept) -> dict[str, object]:
         "mark": kept.mark.text(),
         "changed_at": _iso(kept.changed_at),
         "told": kept.told.value,
+        "fine_since": kept.fine_since,
         "missed": None if missed is None else [missed.stand.value, _iso(missed.bad_at)],
         "sent": [_iso(at) for at in kept.sent],
     }
@@ -402,6 +428,7 @@ def _read_kept(data: object) -> Kept:
         mark=Mark.read(data["mark"]),
         changed_at=_time(data.get("changed_at")),
         told=Stand(data.get("told", Stand.FINE.value)),
+        fine_since=data.get("fine_since") is True,
         missed=None if missed is None else Missed(Stand(missed[0]), _time(missed[1])),
         sent=tuple(at for at in times if at is not None),
     )

@@ -59,6 +59,7 @@ class BackendLook:
     every: timedelta  # how often it is read
     health: BackendHealth | None = None
     state: BackendState | None = None  # its state alone, when read since ``health``
+    state_newest: bool = False  # whether ``state`` was read after the newest failure too
     failures: int = 0
     failing_since: datetime | None = None
     code: str = ""  # the newest failure's reason code
@@ -164,14 +165,17 @@ def _seen(look: BackendLook, now: datetime) -> _Seen | None:  # noqa: PLR0911  #
     """What the newest read says, or ``None`` when it settles nothing (one failed try, still starting)."""
     if look.state is not None:
         trouble = _trouble(look.state.state, look.state.fetched_at)
-        if trouble is not None:  # the state could be read, so it is known even when the rest cannot be
+        # The state could be read, so it is known even when the rest cannot be. One that must be seen twice
+        # counts only while it is still read: else it would hide for ever that nothing can be read.
+        if trouble is not None and (trouble.again_after is None or look.state_newest):
             return trouble
     if look.failures >= CONFIRM:
         return _Seen(Stand.UNREAD, now)
     health = look.health
     if health is None:
         return None
-    if now - health.fetched_at > max(OLDEST, look.every * 3):
+    alive = look.state.fetched_at if look.state is not None and look.state_newest else health.fetched_at
+    if now - alive > max(OLDEST, look.every * 3):
         # Nobody has read it, and no try failed either: a machine just woken reads again within ``every``.
         return _Seen(Stand.UNREAD, now, again_after=look.every * 2)
     if look.failures:

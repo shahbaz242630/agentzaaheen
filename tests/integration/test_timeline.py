@@ -67,12 +67,8 @@ def test_changes_are_kept_in_order_read_by_time_and_the_newest_of_a_kind_found(t
             first = health_change(NOW, None, "ok")
             down = site_change(NOW + timedelta(minutes=5), down=True, title="Shop is down", message="")
             later = health_change(NOW + timedelta(minutes=5), "ok", "alert")  # the same moment: kept order
-            paused = backend_change(
-                NOW, was="fine", now="paused", title="Shop's backend is paused", message=""
-            )
-            unknown = backend_change(
-                NOW, was=None, now="unread", title="Shop's backend cannot be read", message=""
-            )
+            paused = backend_change(NOW, was="fine", now="paused", message="Shop's backend is paused")
+            unknown = backend_change(NOW, was=None, now="unread", message="Shop's backend cannot be read")
             for change in (paused, unknown, first, down, later):
                 await shop.add(change)
             assert await shop.between(NOW, NOW + timedelta(hours=1)) == [

@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
@@ -26,6 +27,7 @@ from agentzaaheen.core.runner.connections import (
     READ_OK,
     READ_PASSED,
     READ_UNEXPECTED,
+    STATE_EVERY,
     WRITE_REFUSED,
     WRITE_UNEXPECTED,
     ConnectorManager,
@@ -1145,17 +1147,54 @@ def test_a_state_that_cannot_be_read_costs_nothing_and_is_asked_again(
     assert held.failures == 0
 
 
-def test_too_many_requests_pauses_every_read_and_longer_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    slow = SourceError(SourceErrorCode.RATE_LIMITED, "slow down")
-    backend = Backend([*[None] * 5, slow])  # at 270 s, just before the full read due at 300
-    said, _ = _watched(backend, 7, monkeypatch)
-    assert _seconds(backend)[6:8] == [("state", 270), ("full", 330)]  # it waits for the pause to end
-    assert [fields["delay_s"] for name, fields in said.lines if name == "connector_slowed"] == [60]
-    backend = Backend([slow, slow, slow])
-    said, _ = _watched(backend, 4, monkeypatch)
-    assert _seconds(backend)[:4] == [("full", 0), ("state", 45), ("state", 105), ("state", 225)]
-    assert _seconds(backend)[4] == ("full", 465)  # due at 300, but the third pause lasts until 465
-    assert [fields["delay_s"] for name, fields in said.lines if name == "connector_slowed"] == [60, 120, 240]
+def test_a_clock_set_back_stops_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+    clock, passed, asked_at = Clock(), [0.0], list[float]()
+
+    class Noted(Backend):
+        async def _one(self, what: str, now: datetime) -> None:
+            asked_at.append(passed[0])
+            await super()._one(what, now)
+
+    class SetBack(Sleeper):
+        """The clock is set back an hour at every tenth wait; the seconds that really passed go on."""
+
+        async def __call__(self, seconds: float) -> None:
+            await super().__call__(seconds)
+            passed[0] += seconds
+            if len(self.delays) % 10 == 0:
+                clock.now -= HOUR
+
+    async def go() -> None:
+        manager = _manager(
+            Ledger(), _board(clock), Keys(), SetBack(clock, 60), plugs={"supabase": Plug(Noted(), FIVE)}
+        )
+        await manager.start(_row("supabase"), "acme")
+        await _settle()
+        await manager.close()
+
+    asyncio.run(go())
+    assert clock.now < NOW  # it was set back, six times
+    assert passed[0] > 40 * 60
+    assert max(b - a for a, b in pairwise(asked_at)) <= STATE_EVERY.total_seconds()
+
+
+def test_a_connection_marked_failing_is_read_again_after_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+    ledger, clock = Ledger([_row("stripe", status="failing")]), Clock()
+
+    async def go() -> None:
+        manager = _manager(
+            ledger, _board(clock), Keys(), Sleeper(clock), plugs={"stripe": Plug(Connector(), HOUR)}
+        )
+        await manager.reconcile()
+        await _settle()
+        assert len(manager.running) == 1
+        await manager.close()
+
+    asyncio.run(go())
+    assert ledger.reads == [("stripe", READ_OK)]
+    assert ledger.moves == [("stripe", "live")]  # its first good read brings it back
 
 
 def test_a_full_read_that_hangs_ends_as_a_failed_one(monkeypatch: pytest.MonkeyPatch) -> None:

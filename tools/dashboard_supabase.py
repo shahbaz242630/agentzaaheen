@@ -30,7 +30,8 @@ from agentzaaheen.core.api.held import HeldRead
 from agentzaaheen.core.api.overlay import CardMaker, OverlayPortfolio
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.net import JsonClient, NetPolicy
-from agentzaaheen.core.runner.connections import READ_LIMIT_S, SLOW_DOWN, STATE_EVERY, STATE_LIMIT_S
+from agentzaaheen.core.runner.connections import READ_LIMIT_S, STATE_EVERY, STATE_LIMIT_S
+from agentzaaheen.core.runner.pacing import Elapsed, NotAskedError, Pace
 from agentzaaheen.core.sdk import (
     PROJECT_REF,
     BackendHealth,
@@ -46,8 +47,8 @@ from tools.dashboard_backends import HeldReads
 from tools.dashboard_reread import Reread
 from tools.dashboard_sources import ListNotUsableError
 
-# Read in full at start and every 5 minutes, and only the state each minute in between: a project can pause by
-# itself, and an hour was too slow to hear of it. A full read is about five requests, a state read one.
+# Read in full at start and every 5 minutes, and only the state each ``TICK`` in between: a project can pause
+# by itself, and an hour was too slow to hear of it. A full read is about five requests, a state read one.
 # Supabase allows 120 a minute for each user, project and endpoint (30 for the usage counts), so projects that
 # share a token do not use up each other's allowance.
 SUPABASE_SCHEDULE = timedelta(minutes=5)
@@ -100,11 +101,12 @@ def load_supabase(path: Path, projects: Collection[str]) -> dict[str, SupabasePr
 
 
 class SupabaseReads:
-    """Reads each listed project: in full every 5 minutes, and only its state each minute in between.
+    """Reads each listed project: in full every 5 minutes, and only its state each :data:`TICK` in between.
 
     A project is read by one call at a time (:meth:`tick` ends before the next begins), the projects beside
-    each other. After "too many requests" everything with that token waits, longer each time. A read that
-    fails keeps the last good one; :attr:`held` knows how each stands.
+    each other; whatever goes wrong in one, the others are read. After "too many requests" that endpoint of
+    that project waits (``core.runner.pacing``). A read that fails keeps the last good one; :attr:`held`
+    knows how each stands. All of it is timed by what has really passed, never by the clock on the wall.
     """
 
     def __init__(
@@ -121,60 +123,62 @@ class SupabaseReads:
         self._clock = clock
         self._transport = transport
         self.held = held if held is not None else HeldReads(supabase.SOURCE, SUPABASE_SCHEDULE)
-        self._full_at: dict[str, datetime] = {}  # when each project's last full read was begun
-        self._slowed: dict[str, tuple[int, datetime]] = {}  # by token: refusals in a row, and until when
+        self._elapsed = Elapsed(clock)
+        self._pace = Pace(supabase.SOURCE, self._elapsed)
+        self._full_at: dict[str, timedelta] = {}  # when each project's last full read was begun
         self._log = get_logger("agentzaaheen.supabase")
 
     async def tick(self) -> int:
         """Read what is due of every project; how many could not be read in full the last time."""
-        now = self._clock()
-        due = [p for p, entry in self._listed.items() if not self._waits(entry.token_env, now)]
+        now, elapsed = self._clock(), self._elapsed.now()
         few = asyncio.Semaphore(AT_ONCE)
 
         async def one(project: str) -> None:
             async with few:
-                await self._read(project, now)
+                await self._read(project, now, elapsed)
 
-        async with asyncio.TaskGroup() as group:
-            for project in due:
-                group.create_task(one(project))
+        await asyncio.gather(*(one(project) for project in self._listed))
         return sum(1 for project in self._listed if (h := self.of(project)) is not None and h.failures)
 
     def of(self, project: str) -> HeldRead | None:
         """How ``project`` stands (``None``: not listed, or not read yet)."""
         return self.held.of(project, supabase.SOURCE)
 
-    def _waits(self, token_env: str, now: datetime) -> bool:
-        _, until = self._slowed.get(token_env, (0, now))
-        return now < until <= now + SLOW_DOWN[-1]  # further ahead than any pause: the clock was set back
-
-    async def _read(self, project: str, now: datetime) -> None:
+    async def _read(self, project: str, now: datetime, elapsed: timedelta) -> None:
+        """One project's read that is due. Never raises: one project's trouble is only its own."""
         last = self._full_at.get(project)
         # Due a little early, so ticks that run a few seconds late never stretch five minutes to six.
-        if last is None or not timedelta(0) <= now - last < SUPABASE_SCHEDULE - TICK / 2:
-            self._full_at[project] = now
-            self.held.add({project: await self._full(project, now)}, now)
-        else:
-            state = await self._state(project, now)
-            if state is not None:
-                self.held.saw(project, state)
+        if last is None or elapsed - last >= SUPABASE_SCHEDULE - TICK / 2:
+            self._full_at[project] = elapsed
+            read = await self._full(project, now)
+            if read is not None:
+                self.held.add({project: read}, now)
+            return
+        state = await self._state(project, now)
+        if state is not None:
+            self.held.saw(project, state)
 
-    async def _full(self, project: str, now: datetime) -> BackendHealth | str:
-        """One full read: the project's health, or the reason code of its failure."""
+    async def _full(self, project: str, now: datetime) -> BackendHealth | str | None:
+        """One full read: the health, or its failure's reason code; ``None``: nothing was asked (a pause)."""
         entry = self._listed[project]
         key = self._key(entry)
         if key is None:
             return SourceErrorCode.AUTH.value
         try:
             async with asyncio.timeout(READ_LIMIT_S), self._client(key) as http:
-                health = await supabase.SupabaseSource(http, entry.ref, unused=entry.unused).fetch(now=now)
+                paced = self._pace.reader(http, project)
+                return await supabase.SupabaseSource(paced, entry.ref, unused=entry.unused).fetch(now=now)
         except TimeoutError:
             return SourceErrorCode.UNAVAILABLE.value
+        except NotAskedError:
+            return None
         except SourceError as exc:
-            self._paced(entry.token_env, exc)
             return exc.reason_code
-        self._slowed.pop(entry.token_env, None)
-        return health
+        except Exception as exc:  # noqa: BLE001  # one odd answer must never stop the other projects' reads
+            held = self.of(project)
+            say(self._log, "connector_read_crashed", source=supabase.SOURCE, project=project,
+                kind=type(exc).__name__, attempt=1 + (0 if held is None else held.failures))  # fmt: skip
+            return SourceErrorCode.BAD_RESPONSE.value
 
     async def _state(self, project: str, now: datetime) -> BackendState | None:
         """Only the project's state; ``None`` when it could not be read: the full read judges that."""
@@ -184,28 +188,14 @@ class SupabaseReads:
             return None
         try:
             async with asyncio.timeout(STATE_LIMIT_S), self._client(key) as http:
-                state = await supabase.SupabaseSource(http, entry.ref).state(now=now)
-        except (SourceError, TimeoutError) as exc:
-            self._paced(entry.token_env, exc)
+                paced = self._pace.reader(http, project)
+                return await supabase.SupabaseSource(paced, entry.ref).state(now=now)
+        except NotAskedError:
+            return None
+        except Exception as exc:  # noqa: BLE001  # a state not read is soon read again
             say(self._log, "connector_state_unread", source=supabase.SOURCE, project=project,
                 kind=type(exc).__name__)  # fmt: skip
             return None
-        self._slowed.pop(entry.token_env, None)
-        return state
-
-    def _paced(self, token_env: str, exc: Exception) -> None:
-        """After "too many requests" nothing is asked with that token for a while, longer each time."""
-        if not isinstance(exc, SourceError) or exc.code is not SourceErrorCode.RATE_LIMITED:
-            return
-        now = self._clock()
-        times, until = self._slowed.get(token_env, (0, now))
-        if times and now < until:
-            return  # another project with this token was told the same in this tick
-        gap = SLOW_DOWN[min(times, len(SLOW_DOWN) - 1)]
-        self._slowed[token_env] = (times + 1, now + gap)
-        projects = ", ".join(sorted(p for p, e in self._listed.items() if e.token_env == token_env))
-        say(self._log, "connector_slowed", source=supabase.SOURCE, project=projects,
-            delay_s=int(gap.total_seconds()))  # fmt: skip
 
     def _key(self, entry: SupabaseProject) -> str | None:
         raw = self._env.get(entry.token_env, "").strip()
@@ -214,7 +204,7 @@ class SupabaseReads:
     def _client(self, key: str) -> JsonClient:
         return JsonClient(
             supabase.BASE_URL,
-            policy=NetPolicy(allowed_hosts=supabase.ALLOWED_HOSTS),
+            policy=NetPolicy(allowed_hosts=supabase.ALLOWED_HOSTS, retry_busy=False),
             headers=supabase.API_HEADERS,
             secret_headers={"Authorization": SecretStr(f"Bearer {key}")},
             transport=self._transport,

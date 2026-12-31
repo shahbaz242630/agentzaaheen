@@ -88,10 +88,13 @@ def _lines(health: BackendHealth) -> tuple[Entry, ...]:
     if disk_bp is not None and disk_bp >= DISK_WARN_BP:
         tone = Tone.ALERT if disk_bp >= DISK_ALERT_BP else Tone.WARN
         lines.append(Entry(text=f"The database disk is {disk_bp / 100:.0f}% full", tone=tone))
-    if not lines:
+    if not lines and health.services:
         lines.append(
             Entry(text=f"All {len(health.services)} services healthy", tone=Tone.OK, at=health.fetched_at)
         )
+    if not lines:  # only its state was read: that says nothing of its services
+        text = "The project is running; its services have not been read since"
+        lines.append(Entry(text=text, tone=Tone.INFO, at=health.fetched_at))
     return tuple(lines)
 
 

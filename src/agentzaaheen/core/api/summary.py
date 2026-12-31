@@ -39,6 +39,10 @@ MAX_ROLES = 40
 MAX_MISSED = 10  # runs that did not run, kept by name in a summary; more are only counted
 MISSED_SHOWN = 3  # of those, named in the one-line summary
 MAX_MESSAGE_BYTES = 3500  # under the push client's limit and the saved briefing's
+HEAD_BYTES = 2500  # of it for the lines before the projects' own, so there is always room for some of those
+LINE_BYTES = 420  # of one line: a list of many projects is cut, never the lines after it
+MORE_BYTES = 60  # an "... and N more" line
+KIND_BYTES = LINE_BYTES + MORE_BYTES  # kept for each later kind of line, so its first one always fits
 MINUTES_MAX_CHARS = 1000  # a board message's own limit
 _SLUG = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
@@ -518,6 +522,9 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     The email line (:func:`email_line`) comes after them; a project it covers leaves its emails out
     of its own line, so nothing is said twice. ``board`` is what the Board decided by itself, in words
     (``board_digest.digest_text``), by project address: a line right under that project's own.
+
+    It always fits :data:`MAX_MESSAGE_BYTES`. Each kind of line keeps its first ones, the most serious, and
+    says how many more there are; no kind can push another out, and there is always room for some projects.
     """
     title = f"Agent Zaaheen briefing, {day.strftime('%a')} {day.day} {day.strftime('%b')}"
     lines: list[str] = []
@@ -532,19 +539,21 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
         lines.append(f"{_count(len(summaries), 'project')}; {len(needs)} need a look.")
     else:
         lines.append("No project has a summary today.")
-    lines.extend(stops)
-    lines.extend(backends)
-    lines.extend(keys)
-    lines.extend(claude)
     email = email_line(summaries)
-    if email is not None:
-        lines.append(email)
+    kinds = (
+        (stops, "about what is switched off"),
+        (backends, "about backends"),
+        (keys, "about keys"),
+        (claude, "about Claude"),
+        (() if email is None else (email,), "about emails"),
+    )
+    lines.extend(_fitted(kinds, HEAD_BYTES))
     end = "Details on the dashboard."
     used = sum(_bytes(line) for line in lines) + _bytes(end)
     for index, summary in enumerate(_worst_first(summaries)):
-        line = f"{summary.name}: {first_line(summary, inbox=not _reported(summary))}"
+        line = _cut(f"{summary.name}: {first_line(summary, inbox=not _reported(summary))}")
         said = (board or {}).get(summary.workspace)
-        own = [line] if said is None else [line, f"{summary.name}{BOARD_LINE}{said}"]
+        own = [line] if said is None else [line, _cut(f"{summary.name}{BOARD_LINE}{said}")]
         size = sum(_bytes(part) for part in own)
         if used + size > MAX_MESSAGE_BYTES - 60:  # room left for the "more" line
             lines.append(f"... and {_count(len(summaries) - index, 'more project')}.")
@@ -553,6 +562,34 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
         used += size
     lines.append(end)
     return title, tuple(lines)
+
+
+def short_briefing(day_title: str) -> tuple[str, ...]:
+    """What is sent when a briefing itself is refused: that it is there, and where."""
+    return (f"{day_title}: it could not be sent as it is.", "Read it on the dashboard.")
+
+
+def _fitted(kinds: Sequence[tuple[Sequence[str], str]], room: int) -> list[str]:
+    """Each kind's lines in ``room`` bytes, in order; what does not fit is counted, by kind."""
+    out: list[str] = []
+    for at, (lines, about) in enumerate(kinds):
+        kept_back = KIND_BYTES * sum(1 for later, _ in kinds[at + 1 :] if later)
+        left = room - sum(_bytes(line) for line in out) - kept_back
+        for index, line in enumerate(_cut(line) for line in lines):
+            more = 0 if index == len(lines) - 1 else MORE_BYTES
+            if _bytes(line) + more > left:
+                out.append(f"... and {len(lines) - index} more {about}.")
+                break
+            out.append(line)
+            left -= _bytes(line)
+    return out
+
+
+def _cut(line: str) -> str:
+    """``line`` in at most :data:`LINE_BYTES`, never inside a letter."""
+    if _bytes(line) <= LINE_BYTES:
+        return line
+    return line.encode()[: LINE_BYTES - 4].decode(errors="ignore").rstrip() + "…"
 
 
 def _bytes(line: str) -> int:

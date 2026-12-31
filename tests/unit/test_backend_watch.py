@@ -24,7 +24,7 @@ from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.summary import briefing
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.net.push import MAX_LINES_BYTES
-from agentzaaheen.core.notify import Alert, BackendNews, backends_message
+from agentzaaheen.core.notify import Alert, BackendNews, alert_token, backends_message
 from agentzaaheen.core.sdk import (
     BackendHealth,
     BackendState,
@@ -112,7 +112,10 @@ class App:
         names: tuple[str, str] = ("Acme", "Bolt"),
         topic: SecretStr | None = TOPIC,
     ) -> None:
-        self.rows = (WorkspaceRow(UUID(int=1), "acme", names[0]), WorkspaceRow(UUID(int=2), "bolt", names[1]))
+        self.rows: tuple[WorkspaceRow, ...] = (
+            WorkspaceRow(UUID(int=1), "acme", names[0]),
+            WorkspaceRow(UUID(int=2), "bolt", names[1]),
+        )
         self.topic = topic
         self.outside = outside
         self.state = state
@@ -323,6 +326,32 @@ def test_in_standby_nothing_is_sent_and_nothing_counts_as_told(tmp_path: Path) -
     assert app.read(times=5, acme="INACTIVE") == []
     app.live = True
     assert app.read() == [PAUSED]  # still so when this copy goes live
+
+
+def test_other_news_is_tried_at_once_whatever_the_last_gap_was(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.outside.phone_down = True
+    app.read(times=60, acme="INACTIVE")  # hours of failed sends: the next try is an hour away
+    app.outside.phone_down = False
+    assert app.read(acme="RESTORE_FAILED") == ["Agent Zaaheen: Acme's backend failed to start or pause"]
+
+
+def test_the_message_names_the_project_in_full_even_when_its_title_is_shortened(tmp_path: Path) -> None:
+    name = "Northern Emirates Logistics and Trading Company, Dubai branch office number two"
+    app = App(Outside(), tmp_path, names=(name, "Bolt"))
+    app.read(acme="RESTORE_FAILED")
+    ((title, message),) = app.outside.phone
+    assert name not in title
+    assert message.startswith(f"{name}'s backend failed to start or pause. Supabase: last fine")
+
+
+def test_a_project_that_is_removed_leaves_nothing_in_the_file(tmp_path: Path) -> None:
+    app = App(Outside(), tmp_path)
+    app.read(acme="INACTIVE", bolt="INACTIVE")
+    app.rows = app.rows[1:]
+    app.start()
+    kept = json.loads((tmp_path / STATE_FILE).read_text(encoding="utf-8"))["backends"]
+    assert list(kept) == [alert_token("bolt", "supabase")]
 
 
 # ---- one project never stops another
@@ -669,13 +698,13 @@ def test_reads_that_stopped_with_no_error_point_to_the_log() -> None:
     assert "What to do: Check the dashboard's log." in found.body
 
 
-def test_a_newer_state_shows_on_the_last_full_read_and_a_pause_drops_what_it_no_longer_has() -> None:
+def test_a_newer_state_stands_alone() -> None:
     full = HeldRead(FIVE).good(health(ProjectState.HEALTHY, broken=["auth"]))
     later = START + timedelta(minutes=1)
     unhealthy = full.saw(state(ProjectState.UNHEALTHY, later)).backend
     assert unhealthy is not None
     assert (unhealthy.state, unhealthy.fetched_at) == (ProjectState.UNHEALTHY, later)
-    assert len(unhealthy.services) == 2
+    assert unhealthy.services == ()  # the older read's services are not shown as if they were as new
     paused = full.saw(state(ProjectState.PAUSED, later)).backend
     assert paused is not None
     assert (paused.state, paused.services) == (ProjectState.PAUSED, ())

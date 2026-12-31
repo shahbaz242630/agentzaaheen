@@ -89,6 +89,7 @@ _COLUMNS = (
 _GET = _COLUMNS + " AND connector = $3 AND status <> 'removed'"
 _LIST = _COLUMNS + " AND ($3 OR status <> 'removed') ORDER BY connector, created_at, id"
 _LIVE = _COLUMNS + " AND status = 'live' ORDER BY connector"
+_TO_READ = _COLUMNS + " AND status IN ('live', 'failing') ORDER BY connector"
 # A new connection, or a new key for the one there is. A key replaced on a working (or failing)
 # connection is a rotation: who connected it and when stay, its reads stay. A connection that was
 # disconnected starts again: connected anew, no rotation, no read yet.
@@ -397,11 +398,18 @@ class AllConnections:
 
     async def list_live_all(self) -> list[ConnectionRow]:
         """Every live connection of the tenant's active workspaces, by workspace id then connector."""
+        return await self._all(_LIVE)
+
+    async def list_read_all(self) -> list[ConnectionRow]:
+        """The same, with the failing ones: a connection whose reads fail is still tried, and still in use."""
+        return await self._all(_TO_READ)
+
+    async def _all(self, query: str) -> list[ConnectionRow]:
         ids = sorted(w.workspace_id for w in await WorkspaceRows(self._scope).workspaces())
         out: list[ConnectionRow] = []
         for workspace_id in ids:
             where = self._scope.within(workspace_id)
             async with where.connection() as conn:
-                records = await conn.fetch(_LIVE, where.tenant_id, workspace_id)
+                records = await conn.fetch(query, where.tenant_id, workspace_id)
             out.extend(_row(record) for record in records)
         return out

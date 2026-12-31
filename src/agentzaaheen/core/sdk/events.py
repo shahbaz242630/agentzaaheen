@@ -2378,6 +2378,15 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Only the state is read between full reads; one that fails is read again in a minute, and only "
         "failed full reads count as not readable.",
     ),
+    "briefing_refused": LogEvent(
+        "warning",
+        what="This morning's briefing could not be sent as it is, so the phone was told to read it on the "
+        "dashboard. {said}",
+        explains="code",
+        why="The push client refuses a message that is too long or holds something that must not leave. "
+        "Trying the same one again all day would never help.",
+        next="Read the briefing on the dashboard; if it happens again, report it with the code.",
+    ),
     "backend_changed": LogEvent(
         "info",
         what="The {source} backend of {project} changed: its newest reads say it is {status}.",
@@ -2386,8 +2395,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "backend_told": LogEvent(
         "info",
         what="The owner's phone was told that the {source} backend of {project} is {status}.",
-        why="The push service took the message. Nothing more is sent while it stays that way, also after a "
-        "restart.",
+        why="The push service took the message, and that is written down at once: nothing more is sent while "
+        "it stays that way. Only a stop in the moment between the two can repeat it.",
     ),
     "backend_not_told": LogEvent(
         "warning",

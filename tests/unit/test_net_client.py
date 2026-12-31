@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -406,3 +407,43 @@ def test_a_response_that_drips_forever_hits_the_total_deadline() -> None:
         get(handler, policy=slow)
     assert caught.value.net_code is NetErrorCode.TIMEOUT
     assert len(calls) == 2
+
+
+# ---------------------------------------------------------------- a caller that keeps its own pauses
+
+
+@pytest.mark.parametrize(
+    ("header", "asked"),
+    [("45", 45.0), (" 600 ", 600.0), ("Thu, 31 Dec 2026 09:00:00 GMT", None), ("²", None), (None, None)],
+)
+def test_too_many_requests_is_reported_at_once_with_the_wait_when_asked_to(
+    header: str | None, asked: float | None
+) -> None:
+    calls, sleeps = 0, Sleeps()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        sent = [] if header is None else [(b"Retry-After", header.encode("latin-1"))]
+        return httpx.Response(429, headers=sent)
+
+    with pytest.raises(NetError) as caught:
+        get(handler, sleeps=sleeps, policy=replace(POLICY, retry_busy=False))
+    assert (caught.value.net_code, caught.value.retry_after_s) == (NetErrorCode.RATE_LIMITED, asked)
+    assert (calls, sleeps.delays) == (1, [])
+
+
+def test_a_server_error_is_still_tried_again_then() -> None:
+    answers = iter([httpx.Response(503), httpx.Response(200, json={"a": 1})])
+    assert get(lambda _request: next(answers), policy=replace(POLICY, retry_busy=False)) == {"a": 1}
+
+
+def test_an_answer_that_cannot_be_unpacked_is_a_bad_answer_not_a_crash() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip at all")
+        )
+
+    with pytest.raises(NetError) as caught:
+        get(handler)
+    assert caught.value.net_code is NetErrorCode.BAD_RESPONSE

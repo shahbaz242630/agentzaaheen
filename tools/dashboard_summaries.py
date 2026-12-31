@@ -59,12 +59,13 @@ from agentzaaheen.core.api.summary import (
     briefing,
     minutes_text,
     read_summary,
+    short_briefing,
     stop_lines,
     summarise,
 )
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.llm_gateway.scout import ScoutReport
-from agentzaaheen.core.net import HeartbeatClient, PushClient
+from agentzaaheen.core.net import HeartbeatClient, NetError, NetErrorCode, PushClient
 from agentzaaheen.core.notify import SITE, Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
 from agentzaaheen.core.policy.board import BOARD_SEATS
@@ -590,7 +591,14 @@ class LaptopSummaries:
             return
         try:
             async with PushClient(self._topic, transport=self._transport) as pusher:
-                await pusher.send_lines(saved.title, saved.message.split("\n"))
+                try:
+                    await pusher.send_lines(saved.title, saved.message.split("\n"))
+                except NetError as exc:
+                    if exc.net_code is not NetErrorCode.BLOCKED:
+                        raise
+                    # Refused before it left, for something in it: trying it again all day would never help.
+                    say(self._log, "briefing_refused", code=exc.reason_code)
+                    await pusher.send_lines("Agent Zaaheen briefing", short_briefing(saved.title))
         except SourceError as exc:
             await control.briefing_not_sent(due.day, exc.reason_code)
             self._next_try = self._clock() + RETRY_AFTER

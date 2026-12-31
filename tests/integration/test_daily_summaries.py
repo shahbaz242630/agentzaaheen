@@ -484,3 +484,24 @@ def test_a_connector_an_update_switched_off_is_said_every_morning_while_it_is_of
     for text in run(body()):
         assert (line in text) is readable
         assert ("Whether an update switched a connector off could not be read" in text) is not readable
+
+
+def test_a_briefing_that_is_refused_is_told_of_once_and_does_not_block_the_day(test_db: ScratchDb) -> None:
+    secret = "sk-ant-" + "api03-" + "Ab1" * 12  # shaped like a key: the push client never sends one
+
+    async def body() -> tuple[list[str], list[str]]:
+        clock, phone = Clock(NOW + timedelta(hours=2)), Phone()
+        async with open_db(test_db.app_url) as db:
+            work = job(db, clock, phone, backends=lambda _since: (f"{secret}: its backend is paused.",))
+            await work.tick()
+            for _ in range(4):
+                clock.at += timedelta(minutes=16)
+                await work.tick()
+            rows = await SummaryControl(db, TENANT, clock).briefings(until=clock.at.date(), days=1)
+        return [request.content.decode() for request in phone.seen], [row.state for row in rows]
+
+    sent, states = run(body())
+    assert len(sent) == 1
+    assert sent[0].endswith("Read it on the dashboard.")
+    assert secret not in sent[0]
+    assert states == ["sent"]

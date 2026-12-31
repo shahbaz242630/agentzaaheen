@@ -49,16 +49,19 @@ def health_change(at: datetime, was: str | None, now: str) -> Change:
 def _alert_line(title: str, message: str) -> str:
     """The phone alert's fixed words as one line of the timeline."""
     title = title.removeprefix(_ALERT_PREFIX)
-    message = message.removesuffix(_ALERT_TAIL)
+    title, message = title.removesuffix(_ALERT_TAIL), message.removesuffix(_ALERT_TAIL)
     line = f"{title}: {message}" if message else title
     if len(line) > MAX_LINE:
         line = line[: MAX_LINE - 3].rstrip() + "..."
     return line
 
 
-def backend_change(at: datetime, *, was: str | None, now: str, title: str, message: str) -> Change:
-    """A hosted backend paused, broke or came back: its own kind, never a site that is down."""
-    return Change(at=at, kind=BACKEND_CHANGED, from_state=was, to_state=now, line=_alert_line(title, message))
+def backend_change(at: datetime, *, was: str | None, now: str, message: str) -> Change:
+    """A hosted backend paused, broke or came back: its own kind, never a site that is down.
+
+    ``message`` is the phone alert's, which names the project and says what happened by itself.
+    """
+    return Change(at=at, kind=BACKEND_CHANGED, from_state=was, to_state=now, line=_alert_line(message, ""))
 
 
 def site_change(at: datetime, *, down: bool, title: str, message: str) -> Change:

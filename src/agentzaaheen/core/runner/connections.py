@@ -59,6 +59,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from agentzaaheen.core.registry.connectors import ConnectSpec
+from agentzaaheen.core.runner.pacing import Elapsed, NotAskedError, Pace
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
     BackendState,
@@ -101,7 +102,6 @@ STATE_EVERY = timedelta(seconds=45)  # how often only a backend's state is read:
 # the next for longer.
 READ_LIMIT_S = 45.0
 STATE_LIMIT_S = 20.0
-SLOW_DOWN = tuple(timedelta(minutes=m) for m in (1, 2, 4, 8, 15))  # no reads after each "too many requests"
 MANAGER = "system:connector-manager"
 _UNKNOWN = "unknown"
 
@@ -173,7 +173,7 @@ class ConnectionLedger(Protocol):
     """Where connections are listed and their reads, probes and status written down (:class:`StoreLedger`)."""
 
     async def live(self) -> Sequence[ConnectionRow]:
-        """Every live connection of the tenant."""
+        """Every connection of the tenant to read: live, or failing (so it can come back by itself)."""
         ...
 
     async def slugs(self) -> Mapping[UUID, str]:
@@ -260,18 +260,18 @@ class StoreLedger:
         self._by = by
 
     async def live(self) -> Sequence[ConnectionRow]:
-        """Every live connection of the tenant's active workspaces."""
-        return await AllConnections(self._scope).list_live_all()
+        """Every live or failing connection of the tenant's active workspaces."""
+        return await AllConnections(self._scope).list_read_all()
 
     async def slugs(self) -> Mapping[UUID, str]:
         """Each active workspace's slug, by workspace id."""
         return {w.workspace_id: w.slug for w in await WorkspaceRows(self._scope).workspaces()}
 
     async def owner_book(self, connector: str) -> OwnerBook:
-        """Every active workspace, its live connection's settings for ``connector``, and the assignments."""
+        """Every active workspace, its connection's settings for ``connector``, and the assignments."""
         workspaces = await WorkspaceRows(self._scope).workspaces()
         rows = [
-            row for row in await AllConnections(self._scope).list_live_all() if row.connector == connector
+            row for row in await AllConnections(self._scope).list_read_all() if row.connector == connector
         ]
         return OwnerBook(
             workspaces=tuple((w.workspace_id, w.slug, w.name) for w in workspaces),
@@ -345,7 +345,7 @@ class _Watch:
         self.plug = plug
         self.tools = tools
         self.failures = 0
-        self.failing = False
+        self.failing = row.status == "failing"  # marked before this start: the first good read clears it
         self.stopped_for_writing = False
         self._log = get_logger("agentzaaheen.connections")
         self.task: asyncio.Task[None] | None = None
@@ -353,8 +353,8 @@ class _Watch:
         self.items: tuple[SharedItem, ...] | None = None
         self._unowned: int | None = None
         self._reading = asyncio.Lock()  # one read of this connection at a time, whoever asked for it
-        self._slowed = 0  # "too many requests" in a row
-        self._quiet_until: datetime | None = None
+        self._elapsed = Elapsed(tools.clock)
+        self._pace = Pace(row.connector, self._elapsed)
 
     @property
     def project(self) -> str:
@@ -364,46 +364,33 @@ class _Watch:
     async def run(self) -> None:
         """Read now and on schedule; re-check the key on its schedule; end if the key can now write.
 
-        A backend's state is also read alone each :data:`STATE_EVERY` between two full reads. After "too
-        many requests" nothing is read until the pause is over.
+        A backend's state is also read alone each :data:`STATE_EVERY` between two full reads. All of it is
+        timed by what has really passed, so a clock set back stops nothing.
         """
-        tools = self.tools
-        next_read = tools.clock()
+        tools, elapsed = self.tools, self._elapsed
         quick = isinstance(self.plug.connectable, QuickState) and self.plug.reread > STATE_EVERY
-        next_check = self.row.last_probe_at + self.plug.recheck
-        next_state = next_read
         checks = tools.recheck is not None and not self.plug.keyless  # no key: nothing to re-check
+        next_read = next_state = elapsed.now()
+        since_check = tools.clock() - self.row.last_probe_at  # the last one may be from before this start
+        next_check = next_read + min(self.plug.recheck - since_check, self.plug.recheck)
         while True:
-            if tools.clock() >= next_read:
+            if elapsed.now() >= next_read:
                 await self.read_once()
-                next_read = self._not_before(tools.clock() + self.plug.reread)
-                next_state = self._not_before(tools.clock() + STATE_EVERY)
-            elif quick and tools.clock() >= next_state:
+                next_read = elapsed.now() + self.plug.reread
+                next_state = elapsed.now() + STATE_EVERY
+            elif quick and elapsed.now() >= next_state:
                 await self.state_once()
-                next_state = self._not_before(tools.clock() + STATE_EVERY)
-                next_read = self._not_before(next_read)
-            if checks and tools.clock() >= next_check:
+                next_state = elapsed.now() + STATE_EVERY
+            if checks and elapsed.now() >= next_check:
                 if await self.check_once():
                     return
-                next_check = tools.clock() + self.plug.recheck
+                next_check = elapsed.now() + self.plug.recheck
             due = min(next_read, next_check) if checks else next_read
             due = min(due, next_state) if quick else due
-            await tools.sleep(max((due - tools.clock()).total_seconds(), 0.0))
-
-    def _not_before(self, when: datetime) -> datetime:
-        """``when``, or the end of the pause the service asked for if that is later."""
-        return when if self._quiet_until is None else max(when, self._quiet_until)
-
-    def _paced(self, code: str | None) -> None:
-        """Take in how a read went: each "too many requests" in a row makes the pause longer."""
-        if code != SourceErrorCode.RATE_LIMITED.value:
-            self._slowed, self._quiet_until = 0, None
-            return
-        gap = SLOW_DOWN[min(self._slowed, len(SLOW_DOWN) - 1)]
-        self._slowed += 1
-        self._quiet_until = self.tools.clock() + gap
-        say(self._log, "connector_slowed", source=self.row.connector, project=self.project,
-            delay_s=int(gap.total_seconds()))  # fmt: skip
+            before = elapsed.now()
+            wait = max((due - before).total_seconds(), 0.0)
+            await tools.sleep(wait)
+            elapsed.slept(before, wait)
 
     async def state_once(self) -> None:
         """Only the backend's state, read alone. One that fails says nothing: the full read judges that."""
@@ -416,13 +403,14 @@ class _Watch:
                     key = await self.tools.open_key(self.row)
                     async with self.tools.client_for(self.row.connector, key) as http:
                         del key  # as in ``_read``: only the client's secret headers hold it
-                        state = await reader.read_state(http, _settings(self.row), now)
-            except Exception as exc:  # noqa: BLE001  # a state not read is read again in a minute
-                self._paced(exc.code.value if isinstance(exc, SourceError) else None)
+                        paced = self._pace.reader(http, self.project)
+                        state = await reader.read_state(paced, _settings(self.row), now)
+            except NotAskedError:
+                return
+            except Exception as exc:  # noqa: BLE001  # a state not read is soon read again
                 say(self._log, "connector_state_unread", source=self.row.connector, project=self.project,
                     kind=type(exc).__name__)  # fmt: skip
             else:
-                self._paced(None)
                 if self.slug is not None:
                     self.tools.board.saw_state(self.slug, self.row.connector, state)
 
@@ -445,13 +433,13 @@ class _Watch:
         try:
             batch = await self._read_in_time(now)
             recipes = card_recipes(self.plug.connectable, batch)
+        except NotAskedError:
+            return  # nothing was asked, so nothing failed: the last read stays, with its own time
         except SourceError as exc:
-            self._paced(exc.code.value)
             await self._failed(_safe_code(exc.reason_code), kind=None)
         except Exception as exc:  # noqa: BLE001  # one odd connector must never stop the manager
             await self._failed(READ_CRASHED, kind=type(exc).__name__)
         else:
-            self._paced(None)
             await self._worked(recipes, batch, now)
 
     @property
@@ -478,7 +466,9 @@ class _Watch:
         key = await self.tools.open_key(self.row)
         async with self.tools.client_for(self.row.connector, key) as http:
             del key  # only the client's secret headers hold it, until the client closes after this read
-            return await self.plug.connectable.reader(http, _settings(self.row), now)
+            quick = isinstance(self.plug.connectable, QuickState)
+            reader = self._pace.reader(http, self.project) if quick else http
+            return await self.plug.connectable.reader(reader, _settings(self.row), now)
 
     async def _read_shared(self, shared: SharedSource, now: datetime) -> ConnectorBatch:
         """Every item of the account; the batch keeps only the ones that belong to this workspace."""
@@ -749,10 +739,9 @@ class ConnectorManager:
                 await watch.read_once()
 
     async def reconcile(self) -> None:
-        """Start a reader for each new live connection; stop the ones no longer live.
+        """Start a reader for each new connection to read; stop the ones that are no longer.
 
-        A connection this manager marked ``failing`` is still read (so it can
-        come back by itself) while the ledger says it is failing.
+        One marked ``failing`` is read too, also after a restart, so it can come back by itself.
         """
         rows = await self._tools.ledger.live()
         slugs = await self._tools.ledger.slugs()
@@ -763,6 +752,7 @@ class ConnectorManager:
                 if not refused:  # a key that could write stays refused even if its status was not saved
                     self._watches.pop(key)
             elif key not in wanted and not (
+                # Marked failing a moment ago, after the list was read.
                 watch.failing and await self._tools.ledger.status(watch.row) == "failing"
             ):
                 await self.stop(*key)

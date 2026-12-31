@@ -293,6 +293,7 @@ def test_the_workspaces_that_use_each_connector_are_read_for_this_tenant_only(te
             assert await connections_in_use(database, TENANT)() == {}
             await _connect(db)
             await _connect(db, "github")
+            await Connections(db.scoped(TENANT, PROJECT)).set_status("github", "failing", by=MANAGER, at=NOW)
             await _connect(db, workspace=OTHER_WORKSPACE)
             await _connect(db, tenant=OTHER_TENANT)
             return await connections_in_use(database, TENANT)()
@@ -301,17 +302,23 @@ def test_the_workspaces_that_use_each_connector_are_read_for_this_tenant_only(te
 
 
 def test_live_connections_cover_every_active_workspace_of_this_tenant_only(test_db: ScratchDb) -> None:
-    async def body() -> list[tuple[UUID, UUID, str]]:
+    async def body() -> tuple[list[tuple[UUID, UUID, str]], list[tuple[UUID, UUID, str]]]:
         async with open_db(test_db.app_url) as db:
             await _connect(db)
             await _connect(db, "github")
             await Connections(db.scoped(TENANT, PROJECT)).set_status("github", "failing", by=MANAGER, at=NOW)
             await _connect(db, workspace=OTHER_WORKSPACE)
             await _connect(db, tenant=OTHER_TENANT)
-            rows = await AllConnections(db.scoped(TENANT)).list_live_all()
-        return [(r.tenant_id, r.project_id, r.connector) for r in rows]
+            live = await AllConnections(db.scoped(TENANT)).list_live_all()
+            to_read = await AllConnections(db.scoped(TENANT)).list_read_all()
+        return (
+            sorted((r.tenant_id, r.project_id, r.connector) for r in live),
+            sorted((r.tenant_id, r.project_id, r.connector) for r in to_read),
+        )
 
-    assert sorted(run(body())) == sorted([(TENANT, PROJECT, "stripe"), (TENANT, OTHER_WORKSPACE, "stripe")])
+    live, to_read = run(body())
+    assert live == sorted([(TENANT, PROJECT, "stripe"), (TENANT, OTHER_WORKSPACE, "stripe")])
+    assert to_read == sorted([*live, (TENANT, PROJECT, "github")])  # a failing one is still tried
 
 
 def test_an_archived_workspace_has_no_live_connections_and_erasing_removes_them(test_db: ScratchDb) -> None:

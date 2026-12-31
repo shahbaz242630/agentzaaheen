@@ -91,7 +91,8 @@ def backend_alert(news: BackendNews) -> Alert:
         news.project,
         news.change.stand is not Stand.FINE,
         f"{_TITLE}{news.name}'s backend {news.what}",
-        " ".join((news.when, *_resume([news]), _END)),
+        # The body names the project too: a long name may be shortened in the title.
+        " ".join((f"{news.name}'s backend {news.what}. {news.when}", *_resume([news]), _END)),
         _priority([news]),
         kind=BACKEND,
         state=news.change.stand.value,

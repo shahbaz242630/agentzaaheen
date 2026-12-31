@@ -51,7 +51,7 @@ Zone = Callable[[], Awaitable[ZoneInfo]]
 def _change(at: datetime, alert: Alert) -> Change:
     """What an alert is kept as: a hosted backend has a kind of its own, it is no site."""
     if alert.kind == BACKEND:
-        return backend_change(at, was=alert.was, now=alert.state, title=alert.title, message=alert.message)
+        return backend_change(at, was=alert.was, now=alert.state, message=alert.message)
     return site_change(at, down=alert.down, title=alert.title, message=alert.message)
 
 

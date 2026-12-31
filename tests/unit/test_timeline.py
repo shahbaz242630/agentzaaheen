@@ -289,13 +289,13 @@ def test_a_change_that_cannot_be_saved_is_tried_again() -> None:
 def test_a_paused_backend_is_kept_as_its_own_kind_and_never_counted_as_a_site_down() -> None:
     store, alerts = Store(), AlertLog(lambda: NOW)
     paused = Alert("shop", True, "Agent Zaaheen: Shop's backend is paused",
-                   "Supabase: first seen 25 Oct 03:00 UTC. Details on the dashboard.", "high",
+                   "Shop's backend is paused. Supabase: first seen. Details on the dashboard.", "high",
                    kind=BACKEND, state="paused", was="fine")  # fmt: skip
     alerts.add([paused])
     assert run(job(store, Colours(), Clock(NOW), alerts).tick()) == 1
     (change,) = store.kept["shop"]
     assert (change.kind, change.from_state, change.to_state) == (BACKEND_CHANGED, "fine", "paused")
-    assert change.line == "Shop's backend is paused: Supabase: first seen 25 Oct 03:00 UTC."
+    assert change.line == "Shop's backend is paused. Supabase: first seen."
     counted = alerts.count("shop", NOW)
     assert (counted.opened, counted.closed) == (0, 0)
 

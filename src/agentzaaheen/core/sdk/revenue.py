@@ -304,6 +304,7 @@ class SourceError(Exception):
         self.operation: str | None = None
         self.attempt: int | None = None
         self.attempts: int | None = None
+        self.retry_after_s: float | None = None  # how long the source asked to be left alone, if it said
 
     @property
     def reason_code(self) -> str:

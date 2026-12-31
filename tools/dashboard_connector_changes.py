@@ -19,15 +19,15 @@ from agentzaaheen.core.store import AllConnections, Database
 Lines = Callable[[], Awaitable[Sequence[str]]]
 
 
-# Which workspaces have a live connection of each connector.
+# Which workspaces have a connection of each connector that is read, or would be: live or failing.
 InUse = Callable[[], Awaitable[Mapping[str, frozenset[UUID]]]]
 
 
 def connections_in_use(database: Callable[[], Awaitable[Database]], tenant: UUID) -> InUse:
-    """The workspaces with a live connection of each connector, from the database now."""
+    """The workspaces with a live or failing connection of each connector, from the database now."""
 
     async def in_use() -> dict[str, frozenset[UUID]]:
-        rows = await AllConnections((await database()).scoped(tenant)).list_live_all()
+        rows = await AllConnections((await database()).scoped(tenant)).list_read_all()
         return {
             connector: frozenset(r.project_id for r in rows if r.connector == connector)
             for connector in {row.connector for row in rows}
