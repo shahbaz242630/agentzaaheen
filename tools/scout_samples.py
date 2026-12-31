@@ -7,10 +7,20 @@ real repository on GitHub, so the model gets what it would get in a real run.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 
-from agentzaaheen.core.sdk import RepoBundle, RepoProfile, detect, pick_code, pick_files, pick_manifests
+from agentzaaheen.core.sdk import (
+    Language,
+    RepoBundle,
+    RepoProfile,
+    detect,
+    pick_code,
+    pick_files,
+    pick_manifests,
+)
 from agentzaaheen.core.sdk.repo_files import MAX_PATHS, ReadingRoom, is_secret_path
 
 READ_AT = datetime(2027, 1, 1, tzinfo=UTC)  # a sample never changes, so neither does this
@@ -128,13 +138,23 @@ SAMPLES: Mapping[str, Files] = {
 }
 
 
-def bundle_of(name: str, files: Files) -> RepoBundle:
+# Which language a file counts for, as GitHub's bar does; the common ones are enough for a trial.
+_LANGUAGES = {
+    ".ts": "TypeScript", ".tsx": "TypeScript", ".js": "JavaScript", ".jsx": "JavaScript",
+    ".mjs": "JavaScript", ".py": "Python", ".go": "Go", ".rs": "Rust", ".swift": "Swift",
+    ".kt": "Kotlin", ".dart": "Dart",
+    ".rb": "Ruby", ".php": "PHP", ".java": "Java", ".cs": "C#", ".css": "CSS", ".html": "HTML",
+    ".vue": "Vue", ".svelte": "Svelte", ".astro": "Astro", ".sql": "PLpgSQL",
+}  # fmt: skip
+
+
+def bundle_of(repo: str, files: Files) -> RepoBundle:
     """What the scout reads of these files: the same choice and the same limits as for GitHub."""
     paths = [p for p in files if not is_secret_path(p)]
     room = ReadingRoom()
     read = [room.take(p, files[p]) for p in pick_files(paths[:MAX_PATHS]) if room.left(p) > 0]
     return RepoBundle(
-        repo=f"sample/{name}",
+        repo=repo,
         branch="main",
         paths=tuple(paths[:MAX_PATHS]),
         total_files=len(paths),
@@ -144,14 +164,20 @@ def bundle_of(name: str, files: Files) -> RepoBundle:
     )
 
 
-def profile_of(name: str, files: Files) -> RepoProfile:
-    """The services code finds in these files (no languages: GitHub counts those)."""
+def profile_of(repo: str, files: Files, sizes: Mapping[str, int] | None = None) -> RepoProfile:
+    """The services code finds in these files, and their languages by size (``sizes``, else the texts')."""
     paths = [p for p in files if not is_secret_path(p)]
     texts = {p: files[p] for p in dict.fromkeys([*pick_manifests(paths), *pick_code(paths)])}
+    counted: Counter[str] = Counter()
+    for path in paths:
+        if (language := _LANGUAGES.get(PurePosixPath(path).suffix)) is not None:
+            counted[language] += len(files[path]) if sizes is None else sizes[path]
     return RepoProfile(
-        repo=f"sample/{name}",
+        repo=repo,
         branch="main",
-        languages=(),
+        languages=tuple(
+            Language(name=n, bytes=b) for n, b in sorted(counted.items(), key=lambda c: (-c[1], c[0]))
+        ),
         providers=detect(paths, texts),
         files_read=len(texts),
         changed_at=None,

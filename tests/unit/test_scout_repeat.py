@@ -12,17 +12,17 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from pydantic import SecretStr
 
 from agentzaaheen.core.runner import ShapeRefusal
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
-from agentzaaheen.core.store import Database
-from tools import bundle_start, chat_probe, vault_key
+from agentzaaheen.core.store import Database, DatabaseSettings, StoreError, StoreErrorCode
+from tools import bundle_start, laptop_db, vault_key
 from tools.dashboard_scout import FAULTY_CLAIMS, ScoutShape
-from tools.scout_repeat import Facts, compared, facts_of, git_files, main, one_run, repeat, starter_roles
-from tools.scout_samples import SAMPLES, bundle_of, profile_of
+from tools.scout_repeat import Facts, Repo, compared, facts_of, git_repo, main, one_run, repeat, starter_roles
+from tools.scout_samples import SAMPLES
 
 ROLES = starter_roles()
+ADMIN = "postgresql://postgres:pw@127.0.0.1:1/postgres"
 Claim = tuple[str, str]
 
 # What a careful model could answer for each made-up repository: (quote, text) by part.
@@ -48,6 +48,7 @@ CAREFUL: dict[str, dict[str, list[Claim]]] = {
     },
     "small-library": {
         "what": [("turns whole numbers into Roman numerals", "Turns numbers into Roman numerals.")],
+        "does": [("turns whole numbers into Roman numerals and back", "Turns numbers both ways")],
     },
     "only-code": {},
 }
@@ -59,8 +60,8 @@ CARELESS: dict[str, tuple[str, Claim]] = {
         "what",
         ("tracks your food, shares your lists", "It has shared lists and recipe follow-ups."),
     ),
-    "invoicing": ("does", ("Built on: Next.js, Supabase Auth, Paddle", "Takes money through Paddle")),
-    "small-library": ("does", ("works on Python 3.12 and later", "Handles 9000 numbers")),
+    "invoicing": ("does", ("Pay with one tap", "Takes money with one tap")),
+    "small-library": ("does", ("works in every browser", "Runs in a browser")),
     "only-code": ("what", ("restart the server when", "A server watcher.")),
 }
 
@@ -92,8 +93,12 @@ class Model:
         return said
 
 
+def repo(name: str) -> Repo:
+    return Repo(f"sample/{name}", SAMPLES[name])
+
+
 def shape_for(name: str) -> ScoutShape:
-    return ScoutShape(bundle_of(name, SAMPLES[name]), profile_of(name, SAMPLES[name]), ROLES)
+    return ScoutShape(*repo(name).read(), ROLES)
 
 
 # ---- the second try
@@ -115,7 +120,21 @@ def test_a_second_answer_that_is_unusable_or_poorer_never_costs_the_first() -> N
         shape = shape_for("clear-readme")
         with pytest.raises(ShapeRefusal):
             shape.check(reply("clear-readme", careless=True))
-        assert shape.check(second).summary == "A watering diary for house plants."
+        report = shape.check(second)
+        assert report.summary == "A watering diary for house plants."
+        assert len(report.roles) == len(ROLES)
+
+
+def test_what_the_product_is_weighs_most_and_roles_come_from_the_answer_that_has_them() -> None:
+    without_what = json.loads(reply("clear-readme"))
+    without_what["brief"]["what"] = [{"quote": "never said anywhere", "text": "A made-up thing."}]
+    what = [{"quote": q, "text": t} for q, t in CAREFUL["clear-readme"]["what"]]
+    shape = shape_for("clear-readme")
+    with pytest.raises(ShapeRefusal):
+        shape.check(json.dumps(without_what))
+    report = shape.check(json.dumps({"brief": {"what": what}, "roles": []}))
+    assert report.summary == "A watering diary for house plants."
+    assert (len(report.roles), report.not_reviewed) == (len(ROLES), ())
 
 
 def test_the_last_try_is_never_refused_for_its_claims() -> None:
@@ -128,7 +147,7 @@ def test_the_last_try_is_never_refused_for_its_claims() -> None:
 
 def test_a_model_that_goes_away_when_asked_again_leaves_the_first_answer() -> None:
     name, gone = "clear-readme", SourceError(SourceErrorCode.UNAVAILABLE, "down")
-    bundle, profile = bundle_of(name, SAMPLES[name]), profile_of(name, SAMPLES[name])
+    bundle, profile = repo(name).read()
     facts, report = asyncio.run(one_run(Model(reply(name, careless=True), gone), bundle, profile, ROLES))
     assert facts.sound
     assert report is not None
@@ -146,7 +165,7 @@ def test_careful_and_careless_runs_end_with_the_same_facts(
     careful, careless = reply(name), reply(name, careless=True)
     # The careless run is careless again when asked once more. With no product text it is not asked again.
     model = Model(careful, careless, careless, careful)
-    assert asyncio.run(repeat(model, {name: SAMPLES[name]}, ROLES, 3, show=True))
+    assert asyncio.run(repeat(model, [repo(name)], ROLES, 3, show=True))
     said = capsys.readouterr().out
     assert "DIFFERS" not in said
     assert CARELESS[name][1][1] not in said
@@ -169,19 +188,36 @@ def test_the_samples_hold_what_they_are_for() -> None:
     assert "could not find" in facts["only-code"].summary
 
 
-def test_a_report_that_is_not_sound_is_said(capsys: pytest.CaptureFixture[str]) -> None:
-    """The check looks again by itself: it does not trust that the report was cleaned."""
-    name = "planned-mixed"
-    bundle, profile, shape = bundle_of(name, SAMPLES[name]), profile_of(name, SAMPLES[name]), shape_for(name)
-    good = shape.check(reply(name))
+def test_a_report_that_is_not_sound_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check looks again with code of its own, so a fault in the scout's own look-up is seen."""
+    (bundle, profile), shape = repo("planned-mixed").read(), shape_for("planned-mixed")
+    good = shape.check(reply("planned-mixed"))
     made_up = good.claims[0].model_copy(update={"quote": "never said here at all"})
-    bad = good.model_copy(update={"summary": "It has shared lists.", "claims": (made_up, *good.claims[1:])})
-    facts = facts_of(bad, bundle, profile, shape, 1)
-    assert not facts.sound
-    lines, fine = compared([facts_of(good, bundle, profile, shape, 1), facts])
+    works = good.claims[1].model_copy(update={"text": "It has shared lists."})
+    bad = good.model_copy(update={"claims": (made_up, works, *good.claims[2:])})
+    monkeypatch.setattr("agentzaaheen.core.llm_gateway.scout_sources.Sources.find", None)  # never asked
+    lines, fine = compared([facts_of(r, bundle, profile, shape, 1) for r in (good, bad)])
     assert not fine
     assert any("contradiction: Shared Lists: It has shared lists." in line for line in lines)
     assert any("no source: Keeps track" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "fine"),
+    [
+        (
+            Facts(what="Payroll for nurses."),
+            Facts(what="A tax filing robot."),
+            False,
+        ),  # whatever their quotes
+        (Facts(what="A watering diary for plants."), Facts(what="A diary for watering house plants."), True),
+        (Facts(what="x", missing=("who",)), Facts(what="x"), False),
+        (Facts(what="x", missing=("what",)), Facts(what="x", missing=("what",)), False),
+        (Facts(missing=("what",), readable=False), Facts(missing=("what",), readable=False), True),
+    ],
+)
+def test_runs_must_tell_the_same_thing_and_say_what_it_is(one: Facts, other: Facts, fine: bool) -> None:
+    assert compared([one, other])[1] is fine
 
 
 def test_runs_that_differ_or_fail_are_said() -> None:
@@ -213,30 +249,43 @@ def test_one_command_runs_it_against_a_model_server(
     assert main([*argv, "--sample", "only-code"], transport=down) == 1
 
 
-def test_a_saved_host_that_cannot_be_used_is_said(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def no_database(*_: object) -> None:
-        return None
+def test_one_run_shows_nothing_on_repeating() -> None:
+    with pytest.raises(SystemExit):
+        main(["--model-url", "http://127.0.0.1:8766", "--runs", "1"])
 
-    async def not_ready(*_: object) -> None:
-        raise bundle_start.NotReadyError("no secret")
+
+def test_a_saved_host_that_cannot_be_used_is_said(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def down(_settings: object) -> None:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
 
     monkeypatch.setattr(vault_key, "load_keyring", lambda _path: None)
     assert main(["--label", "local-gemma"]) == 2
     monkeypatch.setattr(vault_key, "load_keyring", lambda _path: object())
-    monkeypatch.setattr(chat_probe, "database_url", no_database)
+    monkeypatch.setattr("tools.scout_repeat._laptop_admin", lambda: None)
     assert main(["--label", "local-gemma"]) == 2
-    monkeypatch.setattr(chat_probe, "database_url", not_ready)
+    monkeypatch.setattr("tools.scout_repeat._laptop_admin", lambda: ADMIN)
+    monkeypatch.setattr(Database, "open", down)
+    assert main(["--label", "local-gemma"]) == 2
+    monkeypatch.setattr(bundle_start, "SECRET_FILE", tmp_path / "none")
     assert main(["--label", "local-gemma", "--bundle"]) == 2
     said = capsys.readouterr().out
-    for why in ("the vault cannot open", "the database is not running", "not started: no secret"):
+    whys = (
+        "the vault cannot open",
+        "the database is not running",
+        "could not be read (store",
+        "not started: ",
+    )
+    for why in whys:
         assert why in said
 
 
-def test_a_saved_host_is_asked_and_the_database_closed(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("bundle", [False, True])
+def test_a_saved_host_is_asked_over_a_database_that_cannot_be_written(
+    bundle: bool, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    opened: list[DatabaseSettings] = []
     closed: list[bool] = []
 
     class Db:
@@ -252,25 +301,30 @@ def test_a_saved_host_is_asked_and_the_database_closed(
         async def hosts(self) -> list[SimpleNamespace]:
             return [SimpleNamespace(label="local-gemma", removed_at=None)]
 
-    async def opened(_settings: object) -> Db:
+    async def open_db(settings: DatabaseSettings) -> Db:
+        opened.append(settings)
         return Db()
 
-    async def url(*_: object) -> SecretStr:
-        return SecretStr("postgresql://pretend@127.0.0.1:1/none")
+    async def never(*_: object) -> None:
+        raise AssertionError("a dry run sets nothing up")
 
+    (tmp_path / "secret").write_text("pw", encoding="utf-8")
+    monkeypatch.setattr(bundle_start, "SECRET_FILE", tmp_path / "secret")
     monkeypatch.setattr(vault_key, "load_keyring", lambda _path: object())
-    monkeypatch.setattr(chat_probe, "database_url", url)
-    monkeypatch.setattr(Database, "open", opened)
+    monkeypatch.setattr("tools.scout_repeat._laptop_admin", lambda: ADMIN)
+    monkeypatch.setattr(laptop_db, "set_up", never)
+    monkeypatch.setattr(Database, "open", open_db)
     monkeypatch.setattr("tools.scout_repeat.ModelHostRows", Rows)
     monkeypatch.setattr("tools.scout_repeat.host_from_row", lambda row: row)
     monkeypatch.setattr(
         "tools.scout_repeat.model_client", lambda *_, **__: contextlib.nullcontext(Model(reply("only-code")))
     )
-    argv = ["--runs", "1", "--sample", "only-code"]
+    argv = ["--runs", "2", "--sample", "only-code", *(["--bundle"] if bundle else [])]
     assert main(["--label", "local-gemma", *argv]) == 0
     assert main(["--label", "gone", *argv]) == 2
     assert "no model host that is not removed has that label" in capsys.readouterr().out
     assert closed == [True, True]
+    assert all(s.read_only for s in opened)
 
 
 def test_the_length_of_the_prompts_needs_no_model(capsys: pytest.CaptureFixture[str]) -> None:
@@ -291,8 +345,17 @@ def test_a_clone_is_read_at_a_commit_without_its_secrets(
     git("add", "-A", "-f")
     git("commit", "-q", "--no-verify", "-m", "one")
     (tmp_path / "README.md").write_text("Not committed.\n", encoding="utf-8")
-    files = git_files(tmp_path, "HEAD")
-    assert {p: t.strip() for p, t in files.items()} == {".env": "", "README.md": "A tide clock."}
+    (tmp_path / "tide.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "tide.py")
+    git("commit", "-q", "--no-verify", "-m", "two")
+    found = git_repo(tmp_path, "HEAD")
+    assert found.name == f"local/{tmp_path.name}"
+    assert {p: t.strip() for p, t in found.files.items()} == {
+        ".env": "", "README.md": "A tide clock.", "tide.py": "",
+    }  # fmt: skip
+    git("remote", "add", "origin", "git@github.com:acme/tide-clock.git")
+    bundle, profile = git_repo(tmp_path, "HEAD").read()
+    assert (bundle.repo, [lang.name for lang in profile.languages]) == ("acme/tide-clock", ["Python"])
     assert main(["--size", "--folder", str(tmp_path)]) == 0
     assert main(["--size", "--folder", str(tmp_path), "--rev", "nowhere"]) == 2
     assert "git could not read nowhere" in capsys.readouterr().out
