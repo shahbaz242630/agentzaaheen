@@ -39,6 +39,7 @@ def test_a_planned_thing_said_to_work_is_found(name: str, text: str) -> None:
         "Shared lists are coming soon.",
         "Shared lists, voice notes and maps are coming later this year.",
         "Shared lists, which will arrive in spring, are for families.",
+        "Shared lists, which will help big families.",
         "Shared lists and maps are planned for 2031.",
         "Shared lists (coming soon)",
         "Coming later: maps and shared lists.",

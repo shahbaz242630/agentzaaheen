@@ -1,0 +1,345 @@
+"""Runs the scout several times on the same repository and says what changed between the runs (owner only).
+
+A small model writes other words each time; the facts must stay the same. Each
+run makes the real call (the same messages, checks and second try as on the
+dashboard: ``tools.dashboard_scout.ask_scout``) on one bundle read once. Then
+the runs are compared by facts, not by wording:
+
+- **must not differ**: services found and suggested, what is planned, the
+  recommended roles;
+- **must be none**: claims with no source and contradictions in the finished
+  report. They are looked for again here, in the report as it would be saved;
+- **shown only**: what the product does (by the lines it was read from), parts
+  the brief could not fill, answers sent back and why. These may differ.
+
+It cannot tell whether a claim really follows from its quote: read those with
+``--show``. **Nothing is saved**: no run, no report, no file. The model sees
+only the repository's text, as in a real run.
+
+Usage:
+    uv run python -m tools.scout_repeat --size                                # how long the prompts are
+    uv run python -m tools.scout_repeat --label local-gemma --runs 3 --show   # the made-up repositories
+    uv run python -m tools.scout_repeat --label local-gemma --folder PATH --rev origin/main --show
+    uv run python -m tools.scout_repeat --model-url http://127.0.0.1:8766 --model-key-env NAME
+
+``--label`` is a saved model host, its key opened from the vault for the call
+(in the bundle's app container add ``--bundle``). ``--folder`` is a git clone:
+its files at ``--rev`` are read, never its working files, and no made-up
+repository is run unless ``--sample`` names one. A run takes minutes on a CPU,
+and other agents wait longer for the model meanwhile. The laptop's own small
+model (``tools.local_model``) has too little room for the scout's prompt.
+Exit code 1: something differed, was not sound or failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import subprocess  # nosec B404  # git only, with fixed arguments
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import SecretStr
+
+from agentzaaheen.core.llm_gateway import ChatModel
+from agentzaaheen.core.llm_gateway.scout import RoleBrief, ScoutReport, scout_messages
+from agentzaaheen.core.llm_gateway.scout_planned import says_it_works
+from agentzaaheen.core.llm_gateway.scout_sources import Sources
+from agentzaaheen.core.net import ModelClient
+from agentzaaheen.core.policy.model_routes import host_from_row
+from agentzaaheen.core.registry.roles import load_roles
+from agentzaaheen.core.runner import AgentFailedError, CheckedModel
+from agentzaaheen.core.sdk import (
+    RepoBundle,
+    RepoProfile,
+    SourceError,
+    pick_code,
+    pick_files,
+    pick_manifests,
+)
+from agentzaaheen.core.sdk.repo_files import MAX_FILE_BYTES, is_secret_path
+from agentzaaheen.core.store import Database, DatabaseSettings, ModelHostRows
+from agentzaaheen.core.vault import Keyring
+from agentzaaheen.plugins.roles import STARTER_ROLES
+from tools import bundle_start, chat_probe, laptop_db, vault_key
+from tools.dashboard_models import model_client
+from tools.dashboard_scout import ScoutShape, ask_scout
+from tools.model_check import VaultSlots
+from tools.scout_samples import SAMPLES, Files, bundle_of, profile_of
+
+TIMEOUT_S = 900.0  # one answer
+MUST_MATCH = ("services", "suggested", "planned", "roles")
+Work = Callable[[ChatModel], Coroutine[Any, Any, bool]]
+
+
+@dataclass(frozen=True)
+class Facts:
+    """One run's outcome as facts that can be compared."""
+
+    services: tuple[str, ...] = ()
+    suggested: tuple[str, ...] = ()
+    planned: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
+    live: tuple[str, ...] = ()  # the lines "what it does" was read from
+    missing: tuple[str, ...] = ()  # parts of the brief with no claim
+    unsupported: tuple[str, ...] = ()
+    contradictions: tuple[str, ...] = ()
+    faults: tuple[tuple[str, int], ...] = ()  # of the first usable answer, by kind
+    answers: int = 0
+    failed: str | None = None
+
+    @property
+    def sound(self) -> bool:
+        """Whether the run gave a report that holds nothing false that code can see."""
+        return self.failed is None and not self.unsupported and not self.contradictions
+
+
+def facts_of(
+    report: ScoutReport, bundle: RepoBundle, profile: RepoProfile, shape: ScoutShape, answers: int
+) -> Facts:
+    """The report's facts, with its claims looked up and compared once more."""
+    sources = Sources(bundle, profile)
+    planned = [c.text for c in report.claims if c.part == "planned"]
+    others = [c for c in report.claims if c.part != "planned"]
+    said = [(c.text, True) for c in others if c.part != "problem"] + [(report.summary, True)]
+    said += [(r.reason, False) for r in report.roles]
+    places = [sources.find(c.quote) for c in others if c.part == "does"]
+    return Facts(
+        services=tuple(sorted(p.name for p in profile.providers)),
+        suggested=tuple(sorted(p.name for p in report.suggested_providers)),
+        planned=tuple(sorted(p.casefold() for p in planned)),
+        roles=tuple(sorted(r.role_id for r in report.roles if r.recommend)),
+        live=tuple(sorted({p.line for p in places if p is not None})),
+        missing=tuple(p for p in ("what", "problem", "who", "does") if all(c.part != p for c in others)),
+        unsupported=tuple(c.text for c in others if sources.find(c.quote) is None),
+        contradictions=tuple(
+            f"{name}: {text}"
+            for text, will in said
+            for name in planned
+            if says_it_works(name, text, will_is_later=will)
+        ),
+        faults=tuple(sorted(Counter(f.why for f in shape.read[0].faults).items())),
+        answers=answers,
+    )
+
+
+async def one_run(
+    model: ChatModel, bundle: RepoBundle, profile: RepoProfile, roles: tuple[RoleBrief, ...]
+) -> tuple[Facts, ScoutReport | None]:
+    """One dry run; a failure is a result too."""
+    shape = ScoutShape(bundle, profile, roles)
+    door = CheckedModel(model, role="scout", run_id="dry-run")
+    try:
+        report = await ask_scout(door, bundle, profile, shape)
+    except AgentFailedError as exc:
+        return Facts(answers=door.attempts, failed=door.last_refusal or exc.code), None
+    except SourceError as exc:
+        return Facts(answers=door.attempts, failed=exc.code.value), None
+    return facts_of(report, bundle, profile, shape, door.attempts), report
+
+
+def compared(runs: Sequence[Facts]) -> tuple[list[str], bool]:
+    """What to print of these runs, and whether they agree and are all sound."""
+    lines: list[str] = []
+    good = all(r.sound for r in runs)
+    done = [r for r in runs if r.failed is None]
+    for name in MUST_MATCH if done else ():
+        seen = Counter(getattr(r, name) for r in done)
+        if len(seen) == 1:
+            lines.append(f"  {name}: the same every time: {', '.join(next(iter(seen))) or 'none'}")
+            continue
+        good = False
+        lines.append(f"  {name}: DIFFERS")
+        lines += [f"    {times} run(s): {', '.join(found) or 'none'}" for found, times in seen.most_common()]
+    if done:
+        lives = [set(r.live) for r in done]
+        shared, every = set.intersection(*lives), set.union(*lives)
+        lines.append(f"  what it does: read from {len(shared)} line(s) in every run, {len(every)} in all")
+    for n, run in enumerate(runs, start=1):
+        end = f"FAILED ({run.failed})" if run.failed else "sound" if run.sound else "NOT SOUND"
+        faults = ", ".join(f"{count} {why}" for why, count in run.faults) or "none"
+        lines.append(
+            f"  run {n}: {end}; {run.answers} answer(s); faults in the first: {faults};"
+            f" no source found for: {', '.join(run.missing) or 'nothing'}"
+        )
+        lines += [f"    no source: {text}" for text in run.unsupported]
+        lines += [f"    contradiction: {text}" for text in run.contradictions]
+    return lines, good
+
+
+def shown(report: ScoutReport) -> list[str]:
+    """The brief, and under it each claim beside its quote, for a person to judge."""
+    lines = [f"    | {line}" for line in report.brief.splitlines()]
+    lines += [f'    {c.part}: {c.text}\n      from {c.file}: "{c.quote}"' for c in report.claims]
+    lines += [f"    {r.role_id} ({'yes' if r.recommend else 'no'}): {r.reason}" for r in report.roles]
+    return [*lines, *(f"    note: {n}" for n in report.notes)]
+
+
+async def repeat(
+    model: ChatModel, repos: Mapping[str, Files], roles: tuple[RoleBrief, ...], runs: int, *, show: bool
+) -> bool:
+    """Every repository ``runs`` times, one answer at a time; whether all runs agree and are sound."""
+    fine = True
+    for name, files in repos.items():
+        bundle, profile = bundle_of(name, files), profile_of(name, files)
+        found: list[Facts] = []
+        print(f"{name}: {len(files)} files", flush=True)
+        for n in range(1, runs + 1):
+            started = time.monotonic()
+            facts, report = await one_run(model, bundle, profile, roles)
+            found.append(facts)
+            print(f"  run {n} took {time.monotonic() - started:.0f} s", flush=True)
+            if show and report is not None:
+                print("\n".join(shown(report)), flush=True)
+        lines, good = compared(found)
+        print("\n".join(lines), flush=True)
+        fine = fine and good
+    return fine
+
+
+def git_files(folder: Path, rev: str) -> dict[str, str]:
+    """Every path of a clone at ``rev``, with the text of the files the scout or its profile reads.
+
+    Raises ``ValueError`` if git cannot read it. Secret files are listed by name only, never read.
+    """
+
+    def git(*args: str) -> bytes:
+        command = ["git", "-C", str(folder), *args]
+        done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603  # nosec B603
+        if done.returncode:
+            raise ValueError(f"git could not read {rev} in {folder}")
+        return done.stdout
+
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").decode().strip()
+    sizes: dict[str, int] = {}
+    for entry in git("ls-tree", "-r", "-l", "-z", commit).decode("utf-8", "replace").split("\0"):
+        about, _, path = entry.partition("\t")
+        size = about.split()[-1] if about else "-"
+        if size.isdigit():  # a submodule has none
+            sizes[path] = int(size)
+    readable = [p for p, size in sizes.items() if size <= MAX_FILE_BYTES and not is_secret_path(p)]
+    files = dict.fromkeys(sizes, "")
+    for path in {*pick_files(readable), *pick_manifests(readable), *pick_code(readable)}:
+        files[path] = git("show", f"{commit}:{path}").decode("utf-8", "replace")
+    return files
+
+
+def starter_roles() -> tuple[RoleBrief, ...]:
+    """The role library as the scout is told it."""
+    return tuple(RoleBrief(p.id, p.title, p.mission) for p in load_roles(STARTER_ROLES).offered)
+
+
+def sizes(repos: Mapping[str, Files], roles: tuple[RoleBrief, ...]) -> list[str]:
+    """How long each repository's prompt is."""
+    lines = []
+    for name, files in repos.items():
+        messages = scout_messages(bundle_of(name, files), profile_of(name, files), roles)
+        chars = sum(len(m["content"]) for m in messages)
+        lines.append(f"{name}: {chars} characters, about {chars // 4} tokens")
+    return lines
+
+
+async def through_host(
+    url: SecretStr, keyring: Keyring, label: str, work: Work, transport: httpx.AsyncBaseTransport | None
+) -> bool | None:
+    """``work`` with the saved model host called ``label``; ``None`` if there is no such host."""
+    db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=2))
+    try:
+        rows = await ModelHostRows(db.scoped(laptop_db.LAPTOP_TENANT)).hosts()
+        row = next((r for r in rows if r.removed_at is None and r.label == label), None)
+        if row is None:
+            return None
+        slots = VaultSlots(db, keyring)
+        async with model_client(
+            host_from_row(row), slots, timeout_s=TIMEOUT_S, transport=transport
+        ) as client:
+            return await work(client)
+    finally:
+        await db.close()
+
+
+async def _through_url(
+    url: str, name: str, key: SecretStr | None, work: Work, transport: httpx.AsyncBaseTransport | None
+) -> bool:
+    async with ModelClient(url, model=name, api_key=key, timeout_s=TIMEOUT_S, transport=transport) as client:
+        return await work(client)
+
+
+def _saved_host(ns: argparse.Namespace, work: Work, transport: httpx.AsyncBaseTransport | None) -> bool | str:
+    """The runs through a saved host, or why they could not start."""
+    keyring = vault_key.load_keyring(chat_probe.BUNDLE_VAULT_KEY if ns.bundle else vault_key.KEY_FILE)
+    if keyring is None:
+        return "the vault cannot open the host's key"
+    try:
+        url = asyncio.run(
+            chat_probe.database_url(
+                ns.bundle, laptop_db.prepare, laptop_db.set_up, None, bundle_start.SECRET_FILE
+            )
+        )
+    except bundle_start.NotReadyError as exc:
+        return f"not started: {exc}"
+    if url is None:
+        return "the database is not running"
+    fine = asyncio.run(through_host(url, keyring, ns.label, work, transport))
+    return "no model host that is not removed has that label" if fine is None else fine
+
+
+def _options(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--label", help="a saved model host's label, such as local-gemma")
+    which.add_argument("--model-url", help="a model server's address")
+    which.add_argument("--size", action="store_true", help="only say how long the prompts are")
+    parser.add_argument("--model", default="local-gemma", help="with --model-url: the model's name there")
+    parser.add_argument("--model-key-env", help="with --model-url: the variable that holds the server's key")
+    parser.add_argument("--bundle", action="store_true", help="with --label: inside the app container")
+    parser.add_argument("--runs", type=int, default=3, choices=range(1, 11), help="runs of each repository")
+    parser.add_argument("--sample", action="append", choices=sorted(SAMPLES), help="only these made-up ones")
+    parser.add_argument("--folder", type=Path, help="a git clone to read instead")
+    parser.add_argument("--rev", default="HEAD", help="with --folder: the commit or branch to read")
+    parser.add_argument("--show", action="store_true", help="print each brief with its quotes")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> int:
+    """Run and compare; 0 when every run agrees and is sound."""
+    ns = _options(argv)
+    repos: dict[str, Files] = {n: SAMPLES[n] for n in ns.sample or ([] if ns.folder else SAMPLES)}
+    if ns.folder is not None:
+        try:
+            repos["folder"] = git_files(ns.folder, ns.rev)
+        except ValueError as exc:
+            print(f"scout-repeat: {exc}.")
+            return 2
+    roles = starter_roles()
+    if ns.size:
+        print("\n".join(sizes(repos, roles)))
+        return 0
+
+    async def work(model: ChatModel) -> bool:
+        return await repeat(model, repos, roles, ns.runs, show=ns.show)
+
+    if ns.label is not None:
+        ended = _saved_host(ns, work, transport)
+    else:
+        key = os.environ.get(ns.model_key_env, "") if ns.model_key_env else ""
+        secret = SecretStr(key) if key else None
+        ended = asyncio.run(_through_url(ns.model_url, ns.model, secret, work, transport))
+    if isinstance(ended, str):
+        print(f"scout-repeat: {ended}.")
+        return 2
+    print(
+        "scout-repeat: every run agrees and is sound." if ended else "scout-repeat: see what differs above."
+    )
+    return 0 if ended else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
