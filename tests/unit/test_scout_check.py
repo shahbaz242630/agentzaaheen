@@ -634,9 +634,24 @@ def test_a_readme_or_the_website_that_says_the_same_takes_the_mark_away(
     other: dict[str, str], marked: bool
 ) -> None:
     bundle = files_bundle({"Garden_BRD.md": "It waters every plant in the garden at dawn.", **other})
-    given = brief(what=[claim("It waters plants at dawn.", "waters every plant in the garden")])
-    kept = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "what"]
+    given = brief(does=[claim("Waters plants at dawn", "waters every plant in the garden")])
+    kept = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "does"]
     assert all((PLAN_MARK in c.check) is marked for c in kept)
+
+
+def test_only_things_it_does_are_to_be_checked_as_built() -> None:
+    bundle = files_bundle({"Garden_BRD.md": "The desk is not a shop for garden tools."})
+    given = brief(what=[claim("It is not a shop.", "is not a shop for garden tools")])
+    (what,) = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "what"]
+    assert what.check == ""
+
+
+def test_a_quote_that_a_readme_holds_too_names_the_readme() -> None:
+    line = "It waters every plant in the garden."
+    bundle = files_bundle({"Garden_BRD.md": line, "README.md": line})
+    given = brief(does=[claim("Waters plants", "waters every plant in the garden")])
+    (does,) = [c for c in check_answer(answer(brief=given), bundle, None, ROLES).claims if c.part == "does"]
+    assert does.file == "README.md"
 
 
 def test_two_shared_words_that_live_lines_hold_too_only_mark() -> None:

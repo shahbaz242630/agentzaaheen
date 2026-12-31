@@ -186,7 +186,7 @@ def _claims(part: Part, given: object, sources: Sources) -> tuple[list[BriefClai
         if against.why is not None:
             faults.append(Fault(where, against.why, against.named))
         if against.why != "planned" and all(text.casefold() != c.text.casefold() for c in good):
-            plan = PLAN_ONLY if part in {"what", "does"} and sources.only_planned_in(text, place) else ""
+            plan = PLAN_ONLY if part == "does" and sources.only_planned_in(text, place) else ""
             doubts = [against.check, plan, place.doubt, *sources.doubts(text, quote, place.line)]
             check = plain_text("; ".join(d for d in doubts if d), MAX_CHECK)
             good.append(BriefClaim(part=part, text=text, file=place.path, quote=quote, check=check))
