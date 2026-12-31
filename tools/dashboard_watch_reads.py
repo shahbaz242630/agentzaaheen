@@ -25,12 +25,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from agentzaaheen.core.api.connector_reads import Statuses
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.api.held import HeldRead
-from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.metrics import freshness
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
 from agentzaaheen.core.sdk import (
     CheckStatus,
     ExpiryCheck,
@@ -85,6 +86,7 @@ _BY_STATUS: Mapping[str, str] = {  # a connection of this project with no read h
     f"owner must give a new read-only key. {_UNKNOWN}",
 }
 _UNCHECKED = "whether it is connected could not be checked just now: say so, not that it is not set up."
+NOT_CHECKED = "store.unavailable"  # we could not look at the connections: no outage of the service
 _KINDS = {CERTS_READ: (ExpiryKind.CERT, CERTS_FRESH), DOMAINS_READ: (ExpiryKind.DOMAIN, DOMAINS_FRESH)}
 
 
@@ -102,7 +104,8 @@ def _unread(what: str, read_at: datetime | None, why: str = "") -> str:
         if read_at is None
         else f"STALE: the newest read is from {time_text(read_at)}, too old to say how it stands now"
     )
-    return f"{what}: {when}.{f' {why}' if why else ''} Its state is unknown: say so, never that it is fine."
+    said = f"{what}: {when}.{f' {why}' if why else ''} Its state is unknown: say so, never that it is fine."
+    return PartlyRead(said, "freshness.never" if read_at is None else "freshness.stale")
 
 
 def _site(site: SiteCheck) -> str:
@@ -157,6 +160,18 @@ def _percent(basis_points: int) -> str:
     return f"{basis_points / 100:.2f}%"
 
 
+def _stand(parts: list[str]) -> SourceState:
+    """How a health tool stands, from what each of its reads says."""
+    gone = [part.code for part in parts if isinstance(part, PartlyRead)]
+    if not parts:
+        return SourceState.NOT_SET_UP
+    if not gone:
+        return SourceState.READY
+    if len(gone) < len(parts):
+        return SourceState.PARTLY
+    return SourceState.UNCHECKED if set(gone) == {NOT_CHECKED} else SourceState.UNREADABLE
+
+
 class WatchReads:
     """Hands an asked agent's run the health tools for its own workspace's project."""
 
@@ -185,7 +200,10 @@ class WatchReads:
         workspace = self._workspace_of(workspace_id)
         if workspace is None:
             return RunTools()
-        return RunTools(runs={name: self._run(name, workspace) for name in MONITORING_TOOLS})
+        return RunTools(
+            runs={name: self._run(name, workspace) for name in MONITORING_TOOLS},
+            stands={name: _stand(await self._parts(name, workspace)) for name in MONITORING_TOOLS},
+        )
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
@@ -198,26 +216,28 @@ class WatchReads:
 
     async def answer(self, tool: str, workspace: WorkspaceRow) -> str:
         """The tool's answer for ``workspace``'s project, from the reads held now."""
-        project = workspace.slug
-        lists = None if self._watched is None else self._watched(project)
-        now = self._clock()
-        if tool == UPTIME_READ:
-            parts = [*self._listed_uptime(lists, now), *await self._connected(tool, workspace, "uptime", now)]
-        elif tool == HEALTHCHECKS_READ:
-            parts = [
-                *self._listed_checks(lists, now),
-                *await self._connected(tool, workspace, "healthchecks", now),
-            ]
-        elif tool == TARGETS_READ:
-            parts = self._target(lists, now)
-        else:
-            parts = self._dates(tool, lists, now)
+        project, now = workspace.slug, self._clock()
+        parts = await self._parts(tool, workspace)
         if not parts:
             say(self._log, "watch_tool_not_set_up", tool=tool, project=project)
             parts = [nothing_set_up(tool)]
         else:
             say(self._log, "watch_tool_read", tool=tool, project=project)
-        return "\n".join((f"Project: {workspace.name} (now {time_text(now)})", *parts))
+        said = "\n".join((f"Project: {workspace.name} (now {time_text(now)})", *parts))
+        gone = next((part.code for part in parts if isinstance(part, PartlyRead)), None)
+        return said if gone is None else PartlyRead(said, gone)
+
+    async def _parts(self, tool: str, workspace: WorkspaceRow) -> list[str]:
+        """What each of the tool's reads says of this project; none when nothing is set up for it."""
+        project = workspace.slug
+        lists = None if self._watched is None else self._watched(project)
+        now = self._clock()
+        if tool == UPTIME_READ:
+            return [*self._listed_uptime(lists, now), *await self._connected(tool, workspace, "uptime", now)]
+        if tool == HEALTHCHECKS_READ:
+            page = await self._connected(tool, workspace, "healthchecks", now)
+            return [*self._listed_checks(lists, now), *page]
+        return self._target(lists, now) if tool == TARGETS_READ else self._dates(tool, lists, now)
 
     async def _connected(
         self, tool: str, workspace: WorkspaceRow, connector: str, now: datetime
@@ -242,8 +262,10 @@ class WatchReads:
             status = (await self._statuses(workspace)).get(connector, "")
         except StoreError as exc:
             say(self._log, "watch_tool_not_checked", tool=tool, project=workspace.slug, code=exc.code.value)
-            return [f"{_WHAT[tool]}: {_UNCHECKED}"]
-        return [f"{_WHAT[tool]}: {_BY_STATUS[status]}"] if status in _BY_STATUS else []
+            return [PartlyRead(f"{_WHAT[tool]}: {_UNCHECKED}", NOT_CHECKED)]
+        if status not in _BY_STATUS:
+            return []
+        return [PartlyRead(f"{_WHAT[tool]}: {_BY_STATUS[status]}", "source.unavailable")]
 
     @staticmethod
     def _listed_uptime(lists: Watched | None, now: datetime) -> list[str]:

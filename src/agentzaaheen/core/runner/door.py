@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -47,6 +47,7 @@ from agentzaaheen.core.policy import (
     load_kill_switches,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import Drafter
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, PartlyRead, call_code
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
@@ -81,6 +82,9 @@ class ToolAnswer:
     text: str = ""
     reason: str | None = None
     proposal_id: UUID | None = None
+    # Its source did not answer, or not all of it: the outage's code, also beside an answer that says so. A
+    # call that was refused, or failed for another reason, is only :data:`NO_OUTAGE`. None: it went well.
+    failed: str | None = None
 
 
 class DoorChecks:
@@ -213,7 +217,7 @@ class ToolDoor:
         if not decision.allowed or spec is None:
             reason = decision.reason.value if decision.reason is not None else "door.refused"
             say(self._log, "tool_call_refused", tool=call.tool, reason=reason)
-            return ToolAnswer(allowed=False, reason=reason)
+            return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE)
         if decision.effect is Effect.EXECUTE:
             return await self._run(call, spec)
         return await self._propose(call, spec, tainted=decision.proposal_tainted)
@@ -223,13 +227,16 @@ class ToolDoor:
         if run is None:
             return await self._said(spec.name, "door.no_runner")
         try:
-            text = (await run(call.args, call.target))[:MAX_ANSWER_CHARS]
+            said = await run(call.args, call.target)
         except SourceError as exc:
-            return await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
+            refused = await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
+            return replace(refused, failed=call_code(spec.name, exc.reason_code))
+        text = said[:MAX_ANSWER_CHARS]
         self._state = self._state.after_result(spec, tokens=len(text) // 4)
         say(self._log, "tool_call_answered", tool=spec.name, chars=len(text))
         shown = text if spec.result_trust is Trust.TRUSTED else wrapped(f"tool:{spec.name}", text)
-        return ToolAnswer(allowed=True, text=shown)
+        failed = call_code(spec.name, said.code) if isinstance(said, PartlyRead) else None
+        return ToolAnswer(allowed=True, text=shown, failed=failed)
 
     async def _propose(self, call: ToolCall, spec: ToolSpec, *, tainted: bool) -> ToolAnswer:
         target = call.target
@@ -280,4 +287,4 @@ class ToolDoor:
 
     async def _said(self, tool: str, reason: str) -> ToolAnswer:
         say(self._log, "tool_call_refused", tool=tool[:80], reason=reason)
-        return ToolAnswer(allowed=False, reason=reason)
+        return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE)

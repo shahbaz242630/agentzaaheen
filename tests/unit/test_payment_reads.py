@@ -14,8 +14,9 @@ from uuid import UUID
 import pytest
 import yaml
 
+from agentzaaheen.core.api.connector_reads import Statuses
 from agentzaaheen.core.api.live import LivePortfolio, Offer
-from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads, Statuses, no_payment_service
+from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads, no_payment_service
 from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.summary import SourceFact, Unread
 from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown

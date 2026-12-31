@@ -182,12 +182,12 @@ def test_only_the_exact_json_shape_is_a_review() -> None:
         '{"verdict": "approved", "summary": "Fine.", "points": []}',  # not a known verdict
         '{"verdict": "ready", "summary": 3, "points": []}',
         '{"verdict": "ready", "summary": "Fine.", "points": "none"}',
-        '{"verdict": "ready", "summary": "Fine.", "points": ["a", "b", "c", "d", "e", "f"]}',  # six
         '{"verdict": "ready", "summary": "Fine.", "points": [1]}',
         '{"verdict": "ready", "summary": "Fine.", "points": [" "]}',
         '{"verdict": "ready", "summary": "  ", "points": []}',
-        '{"verdict": "ready", "summary": "' + "x" * 301 + '", "points": []}',
-        '{"verdict": "ready", "summary": "Fine.", "points": ["' + "x" * 201 + '"]}',
+        '{"verdict": ["ready"], "summary": "Fine.", "points": []}',
+        '{"verdict": "needs_changes", "summary": "Fine.", "points": ["Cite pa',  # cut off
+        GOOD + " Hope this helps.",
     ):
         assert parse_review(bad) is None, bad
 
@@ -249,7 +249,8 @@ def test_a_finished_run_is_reviewed_once_kept_and_audited() -> None:
     assert (kept.chain_run, kept.last_task) == (RUN, TASK)
     system, parts = claude.asked[0]
     assert system == rules_text(PACK)
-    assert [p.text.split("\n")[0] for p in parts] == ["## The owner's task", "## The result to review"]
+    heads = [p.text.split("\n")[0] for p in parts]
+    assert heads == ["## The owner's task", "## The project's name", "## The result to review"]
     [audit] = data.audit
     assert (audit.action, audit.reason_code, audit.outcome.value) == (
         "chain.reviewed", "review.needs_changes", "allow",

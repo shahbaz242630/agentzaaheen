@@ -335,7 +335,8 @@ class Board:
         """Keep an agent's note about its task (ADR-049); ``False`` when its conversation is closed.
 
         Written by the runner only, after the leak check. The database's turn limit decides an answer
-        like any agent's: a closed conversation refuses it, and nothing else of the task changes.
+        like any agent's: a closed conversation refuses it, and nothing else of the task changes. A note
+        that is here already (the same id) is kept as it is.
         """
         if not message.author.startswith("agent:") or message.run_id is None or message.role is None:
             raise ValueError("only an agent's own note about its task is kept here")
@@ -345,6 +346,8 @@ class Board:
             await conn.execute(_SAVEPOINT)  # a closed conversation drops only this note
             try:
                 await conn.execute(INSERT_MESSAGE, *message_values(message))
+            except asyncpg.UniqueViolationError:
+                await conn.execute(_BACK_TO_SAVEPOINT)
             except asyncpg.CheckViolationError as exc:
                 if exc.constraint_name != THREAD_CLOSED:
                     raise

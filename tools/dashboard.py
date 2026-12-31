@@ -139,7 +139,7 @@ from agentzaaheen.core.api.agent_chains import DashboardChains
 from agentzaaheen.core.api.agent_schedules import DashboardAgentSchedules
 from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
-from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads, History
+from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, AtStart, ConnectorReads, History
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
@@ -169,6 +169,7 @@ from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, TimelineControl, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
+from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.policy.lesson_advice import ChatAdvice
 from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
@@ -1025,7 +1026,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None
     email_reads = (
-        EmailReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id)
+        EmailReads(
+            switches.database,
+            laptop_db.LAPTOP_TENANT,
+            directory.by_id,
+            statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT),
+        )
         if switches is not None and email is not None
         else None
     )
@@ -1049,6 +1055,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         code=AgentCodeReads(github, _repos_of(switches, repos), transport) if github.possible else None,
         history=_summary_history(switches) if switches is not None else None,
         clock=clock,
+        statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
+        if switches is not None
+        else None,
+        at_start=read_at_start(wired, _repos_of(switches, repos), github=bool(ns.github_token_env)),
     )
     # ... its revenue, from whichever payment services its project connected
     payment_reads = PaymentReads(
@@ -2057,6 +2067,20 @@ def _summary_history(switches: LaptopSwitches) -> History:
     return recent
 
 
+def read_at_start(wired: Mapping[str, tuple[str, tuple[str, ...]]], repos: Repos, *, github: bool) -> AtStart:
+    """Which connectors a workspace is read with from this start's flags and lists, without a connection.
+
+    Supabase and uptime for the projects on their lists; with a GitHub key given at start (``github``), every
+    project with a repository, also one added since.
+    """
+
+    async def of(workspace: WorkspaceRow) -> frozenset[str]:
+        lists = {c for c, (_, projects) in wired.items() if c != "github" and workspace.slug in projects}
+        return frozenset(lists | ({"github"} if github and workspace.slug in await repos() else set()))
+
+    return of
+
+
 def _repos_of(switches: LaptopSwitches | None, repos: Mapping[str, str]) -> Repos:
     """Where each workspace's repository is read from: the laptop database, or ``repos`` without it."""
     if switches is not None:
@@ -2207,7 +2231,7 @@ def _held_by(portfolio: Portfolio) -> HeldOf:
 def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
     """Every source's tools for one workspace, together (connector reads, Our server folders).
 
-    A source that fails is left out on its own: it never hides the others' tools.
+    A source that fails is left out on its own: it never hides the others' tools (``unsure`` says one did).
     """
     log = get_logger("agentzaaheen.dashboard")
 
@@ -2217,19 +2241,26 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
         owners: dict[str, TargetOwner] = {}
         args: dict[str, ArgsCheck] = {}
         drafters: dict[str, Drafter] = {}
+        stands: dict[str, SourceState] = {}
+        unsure = False
         for source in sources:
             try:
                 found = await source(workspace_id)
             except Exception as exc:  # noqa: BLE001  # one source failing must not take the others away
                 say(log, "workspace_tools_source_failed", workspace=str(workspace_id),
                     code=f"dashboard.workspace_tools.{type(exc).__name__.lower()}"[:60])  # fmt: skip
+                unsure = True
                 continue
+            unsure = unsure or found.unsure
+            stands |= found.stands  # how the sources behind the tools stand in this workspace
             specs |= found.specs
             runs |= found.runs
             owners |= found.owners  # e.g. which emails a draft may answer (ADR-045 E4)
             args |= found.args
             drafters |= found.drafters
-        return RunTools(specs, runs, owners=owners, args=args, drafters=drafters)
+        return RunTools(
+            specs, runs, owners=owners, args=args, drafters=drafters, stands=stands, unsure=unsure
+        )
 
     return tools_for
 

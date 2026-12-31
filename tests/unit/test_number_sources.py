@@ -136,5 +136,5 @@ def test_a_full_answer_is_not_sent_back() -> None:
 
 def test_every_agent_is_told_the_rule() -> None:
     system = messages_for({}, (), "x")[0]["content"]
-    assert "end each line that has them with the place they came from" in system
+    assert "a line with numbers that have no web link ends with the place they came from" in system
     assert "started from and the number it is now" in system

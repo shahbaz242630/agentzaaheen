@@ -48,7 +48,7 @@ through a search or an address. Log lines name the tool and the project only.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import pairwise
@@ -59,8 +59,9 @@ from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.facts import card_facts, metric_text
 from agentzaaheen.core.api.running_totals import is_running_total, running_lines, since_first
 from agentzaaheen.core.api.summary import DailySummary, read_summary
-from agentzaaheen.core.api.views import Count, Metric, Money, Percent
+from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown, Percent
 from agentzaaheen.core.policy import RunTools, Target
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
 from agentzaaheen.core.sdk import (
     CodeFileRead,
     DataClass,
@@ -84,7 +85,7 @@ from agentzaaheen.core.sdk.code_review import (
     PullRequestChecks,
 )
 from agentzaaheen.core.sdk.day_cover import cover_line, cover_of
-from agentzaaheen.core.store import SummaryRow, WorkspaceRow
+from agentzaaheen.core.store import StoreError, SummaryRow, WorkspaceRow
 
 GITHUB_READ = "github.read"
 PADDLE_READ = "paddle.read"
@@ -131,6 +132,12 @@ WorkspaceOf = Callable[[UUID], WorkspaceRow | None]
 # A workspace's daily summaries on or before a day, newest first, at most so many (SummaryControl.recent).
 History = Callable[[WorkspaceRow, date, int], Awaitable[Sequence[SummaryRow]]]
 Clock = Callable[[], datetime]
+# How each connection of one workspace stands now: connector id to its status (``store.connections``).
+Statuses = Callable[[WorkspaceRow], Awaitable[Mapping[str, str]]]
+CONNECTED = frozenset({"live", "failing", "refused_now_writes"})  # a connection with a key, read or not
+# The connectors this server reads for a workspace with a key or a list given at its start: no connection of
+# the workspace names them, and a project added since then has no card of them yet.
+AtStart = Callable[[WorkspaceRow], Awaitable[Collection[str]]]
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,32 @@ class CodeReads(Protocol):
     async def code_file(self, workspace: WorkspaceRow, path: str, ref: str | None) -> CodeFileRead | None:
         """One file of the workspace's repository at ``ref`` (the main branch when ``None``)."""
         ...
+
+
+def gives_nothing(card: Card) -> bool:
+    """Whether a real card has no number to give now: its read failed or is old, or every number is unknown.
+
+    It says nothing of the service itself, which may be paused and still count requests: :func:`stand_of`.
+    """
+    unknown = bool(card.metrics) and all(isinstance(m.value, NotKnown) for m in card.metrics)
+    return unknown or not card.freshness.usable
+
+
+_TROUBLE: Mapping[str, SourceState] = {
+    "paused": SourceState.PAUSED,
+    "unwell": SourceState.TROUBLED,
+    "unsettled": SourceState.UNSETTLED,
+}
+_NO_ANSWER = "source.unavailable"  # why a number is unknown when its own read got no answer
+
+
+def stand_of(card: Card) -> SourceState:
+    """How the source behind a real card stands: what it says of itself first, never read off a number."""
+    if not card.freshness.usable:  # what it said of itself is as old as the read
+        return SourceState.UNREADABLE
+    if card.trouble is not None:
+        return _TROUBLE[card.trouble]
+    return SourceState.UNREADABLE if gives_nothing(card) else SourceState.READY
 
 
 def not_connected(vendor: str, project: str) -> str:
@@ -431,7 +464,7 @@ def history_text(  # noqa: PLR0913  # whose card, the days kept, and the window 
 class ConnectorReads:
     """Hands an asked agent's run the connector tools for its own workspace's project."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # the numbers, whose they are, the code, the days kept, the connections
         self,
         portfolio: PortfolioNow,
         workspace_of: WorkspaceOf,
@@ -439,12 +472,18 @@ class ConnectorReads:
         code: CodeReads | None = None,
         history: History | None = None,
         clock: Clock | None = None,
+        statuses: Statuses | None = None,
+        at_start: AtStart | None = None,
     ) -> None:
         """``portfolio``: the dashboard's numbers now; ``workspace_of``: an active workspace by its id.
 
         ``code`` reads a pull request or a file (none: only the card); ``history`` reads the daily summaries
-        and ``clock`` says what day it is (none: only the card).
+        and ``clock`` says what day it is (none: only the card). ``statuses`` says how a workspace's
+        connections stand (none: only the cards are looked at); ``at_start`` which connectors the server reads
+        for it without one.
         """
+        self._statuses = statuses
+        self._at_start = at_start
         self._portfolio = portfolio
         self._workspace_of = workspace_of
         self._code = code
@@ -454,10 +493,9 @@ class ConnectorReads:
 
     def answer(self, tool: str, workspace: WorkspaceRow) -> str:
         """The tool's answer for ``workspace``'s project: its live card as text, or "not connected"."""
-        card_id, vendor, _what, _takes = _CARDS[tool]
-        detail = self._portfolio().project(workspace.slug)
-        card = next((c for c in detail.cards if c.id == card_id), None) if detail is not None else None
-        if card is None or card.sample or not card.connected:
+        vendor = _CARDS[tool][1]
+        card = self._real_card(tool, workspace)
+        if card is None:
             say(self._log, "connector_tool_not_connected", tool=tool, project=workspace.slug)
             return not_connected(vendor, workspace.name)
         say(
@@ -467,7 +505,13 @@ class ConnectorReads:
             project=workspace.slug,
             status=card.freshness.value,
         )
-        return f"Project: {workspace.name}\n{card_facts(card)}"
+        text = f"Project: {workspace.name}\n{card_facts(card)}"
+        if not card.freshness.usable:
+            return PartlyRead(text, f"freshness.{card.freshness.value}")
+        # Supabase gives the state first; its disk and usage are asked apart, and one may get no answer. A
+        # paused one has none to give, which is no outage.
+        gone = any(isinstance(m.value, NotKnown) and m.value.reason == _NO_ANSWER for m in card.metrics)
+        return PartlyRead(text, _NO_ANSWER) if gone and card.trouble != "paused" else text
 
     async def overview(self, workspace: WorkspaceRow) -> str:
         """The GitHub card, then the open pull requests by number; a list that fails is said, never hidden."""
@@ -479,8 +523,12 @@ class ConnectorReads:
         except SourceError as exc:
             say(self._log, "github_tool_list_unread", tool=GITHUB_READ, project=workspace.slug,
                 code=exc.reason_code)  # fmt: skip
-            return f"{card}\nThe list of open pull requests could not be read: say so, never guess a number."
-        return card if found is None else f"{card}\n{open_pulls_text(found)}"
+            said = f"{card}\nThe list of open pull requests could not be read: say so, never guess a number."
+            return PartlyRead(said, exc.reason_code)
+        if found is None:
+            return card
+        said = f"{card}\n{open_pulls_text(found)}"
+        return PartlyRead(said, card.code) if isinstance(card, PartlyRead) else said
 
     async def code(self, workspace: WorkspaceRow, asked: int | tuple[str, str | None]) -> str:
         """A pull request or a file of ``workspace``'s repository, as text (or why it is not shown)."""
@@ -522,7 +570,46 @@ class ConnectorReads:
         workspace = self._workspace_of(workspace_id)
         if workspace is None:
             return RunTools()
-        return RunTools(runs={name: self._run(name, workspace) for name in _CARDS})
+        runs = {name: self._run(name, workspace) for name in _CARDS}
+        return RunTools(runs=runs, stands=await self._stands(workspace))
+
+    def _real_card(self, tool: str, workspace: WorkspaceRow) -> Card | None:
+        """The tool's live card, or ``None`` when the project has no real one."""
+        detail = self._portfolio().project(workspace.slug)
+        cards = () if detail is None else detail.cards
+        card = next((c for c in cards if c.id == _CARDS[tool][0]), None)
+        return None if card is None or card.sample or not card.connected else card
+
+    async def _stands(self, workspace: WorkspaceRow) -> dict[str, SourceState]:
+        """How each connector stands: from its card, else its connection (one never read has no card).
+
+        One this server reads for the project from its start is never "not set up": without a card there is
+        nothing to tell how it stands.
+        """
+        cards = {tool: self._real_card(tool, workspace) for tool in _CARDS}
+        statuses: Mapping[str, str] | None = {}
+        started: Collection[str] = ()
+        if None in cards.values():
+            try:
+                if self._statuses is not None:
+                    statuses = await self._statuses(workspace)
+                if self._at_start is not None:
+                    started = await self._at_start(workspace)
+            except StoreError as exc:
+                statuses = None
+                say(self._log, "connector_tool_not_checked", project=workspace.slug, code=exc.code.value)
+        found: dict[str, SourceState] = {}
+        for tool, card in cards.items():
+            connector = _CARDS[tool][0]  # a card's id is its connector's
+            if card is not None:
+                found[tool] = stand_of(card)
+            elif statuses is not None and statuses.get(connector) in CONNECTED:
+                found[tool] = SourceState.UNREADABLE
+            elif statuses is None or connector in started:
+                found[tool] = SourceState.UNCHECKED
+            else:
+                found[tool] = SourceState.NOT_SET_UP
+        return found
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:

@@ -9,6 +9,8 @@ Its card's "Model" row gives its model level (ADR-033): the gateway refuses
 any call above it. Its card's "Tools" row names the only tools the role may use
 (F15, ``hr/tools/INVENTORY.md``); the runner reads it from the **frozen** copy,
 so an agent can use only the tools the Chairman saw when he gave the role.
+Its card may have a "Needs one of" row naming those of its tools the job rests on: where a project has not
+one of them set up, its scheduled task waits instead of running (:func:`needs_of`, also from the frozen copy).
 A "Model" row that names no known model gives level 0 (plain code, no model),
 so an unclear pack can never reach a stronger model than intended.
 
@@ -52,6 +54,7 @@ _MODEL = re.compile(r"^\|\s*\*\*Model\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 _TITLE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 _MISSION = re.compile(r"^## Mission\s*\n+(.+?)\s*$", re.MULTILINE)
 _TOOLS = re.compile(r"^\|\s*\*\*Tools\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
+_NEEDS = re.compile(r"^\|\s*\*\*Needs one of\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 _WAKES = re.compile(r"^\|\s*\*\*Wakes on\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")  # the gate's own tool-name shape
 MAX_ROLE_TOOLS = 20
@@ -216,7 +219,19 @@ def tools_of(card: str) -> frozenset[str]:
     No row, "None" or a dash means no tools. A word that is not a tool name is left out, never
     guessed at; at most :data:`MAX_ROLE_TOOLS`.
     """
-    match = _TOOLS.search(card)
+    return _named(_TOOLS, card)
+
+
+def needs_of(card: str) -> frozenset[str]:
+    """The tools a job card's "Needs one of" row lists: with none of them set up, the job cannot be done.
+
+    Only tools its "Tools" row names count. No such row means the role always runs.
+    """
+    return _named(_NEEDS, card) & tools_of(card)
+
+
+def _named(row: re.Pattern[str], card: str) -> frozenset[str]:
+    match = row.search(card)
     if match is None:
         return frozenset()
     words = (w.strip().strip("`").strip() for w in match.group(1).split(","))

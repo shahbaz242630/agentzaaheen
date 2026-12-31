@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Draft |
 | **Tools** | github.read, folder.search |
+| **Needs one of** | github.read |
 | **Wakes on** | When the Head of Operations hands it a bug or a small task |
 
 ## Mission

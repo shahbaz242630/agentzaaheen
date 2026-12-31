@@ -148,16 +148,18 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, SourceFacts, call_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
-from agentzaaheen.core.runner.brief import ProjectBrief, brief_text
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
@@ -268,12 +270,15 @@ NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite 
 MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 NOTHING_READ = "It used none of its tools in this run, so nothing it says was checked."
+CANNOT_READ = (
+    "Not one of its tools has anything to answer from in this project, so nothing it says was checked."
+)
 CHOOSE_TOPIC = (
     "Nobody is there to name a topic: your own schedule started this run and the task is your standing job. "
     "Choose the most useful piece of it yourself, from what the project is, what your tools show and what "
     "your earlier findings have not covered. Use a tool first, then give the whole answer."
 )
-MAX_PROJECT_CHARS = 80  # the project's name in the prompt
+NO_FAILURES: Mapping[str, str] = MappingProxyType({})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -1160,7 +1165,7 @@ def named_uncalled(text: str, tools: Mapping[str, ToolSpec], called: Sequence[st
 
 def _project_text(project: str, product: str) -> str:
     """Which project the run is for: its name, never the tenant's own product's; "" when not given."""
-    name = " ".join(project.split())[:MAX_PROJECT_CHARS]
+    name = project_name(project)
     if not name:
         return ""
     ours = " ".join(product.split())[:MAX_PRODUCT_CHARS]
@@ -1189,6 +1194,18 @@ _CHECKING = (
     f"or about a named person or company): open the page with {WEB_READ} before you report it, if "
     "calls are left.\n"
 )
+# Word for word the same for the agent and in both of the reviewer's texts: what one asks, the other judges.
+PLACE_RULE = (
+    "In a report, a line with numbers that have no web link ends with the place they came from, in brackets, "
+    "like (GitHub) or (Supabase): that is required. Only in a text meant for publishing or sending (a post, "
+    "an article, an email, a page) does no tag or remark belong about where the writer looked, such as "
+    "'(project brief)' or a tool's name."
+)
+_FOR_READERS = (
+    f"{PLACE_RULE} What such a text says of the project's own product needs no source where its brief says "
+    "so; every other claim does. If you list your claims and where they came from, do it after the text, "
+    "under a heading of its own.\n"
+)
 # A run that cannot open pages is never told of a tool it does not have: it would ask for it.
 _CHECKING_OWN = (
     "Checking: say only what your tools showed you in this run. What you did not check, call unconfirmed.\n"
@@ -1210,6 +1227,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     product: str = "",
     project: str = "",
     scheduled: bool = False,
+    sources: SourceFacts | None = None,
 ) -> list[dict[str, str]]:
     """The conversation the model starts from: its own project's ``brief`` first, when it has one.
 
@@ -1218,8 +1236,10 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     ``today`` (UTC) and ``past`` (its own newest findings, untrusted) come after the lessons. ``product`` is
     the tenant's own product name (white label): never ours unless it is ours. ``project`` is the name of the
     project it works for; ``scheduled``: its own schedule started it, so nobody names a topic.
+    ``sources``: what its data tools can answer here, worked out by code (:mod:`.data_sources`' fixed words).
     """
     can_open = any(t.name == WEB_READ for t in tools)
+    unable = sources is not None and sources.unable  # it has no tool to look with: not told to use one
     about = brief_text(brief)
     about = f"{about}\n\n" if about else ""
     system = (
@@ -1239,7 +1259,8 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         f"{recent_section(today, past)}"
         f"{handed_text(handed)}"
         f"{sent_back_text(handed)}"
-        f"{'## This run' + chr(10) + CHOOSE_TOPIC + chr(10) + chr(10) if scheduled else ''}"
+        f"{'' if sources is None else sources.for_agent()}"
+        f"{'## This run' + chr(10) + CHOOSE_TOPIC + chr(10) + chr(10) if scheduled and not unable else ''}"
         "## How to reply\n"
         "Each reply is exactly one fenced block. To use a tool:\n"
         "```tool\nname: <one tool name from the list>\nargs: <one JSON object>\n```\n"
@@ -1267,10 +1288,11 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "When your sources line is none, write no numbers like [1] at all. "
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
-        "Numbers from your own tools have no link: end each line that has them with the place they came "
-        "from, in brackets, like (GitHub); for revenue, name the payment service itself, like (Stripe). "
+        "Numbers from your own tools have no web link; for revenue, the place to name is the payment service "
+        "itself, like (Stripe). "
         "When something changed, give the number it started from and the number it is now, "
         "each with its date, not only a percentage.\n"
+        f"{_FOR_READERS}"
         "When you list plans, prices or options from a page, include every one it shows, or say which you "
         "left out.\n"
         f"{_CHECKING if can_open else _CHECKING_OWN}"
@@ -1318,6 +1340,7 @@ class ToolLoopWork:
     # Its own schedule woke it, so nobody waits for its answer: a finding it said lately is not saved again.
     only_new: bool = False
     project: str = ""  # the name of the project it works for; "" says nothing
+    sources: SourceFacts | None = None  # how its data tools stand in its project; none: not worked out
 
     @property
     def customer_side_input(self) -> bool:
@@ -1333,7 +1356,7 @@ class ToolLoopWork:
         """The same task with ``tools``: the runner gives those its role's frozen job card names (F15)."""
         return replace(self, tools=tools)
 
-    async def run(self, ticket: RunTicket) -> AgentResult:
+    async def run(self, ticket: RunTicket) -> AgentResult:  # noqa: PLR0915  # one loop, read top to bottom
         """Ask, call through the door, ask again; the checked answer's findings (or its one declined task)."""
         if ticket.model is None:
             raise AgentFailedError("loop.no_model")
@@ -1354,10 +1377,12 @@ class ToolLoopWork:
             product=self.product,
             project=self.project,
             scheduled=self.only_new,
+            sources=self.sources,
         )
         seen = ""
         called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
+        failed: dict[str, str] = {}  # each tool with a call that failed: the outage's code if one was
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
         covers: list[DayCover] = []  # which days each day-by-day answer had numbers for
         prices = SourcePrices()  # the amounts each page showed: a price's source number is checked
@@ -1403,12 +1428,14 @@ class ToolLoopWork:
                     continue
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
-                    covers=covers, called=called,
+                    covers=covers, called=called, failed=failed,
                 )  # fmt: skip
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
             called.append(step.tool)
+            if said.failed is not None and failed.get(step.tool, NO_OUTAGE) == NO_OUTAGE:
+                failed[step.tool] = said.failed
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
@@ -1450,7 +1477,7 @@ class ToolLoopWork:
             asked.add("topic")
             return CHOOSE_TOPIC
         said = "\n".join(a.body for a in step.findings)
-        idle = bool(tools) and not called and (self.only_new or self.untrusted_input)
+        idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         numbers = number_sources.faults([a.body for a in step.findings], read)
@@ -1468,6 +1495,10 @@ class ToolLoopWork:
                 asked.add(name)
                 return words
         return ""
+
+    def _unable(self) -> bool:
+        """Whether code knows that not one of its tools has anything to answer from in its project."""
+        return self.sources is not None and self.sources.unable
 
     def _team_left_out(self, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> bool:
         """Whether the task asks what the team found and the run, which could look, did not."""
@@ -1501,6 +1532,7 @@ class ToolLoopWork:
         about: Sequence[str] = (),
         covers: Sequence[DayCover] = (),
         called: Sequence[str] = (),
+        failed: Mapping[str, str] | None = None,
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1535,7 +1567,8 @@ class ToolLoopWork:
                 for a in answers
             )
             if tools and not called:
-                answers = tuple(replace(a, notes=(*a.notes, NOTHING_READ)) for a in answers)
+                unread = CANNOT_READ if self._unable() else NOTHING_READ
+                answers = tuple(replace(a, notes=(*a.notes, unread)) for a in answers)
             answers = tuple(
                 replace(a, notes=(*a.notes, not_called_note(names)))
                 if (names := named_uncalled(a.body, tools, called))
@@ -1549,7 +1582,7 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
-        found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
+        found = tuple(self._finding(ticket, a, read, frozenset(opened), failed or {}) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
     def _finding(
@@ -1558,14 +1591,19 @@ class ToolLoopWork:
         answer: Answer,
         read: Sequence[str] = (),
         opened: frozenset[str] = frozenset(),
+        failed: Mapping[str, str] = NO_FAILURES,
     ) -> FindingDraft:
         # The links first, in their [n] order (the shape check renumbered them), then the run and tools.
         evidence = [Evidence(url=s) for s in answer.sources[:MAX_SOURCES]]
         evidence.append(Evidence(metric_id=f"agent_run:{ticket.run_id}"))
         tools = list(dict.fromkeys(read))[:MAX_TOOL_EVIDENCE]  # each tool once, e.g. github.read
         evidence += [Evidence(metric_id=f"tool:{name}") for name in tools]
+        evidence += [Evidence(metric_id=call_mark(name, code)) for name, code in failed.items()]
         body = answer.body
         notes = list(answer.notes)
+        down = [name for name, code in failed.items() if code != NO_OUTAGE]
+        if down:
+            notes.append(f"In this run {', '.join(down)} had an outage, for a time or for a part.")
         weak = unchecked_strong(body, answer.sources, opened)
         if weak:
             notes.append(

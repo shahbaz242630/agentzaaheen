@@ -69,7 +69,9 @@ def _rests_on(evidence: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     entries = [e for e in kept if isinstance(e, dict)] if isinstance(kept, list) else []
     metrics = [m for e in entries if isinstance(m := e.get("metric_id"), str)]
     # A built-in check names what it measured; an asked agent's run names itself, which backs nothing.
-    tools = [m.removeprefix("tool:") for m in metrics if not m.startswith("agent_run:")]
+    # A call that failed backs nothing either (``core.policy.data_sources.RUN_MARKS``).
+    behind = [m for m in metrics if not m.startswith(("agent_run:", "tool_failed:", "tool_no_outage:"))]
+    tools = [m.removeprefix("tool:") for m in behind]
     links = [u for e in entries if isinstance(u := e.get("url"), str)]
     return tuple(dict.fromkeys(tools)), tuple(dict.fromkeys(links))
 

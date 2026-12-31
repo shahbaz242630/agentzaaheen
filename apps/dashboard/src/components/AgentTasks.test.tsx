@@ -145,6 +145,20 @@ describe("an agent's tasks", () => {
     expect(screen.getAllByText(/outside its job card/)).toHaveLength(1);
   });
 
+  it.each([
+    ["task.not_connected.payments", /Connect a payment service, and it starts by itself/],
+    ["task.not_connected.github.payments.supabase", /Connect GitHub, a payment service or Supabase, and it starts/],
+    ["task.not_connected", /Nothing this agent's job needs is available here/],
+  ])("says what to connect for a scheduled task that had nothing to work on (%s)", async (code, words) => {
+    const waiting: AgentTask = { ...finished, outcome: "not_connected", code, answers: [] };
+    serve([{ connected: true, tasks: [waiting] }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText("Waiting for a connection")).toBeInTheDocument();
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.queryByText("Finished")).toBeNull();
+    expect(screen.queryByText(/No answer/)).toBeNull();
+  });
+
   it("marks the ended tasks shown here as seen, so the bell looks again", async () => {
     const fetch = serve([{ connected: true, tasks: [finished, failed] }]);
     const told = vi.fn();

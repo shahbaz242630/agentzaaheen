@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Draft |
 | **Tools** | github.read |
+| **Needs one of** | github.read |
 | **Wakes on** | Each new or updated pull request |
 
 ## Mission

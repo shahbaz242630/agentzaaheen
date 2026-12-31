@@ -52,7 +52,10 @@ def _workspaces(test_db: ScratchDb) -> None:
     run(add_workspaces(test_db.app_url, RIG_TENANT, EVA, ZAAHEEN))
 
 
-GOOD = '{"verdict": "ready", "summary": "It answers the task with sources.", "points": []}'
+GOOD = (
+    '{"verdict": "ready", "summary": "It answers the task with sources.", "points": [], '
+    '"outside_facts": "none"}'
+)
 
 
 async def _finished_run(db: Database, tmp_path: Path) -> tuple[UUID, UUID]:
@@ -243,6 +246,10 @@ def test_a_finished_run_gets_the_reviewers_note_once_and_a_stopped_one_none(
     )
     (parts,) = claude.asked
     assert parts[0].text == "## The owner's task\nFind the news, then write it up."
-    assert '<chain_result trust="untrusted">' in parts[1].text
-    assert body in parts[1].text  # reviewed as words, inside the fence
+    name, facts, result = (p.text for p in parts[1:])
+    assert name.startswith('## The project\'s name\n"Eva"')
+    assert facts.startswith("## What this project can supply")  # code's own words, outside the fence
+    assert body not in facts
+    assert '<chain_result trust="untrusted">' in result
+    assert body in result  # reviewed as words, inside the fence
     assert audit.count("chain.reviewed") == 1

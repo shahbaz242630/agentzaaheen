@@ -86,10 +86,11 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.policy.board import FIRST_HAND_ROLES, SYSTEM_SEAT, BoardSeat, seat_for
+from agentzaaheen.core.policy.data_sources import SourceFacts, SourceState, absent
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.lesson_advice import LessonLine, chosen, held_out, lines_of
 from agentzaaheen.core.policy.tool_grants import GRANTED_ONLY
-from agentzaaheen.core.registry.roles import tools_of
+from agentzaaheen.core.registry.roles import needs_of, tools_of
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
@@ -284,6 +285,51 @@ class Runner:
             seat=seat_for(agent.role_id, pack.files),
             advised=True,
         )
+
+    async def sources(self, workspace_id: UUID, agent_id: UUID) -> SourceFacts:
+        """How the data tools of the agent's **frozen** card stand in its project now; nothing is run.
+
+        Asked before a task is worked: a scheduled one with nothing to work on does not start, and any
+        other is told what it can read. An agent without a card has no facts (its run says why).
+        """
+        agent = await AgentRows(self._db.scoped(self._tenant, workspace_id)).get(agent_id)
+        pack = (
+            None
+            if agent is None
+            else await RoleVersionRows(self._db.scoped(self._tenant)).get(agent.role_id, agent.version)
+        )
+        if pack is None:
+            return SourceFacts()
+        card = pack.files.get("ROLE.md", "")
+        found = await self._workspace_found(workspace_id)
+        # A run is handed the workspace's own read tools too (its folders), whatever its card names.
+        named = tools_of(card) | {n for n, spec in found.specs.items() if spec.level is ToolLevel.READ}
+        states = {
+            name: self._stands(name, found)
+            for name in sorted(named)
+            if (spec := self._tools.get(name)) is None or spec.level is ToolLevel.READ
+        }
+        return SourceFacts(states, needs_of(card), custom=await self._has_custom(workspace_id, agent_id))
+
+    def _stands(self, name: str, found: RunTools) -> SourceState:
+        """How the source behind one tool stands: its own word for it, else what can be told from here."""
+        said = found.stands.get(name)
+        if said is not None:
+            return said
+        if name in found.runs or name in self._tool_runs:
+            return SourceState.READY
+        # Known here but nobody runs it, or a source of the workspace failed: never called "not set up".
+        return SourceState.UNCHECKED if name in self._tools or found.unsure else absent(name)
+
+    async def _has_custom(self, workspace_id: UUID, agent_id: UUID) -> bool:
+        """Whether a person gave the agent a custom server's tool (yes when that cannot be read)."""
+        if self._mcp_tools is None:
+            return False
+        try:
+            return any(g.agent_id == agent_id for g in await self._mcp_tools.given(workspace_id))
+        except StoreError as exc:
+            say(self._log, "agent_tools_unreadable", agent_id=str(agent_id), code=exc.code.value)
+            return True
 
     async def run_system(
         self, workspace_id: UUID, work: SystemWork, *, run_id: UUID | None = None
@@ -485,7 +531,7 @@ class Runner:
         except Exception as exc:  # noqa: BLE001  # a workspace tool that fails is left out, never the run
             say(self._log, "workspace_tools_unreadable", workspace=str(workspace_id),
                 code=f"runner.workspace_tools.{type(exc).__name__.lower()}"[:60])  # fmt: skip
-            return RunTools()
+            return RunTools(unsure=True)
 
     def _ours(self, found: RunTools, *, room: int) -> RunTools:
         """The workspace's own extra read tools for this run (e.g. ``folder.search``), as many as fit."""

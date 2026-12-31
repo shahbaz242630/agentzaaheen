@@ -27,6 +27,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Protocol
 
+from agentzaaheen.core.policy.data_sources import RunRecord
 from agentzaaheen.core.sdk import Evidence, FindingKind, Severity
 from agentzaaheen.core.sdk.day_cover import without_cover_notes
 from agentzaaheen.core.store import AgentRun
@@ -196,6 +197,7 @@ class _Read:
     figures: tuple[tuple[str, bool], ...]  # each figure in order, and whether it counts days
     dates: frozenset[tuple[int, int]]  # month and day: a year is often left out
     links: frozenset[str]
+    down: frozenset[str]  # the tools whose source had an outage in its run
     day: date  # its run's
 
 
@@ -229,6 +231,7 @@ def _read(said: Said, at: datetime) -> _Read:
         ),
         dates=dates,
         links=frozenset(e.url for e in said.evidence if e.url is not None),
+        down=frozenset(RunRecord.of(e.metric_id for e in said.evidence).down),
         day=at.date(),
     )
 
@@ -264,7 +267,8 @@ def _dates_known(new: _Read, old: _Read) -> bool:
 def _nothing_new(new: _Read, old: _Read) -> bool:
     known = {w.casefold() for w in old.words} | old.names
     return (
-        new.links <= old.links
+        new.down <= old.down  # a tool whose source is down today is news, whatever the words
+        and new.links <= old.links
         and new.turns <= old.turns
         and new.names <= known
         and new.says_not == old.says_not

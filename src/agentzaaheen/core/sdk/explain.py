@@ -524,6 +524,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "A task cut off half way cannot finish.",
         "Give the task again if you still need it.",
     ),
+    "task.not_connected": (
+        "It did not start its scheduled task: nothing its job needs is connected in this project.",
+        "Its job card says which services the job rests on; with none of them there is nothing to read.",
+        "Connect one of them in Customize; it then starts by itself at its next scheduled time.",
+    ),
     "ask.no_model": (
         "It could not start: no model is ready for this agent.",
         "The local model is not reachable, or this agent's role may not use one.",

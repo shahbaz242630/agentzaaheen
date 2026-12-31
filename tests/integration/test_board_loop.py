@@ -424,11 +424,13 @@ def test_where_the_board_is_on_already_the_new_kind_starts_off(test_db: ScratchD
 class Claude:
     def __init__(self, *answers: str, own: Sequence[str] = ()) -> None:
         self.answers, self.own = list(answers), list(own)
+        self.wrote_from: list[str] = []  # what it was given to write its own version
 
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         return ReviewReply(self.answers.pop(0), MODEL, 2_000)
 
     async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+        self.wrote_from = [p.text for p in parts]
         return ReviewReply(self.own.pop(0), MODEL, 9_000)
 
 
@@ -500,13 +502,16 @@ def test_after_both_fixes_the_board_finishes_it_and_outside_text_stays_marked(
     turn = [SEARCH, answer()] if tools else [answer(sources="none")] * 2  # read nothing: asked once more
 
     async def use(r: Rig) -> None:
-        asking, _ = await _asking(r, ScriptedModel(turn * 3), Claude(NEEDS, NEEDS, NEEDS, own=[OWN]))
+        claude = Claude(NEEDS, NEEDS, NEEDS, own=[OWN])
+        asking, _ = await _asking(r, ScriptedModel(turn * 3), claude)
         await asking.start()
         await asking.wait()
         await asking.start()  # a restart asks for nothing more
         await asking.wait()
         shown = await _shown(r)
         assert shown.review.round == 3
+        (sections,) = [t for t in claude.wrote_from if t.startswith("## What this project can supply")]
+        assert f"- answered: {'a custom server' if tools else 'none'}" in sections  # the run's record too
         assert shown.own is not None
         assert shown.own.title == "Final post"
         assert (shown.review.decision, shown.own.refused) == (ResultDecision.FIXED, None)

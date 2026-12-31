@@ -656,6 +656,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="An agent asked {tool} for {project}, but nothing is set up there for it to read.",
         why="It was told that nothing is watched, which is never the same as fine.",
     ),
+    "connector_tool_not_checked": LogEvent(
+        "warning",
+        what="What is connected in {project} could not be read, so its agents are told that is not known, "
+        "never that nothing is connected.",
+        explains="code",
+    ),
     "connector_tool_bad_args": LogEvent(
         "info",
         what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
@@ -913,10 +919,10 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # task, the answers or the reviewer's words)
     "board_review_capped": LogEvent(
         "info",
-        what="The Board reviewer said ready for a chain result whose {count} answer(s) cite no web source; "
-        "code made it {verdict}.",
-        why="A last step that used web research but cites nothing, or that used no tool after another step, "
-        "may only restate what it was given: code never lets that be ready.",
+        what="The Board reviewer said ready for a result of {count} answer(s) that rests on nothing code can "
+        "see; code made it {verdict}.",
+        why="A result with outside facts and no link, web research that cites nothing, or a last step that "
+        "used no tool is never ready.",
         next="An owner or admin reads the point that says why and accepts the result or sets it aside.",
     ),
     "chain_reviewed": LogEvent(
@@ -954,6 +960,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Every cloud call is checked first for secrets, customer data and the monthly spend cap; "
         "nothing is trimmed and nothing goes to another model instead.",
         explains="code",
+    ),
+    "board_review_bad_shape": LogEvent(
+        "warning",
+        what="The Board reviewer's answer on try {attempt} was not a review: {reason} ({chars} characters).",
+        why="Only the exact JSON shape counts, so nothing is guessed from an answer; one that is only too "
+        "long is shortened instead.",
+        next="It is asked once more. If it repeats with 'cut_off', the reviewer's output cap is too small.",
+    ),
+    "board_review_without_brief": LogEvent(
+        "info",
+        what="A part about the project (its brief, its plans or its name) was left out of a review: the "
+        "model gate would not let it go.",
+        explains="code",
+        next="Take the customer's name or the secret out of the brief in the project's setup.",
     ),
     "board_review_crashed": LogEvent(
         "warning",
@@ -1113,6 +1133,26 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The {role} agent of {workspace} did not start its scheduled task today.",
         explains="code",
         next="It is not tried again today; it starts on its next scheduled day. The board says why.",
+    ),
+    "agent_not_connected": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} did not start its scheduled task: nothing its job needs is "
+        "connected in this project.",
+        explains="code",
+        next="The board says once what to connect; it then starts by itself at its next scheduled time.",
+    ),
+    "agent_still_not_connected": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} still waits: nothing its job needs is connected yet, so "
+        "nothing was started today.",
+        explains="code",
+        next="The board said it the first time and is not told again until something changes.",
+    ),
+    "agent_sources_unread": LogEvent(
+        "warning",
+        what="What an agent of {workspace} can read in its project could not be worked out, so its task goes "
+        "on without being told.",
+        explains="code",
     ),
     "agent_schedule_failed": LogEvent(
         "warning",

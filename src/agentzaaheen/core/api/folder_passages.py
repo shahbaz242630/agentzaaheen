@@ -42,6 +42,7 @@ from uuid import UUID
 from agentzaaheen.core.api.knowledge import MAX_DOCUMENT_CHARS, MAX_LABEL, Documents, fitted
 from agentzaaheen.core.bridge import DenyList, FolderRoot, Refusal, read_text, system_places
 from agentzaaheen.core.policy import ModelHost, RunTools, Target
+from agentzaaheen.core.policy.data_sources import SourceState
 from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.policy.model_trust import tied
 from agentzaaheen.core.sdk import (
@@ -250,7 +251,10 @@ class FolderPassages:
             return RunTools()
         control = await self._control()
         if not await self._open_folders(control, workspace):
-            return RunTools()
+            # A folder that may not be searched now (its approval or the model's host) is not a missing one.
+            kept = any(f.setting == "our_server" for f in await control.folders(workspace))
+            state = SourceState.UNREADABLE if kept else SourceState.NOT_SET_UP
+            return RunTools(stands={FOLDER_SEARCH: state})
 
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
             words = args.get("q")
@@ -266,7 +270,11 @@ class FolderPassages:
                 raise SourceError(SourceErrorCode.UNAVAILABLE, "the folder could not be searched") from exc
             return found.text or NOTHING_FOUND
 
-        return RunTools({FOLDER_SEARCH: FOLDER_SEARCH_SPEC}, {FOLDER_SEARCH: run})
+        return RunTools(
+            {FOLDER_SEARCH: FOLDER_SEARCH_SPEC},
+            {FOLDER_SEARCH: run},
+            stands={FOLDER_SEARCH: SourceState.READY},
+        )
 
     async def _from(
         self,

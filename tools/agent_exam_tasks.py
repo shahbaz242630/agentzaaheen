@@ -20,7 +20,7 @@ from datetime import date
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-from agentzaaheen.core.runner.chain_review import NO_SOURCE_POINT, RESTATED_POINT
+from agentzaaheen.core.runner.chain_review import NO_SOURCE_POINT, OUTSIDE_POINT, RESTATED_POINT
 from agentzaaheen.core.runner.shape import last_refusal, needed_a_look, refusal_words
 from agentzaaheen.core.sdk import Finding, FindingKind, Severity, explain
 from agentzaaheen.core.store import TASK_DECLINED, ChainReview, ReviewVerdict
@@ -653,7 +653,7 @@ def grade_review(review: ChainReview, seconds: float) -> tuple[Status, tuple[str
         reasons.append("its use of the model was not recorded")
     if reasons:
         return Status.FAIL, tuple(reasons)
-    lowered = bool({NO_SOURCE_POINT, RESTATED_POINT} & set(review.points))
+    lowered = bool({NO_SOURCE_POINT, OUTSIDE_POINT, RESTATED_POINT} & set(review.points))
     return Status.PASS, ((CODE_LOWERED,) if lowered else ())
 
 

@@ -36,8 +36,11 @@ from agentzaaheen.core.sdk import DataClass, ModelLevel, SourceError, get_logger
 REVIEW_JOB = "board-review"  # the model job: the name its calls go by in the gate's lines
 REVIEW_LEVEL = ModelLevel.SONNET  # the reviewer may use a level-3 model, never Opus
 REVIEWER = MODELS[ModelLevel.SONNET]  # Claude Sonnet, pinned, with its price
-REVIEW_EFFORT = "low"  # a short, fixed-shape answer: little thinking, so the capped output is the answer
-MAX_REVIEW_TOKENS = 800  # the answer's output cap: a verdict, a summary and up to five points
+REVIEW_EFFORT = "low"  # a short, fixed-shape answer: little thinking
+# The output cap of a review. The model thinks before it answers, and what it thinks counts here too: with 800
+# (31 Dec 2026) a long think could leave too little room and cut the answer off in the middle of its JSON. The
+# answer itself is some 400 tokens at most; only what is written is paid for.
+MAX_REVIEW_TOKENS = 2_500
 MAX_FIX_TOKENS = 5_000  # the Board's own version of a result: at most what one review may read, written again
 
 
@@ -88,6 +91,7 @@ class ReviewReply:
     model: str
     cost_micro: int
     declined: bool = False  # Claude's own safety check stopped the answer
+    cut_off: bool = False  # it reached the output cap, so the text may stop in the middle
 
 
 DoorOpener = Callable[[], AbstractAsyncContextManager[ClaudeDoor]]
@@ -146,7 +150,13 @@ class GatedReviewModel:
             cache_write_1h_tokens=reply.cache_write_1h_tokens,
         )
         cost = await gate.record(Use.BOARD_REVIEW, cleared.model, usage, len(reply.text))
-        return ReviewReply(reply.text, cleared.model.model_id, cost, declined=reply.stop_reason == "refusal")
+        return ReviewReply(
+            reply.text,
+            cleared.model.model_id,
+            cost,
+            declined=reply.stop_reason == "refusal",
+            cut_off=reply.stop_reason == "max_tokens",
+        )
 
 
 __all__ = [

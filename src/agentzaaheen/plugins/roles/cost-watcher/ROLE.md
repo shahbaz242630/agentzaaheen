@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Read |
 | **Tools** | supabase.read, folder.search, findings.read |
+| **Needs one of** | supabase.read, folder.search |
 | **Wakes on** | Daily |
 
 ## Mission

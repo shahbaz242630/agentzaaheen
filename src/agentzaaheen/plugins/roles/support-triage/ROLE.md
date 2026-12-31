@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Draft |
 | **Tools** | email.read, email.draft, folder.search |
+| **Needs one of** | email.read |
 | **Wakes on** | When new customer messages arrive, and daily |
 
 ## Mission

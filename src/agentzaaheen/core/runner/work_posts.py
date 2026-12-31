@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
@@ -70,6 +70,7 @@ class WorkStep(StrEnum):
     CHAIN_FINISHED = "chain_finished"
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
     AGENT_SKIPPED = "agent_skipped"  # an agent's own scheduled task was refused (0077)
+    NOT_CONNECTED = "not_connected"  # its scheduled task had nothing to work on: what to connect
     CHAIN_REVIEWED = "chain_reviewed"  # the Board reviewer's note on the run's result (slice d), or why none
     RESULT_REVIEWED = "result_reviewed"  # the same for a single agent's scheduled result (0079)
     BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself, or sent it back (ADR-051)
@@ -94,6 +95,7 @@ class WorkNote:
     body: str
     answers: UUID | None = None
     customer_side: bool = False  # what it says may hold customer words (beyond its role's own rule)
+    once: bool = False  # its id is its task's and step's, so posting it again changes nothing
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,14 @@ def skipped_text(name: str, code: str) -> str:
     """'Research did not start its scheduled task: It did not run: this agent is switched off. ...'."""
     said = explain(code)
     return f"{name} did not start its scheduled task: {said.what} {said.fix}"
+
+
+def not_connected_text(name: str, to_connect: str) -> str:
+    """'Revenue did not start its scheduled task: No payment service is connected ...': said once."""
+    return (
+        f"{name} did not start its scheduled task: {to_connect} I look again at every scheduled time and "
+        "start by myself once it is there; I will not repeat this note until something changes."
+    )
 
 
 # What each verdict says: its log event, its audit action and reason code (those of every agent post).
@@ -187,7 +197,7 @@ class WorkBoard:
                     workspace_id, workspace, note, role=role, verdict=NoteVerdict.HELD_BACK, message=None
                 )
                 return NotePosted(NoteVerdict.HELD_BACK)
-            message_id = uuid4()
+            message_id = uuid5(note.task_id, note.step.value) if note.once else uuid4()
             message = BoardMessage(
                 id=message_id,
                 tenant_id=self._tenant,
