@@ -63,6 +63,15 @@ def clean_brief(text: str) -> str:
         text = cleaned
 
 
+MAX_PROJECT_CHARS = 80  # the project's name in a prompt
+
+
+def project_name(name: str) -> str:
+    """A project's name as a prompt may show it: one short line that cannot leave its quotes or open a tag."""
+    plain = re.sub(r'["`<>]', "", clean_brief(" ".join(name.split())))
+    return " ".join(plain.split())[:MAX_PROJECT_CHARS].strip()
+
+
 def brief_text(brief: str | ProjectBrief) -> str:
     """The brief as the agent's instructions show it, cleaned and capped; "" when there is none."""
     if isinstance(brief, str):

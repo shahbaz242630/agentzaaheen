@@ -159,7 +159,7 @@ from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
-from agentzaaheen.core.runner.brief import ProjectBrief, brief_text
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
@@ -279,7 +279,6 @@ CHOOSE_TOPIC = (
     "your earlier findings have not covered. Use a tool first, then give the whole answer."
 )
 NO_FAILURES: Mapping[str, str] = MappingProxyType({})
-MAX_PROJECT_CHARS = 80  # the project's name in the prompt
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -1166,7 +1165,7 @@ def named_uncalled(text: str, tools: Mapping[str, ToolSpec], called: Sequence[st
 
 def _project_text(project: str, product: str) -> str:
     """Which project the run is for: its name, never the tenant's own product's; "" when not given."""
-    name = " ".join(project.split())[:MAX_PROJECT_CHARS]
+    name = project_name(project)
     if not name:
         return ""
     ours = " ".join(product.split())[:MAX_PRODUCT_CHARS]
@@ -1195,11 +1194,17 @@ _CHECKING = (
     f"or about a named person or company): open the page with {WEB_READ} before you report it, if "
     "calls are left.\n"
 )
+# Word for word the same for the agent and in both of the reviewer's texts: what one asks, the other judges.
+PLACE_RULE = (
+    "In a report, a line with numbers that have no web link ends with the place they came from, in brackets, "
+    "like (GitHub) or (Supabase): that is required. Only in a text meant for publishing or sending (a post, "
+    "an article, an email, a page) does no tag or remark belong about where the writer looked, such as "
+    "'(project brief)' or a tool's name."
+)
 _FOR_READERS = (
-    "A text meant for publishing (a post, an article, an email, a page) is read by people outside: write no "
-    "tag or remark in it about where you looked, such as '(project brief)' or a tool's name. What the text "
-    "about this project says of the product needs no source; every other claim does. If you list your claims "
-    "and where they came from, do it after the text, under a heading of its own.\n"
+    f"{PLACE_RULE} What such a text says of the project's own product needs no source where its brief says "
+    "so; every other claim does. If you list your claims and where they came from, do it after the text, "
+    "under a heading of its own.\n"
 )
 # A run that cannot open pages is never told of a tool it does not have: it would ask for it.
 _CHECKING_OWN = (
@@ -1283,9 +1288,8 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "When your sources line is none, write no numbers like [1] at all. "
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
-        "Numbers from your own tools have no link: end each line that has them with the place they came "
-        "from, in brackets, like (GitHub), except inside a text meant for publishing; for revenue, name the "
-        "payment service itself, like (Stripe). "
+        "Numbers from your own tools have no web link; for revenue, the place to name is the payment service "
+        "itself, like (Stripe). "
         "When something changed, give the number it started from and the number it is now, "
         "each with its date, not only a percentage.\n"
         f"{_FOR_READERS}"

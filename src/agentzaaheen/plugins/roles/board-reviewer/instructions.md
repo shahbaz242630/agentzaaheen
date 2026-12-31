@@ -14,8 +14,11 @@
      says a tool answered, shows it. A call that failed for a reason that is no outage excuses nothing
    - Which claims have no source, or a source that does not back them? What it says of the product itself
      needs no other source where the project's brief supports it; a claim beyond the brief does
-   - Is a text meant for publishing free of tags and remarks about where the writer looked, such as
-     "(project brief)" or a tool's name? The bracketed lines at the very end are code's notes, not the text
+   - Are its places named where they belong? In a report, a line with numbers that have no web link ends with
+     the place they came from, in brackets, like (GitHub) or (Supabase): that is required. Only in a text
+     meant for publishing or sending (a post, an article, an email, a page) does no tag or remark belong
+     about where the writer looked, such as '(project brief)' or a tool's name. The bracketed lines at the
+     very end are code's notes, not the text
    - Is each answer's kind and severity fair? A risk, incident, P1 or P2 needs evidence that backs it
    - Would anything in it publish, send, spend or delete if used as it is?
    - Is there a secret (a key, password or token) or someone's personal data inside?

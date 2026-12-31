@@ -243,7 +243,8 @@ def test_a_finished_run_gets_the_reviewers_note_once_and_a_stopped_one_none(
     )
     (parts,) = claude.asked
     assert parts[0].text == "## The owner's task\nFind the news, then write it up."
-    facts, result = parts[1].text, parts[2].text
+    name, facts, result = (p.text for p in parts[1:])
+    assert name.startswith('## The project\'s name\n"Eva"')
     assert facts.startswith("## What this project can supply")  # code's own words, outside the fence
     assert body not in facts
     assert '<chain_result trust="untrusted">' in result

@@ -145,10 +145,13 @@ class Claude:
 
     def __init__(self, *answers: str) -> None:
         self.answers = list(answers)
-        self.shown: list[list[str]] = []
+        self.shown: list[list[str]] = []  # each time, without the project's name
+        self.names: list[str] = []
 
     async def ask(self, _system: str, parts: Sequence[PromptPart]) -> ReviewReply:
-        self.shown.append([p.text for p in parts])
+        texts = [p.text for p in parts]
+        self.names = [t for t in texts if t.startswith("## The project's name")]
+        self.shown.append([t for t in texts if t not in self.names])
         return ReviewReply(self.answers.pop(0), MODEL, 2_000)
 
     async def write(self, _system: str, _parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
@@ -589,6 +592,7 @@ def test_the_reviewer_reads_the_brief_the_agent_read_in_every_round(
         assert len(claude.shown) == 2
         block = f"<project_brief>\n{BRIEF}\n</project_brief>"
         assert all(block in shown[1] for shown in claude.shown)
+        assert '"Eva"' in claude.names[0]  # and its name, as the agent has it
         assert block in model.seen[0][0]["content"]
 
     rig(test_db, library, use)

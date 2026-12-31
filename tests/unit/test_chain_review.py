@@ -249,7 +249,8 @@ def test_a_finished_run_is_reviewed_once_kept_and_audited() -> None:
     assert (kept.chain_run, kept.last_task) == (RUN, TASK)
     system, parts = claude.asked[0]
     assert system == rules_text(PACK)
-    assert [p.text.split("\n")[0] for p in parts] == ["## The owner's task", "## The result to review"]
+    heads = [p.text.split("\n")[0] for p in parts]
+    assert heads == ["## The owner's task", "## The project's name", "## The result to review"]
     [audit] = data.audit
     assert (audit.action, audit.reason_code, audit.outcome.value) == (
         "chain.reviewed", "review.needs_changes", "allow",
