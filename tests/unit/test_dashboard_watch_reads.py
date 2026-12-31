@@ -13,8 +13,8 @@ from uuid import UUID
 
 import pytest
 
+from agentzaaheen.core.api.connector_reads import Statuses
 from agentzaaheen.core.api.live import LivePortfolio
-from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import RunTools

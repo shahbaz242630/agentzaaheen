@@ -71,6 +71,13 @@ _SOURCES: Mapping[str, _Source] = {
         "revenue from the project's payment services", "payment service", "a payment service", "payments"
     ),
     "supabase.read": _Source("the Supabase backend", "Supabase", "Supabase", "supabase"),
+    "uptime.read": _Source(
+        "whether the project's addresses are up", "uptime watch", "an uptime watch", "uptime"
+    ),
+    "healthchecks.read": _Source("its scheduled jobs' check-ins", "Healthchecks", "Healthchecks", "checks"),
+    "certs.read": _Source("its security certificates", "address list", "a list of addresses", "certs"),
+    "domains.read": _Source("its domain names' end dates", "domain list", "a list of domains", "domains"),
+    "targets.read": _Source("its uptime target", "uptime target", "an uptime target", "targets"),
     "web.search": _Source("web search", "web search service", "a web search service", "web"),
     "web.read": _Source("public web pages", "", "", ""),
     "findings.read": _Source("what the project's team found", "", "", ""),
