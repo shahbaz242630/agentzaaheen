@@ -289,6 +289,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Code checks every model answer against the role's shape; a wrong one goes back with the reason.",
         next="Nothing to do: it is asked again, at most twice; after that the run needs a look.",
     ),
+    "agent_asked_unknown_tool": LogEvent(
+        "warning",
+        what="The {role} agent asked for a tool it does not have ({tool}; try {attempt}) in run {run_id}.",
+        why="It may use only the tools of its job card that have something behind them. A name that is not "
+        "one of our own tools is never logged, only its length.",
+        next="Nothing to do for one. If a tool of ours is named often, look at the role's card.",
+    ),
     "agent_needs_a_look": LogEvent(
         "warning",
         what="The {role} agent's run {run_id} needs a look: {attempt} answers in a row were refused "

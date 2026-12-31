@@ -514,6 +514,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The model server could not be reached, refused the question or sent back an error.",
         "Check the model server is running, then give the task again.",
     ),
+    "loop.declined_again": (
+        "It did not do the work: it refused a task it had done before.",
+        "Its result was sent back to be improved, and it said twice that the task is not its job.",
+        "Read the notes on its last result, then give the task again or to another agent.",
+    ),
     "loop.no_door": (
         "It could not work: it was started without its tools.",
         "A model agent works only through its own tools.",

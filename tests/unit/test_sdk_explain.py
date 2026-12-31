@@ -20,7 +20,7 @@ from agentzaaheen.core.runner.agent_results import CUT_OFF
 from agentzaaheen.core.runner.board_decide import BoardCode
 from agentzaaheen.core.runner.chain_review import _WAITS
 from agentzaaheen.core.runner.chains import FIX_STOPPED, STOP_CODES
-from agentzaaheen.core.runner.tool_loop import MODEL_FAILED, MODEL_TIMEOUT
+from agentzaaheen.core.runner.tool_loop import DECLINED_AGAIN, MODEL_FAILED, MODEL_TIMEOUT
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
 from agentzaaheen.core.sdk import KNOWN_CODES, SourceError, SourceErrorCode, explain
 from agentzaaheen.core.store import TASK_INTERRUPTED, StoreError, StoreErrorCode
@@ -52,6 +52,7 @@ RAISED = sorted(
         "loop.no_door",
         MODEL_TIMEOUT,
         MODEL_FAILED,
+        DECLINED_AGAIN,
     }
     # why a run of an agent chain stopped (its "stopped" note on the board, ADR-049 slice b): the chain's own
     # codes, and the next agent's ask refused (the run's refusals are above)

@@ -39,6 +39,7 @@ const ENDED: Record<string, string> = {
   "loop.bad_marker": "Its source numbers did not match the links it listed, so its answer was refused.",
   "loop.wrong_source": "It gave a price the number of a source that does not show it.",
   "loop.no_page_opened": "It answered before opening any page it found.",
+  "loop.declined_again": "Its result was sent back to be improved, and it refused to do the task again.",
   "loop.no_model": "No model was reachable.",
   "loop.model_timeout":
     "The model took too long to answer. Give the task again when less is running, or give this agent a faster model.",

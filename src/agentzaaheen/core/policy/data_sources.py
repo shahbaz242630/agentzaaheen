@@ -31,6 +31,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
+
 NOT_CONNECTED = "task.not_connected"  # the code of a scheduled task that had nothing to work on
 
 
@@ -50,6 +52,15 @@ class SourceState(StrEnum):
 
 
 _MISSING = frozenset({SourceState.NOT_SET_UP, SourceState.NOT_HERE})
+_GIVES = frozenset(
+    {
+        SourceState.READY,
+        SourceState.PARTLY,
+        SourceState.PAUSED,
+        SourceState.TROUBLED,
+        SourceState.UNSETTLED,
+    }
+)  # connected, and it answers
 
 
 @dataclass(frozen=True)
@@ -82,6 +93,10 @@ _SOURCES: Mapping[str, _Source] = {
     "web.read": _Source("public web pages", "", "", ""),
     "findings.read": _Source("what the project's team found", "", "", ""),
 }
+
+# Every tool of ours an agent can hold: only these names may stand in a log.
+OWN_TOOLS = frozenset({*_SOURCES, EMAIL_DRAFT})
+_WEB = frozenset({"web.search", "web.read"})
 
 _STATE_WORDS: Mapping[SourceState, str] = {
     SourceState.READY: "can be read",
@@ -117,6 +132,8 @@ _STATE_WORDS: Mapping[SourceState, str] = {
 }
 
 
+_OWN_READY = " It already reads this project's own source: it needs no set-up and no name from you."
+_WEB_READY = " It needs no set-up."
 _USE_ONE = "Use at least one of the tools that can answer before you do."
 _NO_TOOL = (
     "Not one of your tools has anything to answer from here: call none of them, say what is missing, and "
@@ -176,6 +193,14 @@ class SourceFacts:
         tools = [t for t in self.states if not (t == "web.read" and idle)]
         return bool(tools) and not self.custom and all(self.states[t] in _MISSING for t in tools)
 
+    @property
+    def readable(self) -> tuple[str, ...]:
+        """The tools that are connected and answer here, by name; not a page reader with nothing to open."""
+        idle = self._no_search and not self.address
+        return tuple(
+            t for t, s in sorted(self.states.items()) if s in _GIVES and not (t == "web.read" and idle)
+        )
+
     def _to_connect(self) -> list[_Source]:
         return [
             _SOURCES[tool]
@@ -207,9 +232,12 @@ class SourceFacts:
             return f"opens only an address it is given, as there is no search to find one; {gives} one"
         return _STATE_WORDS[state]
 
-    def _lines(self) -> str:
+    def _lines(self, *, agent: bool = False) -> str:
+        """Each source and how it stands; for the ``agent``, also that one it can read needs nothing more."""
+        ready = self.readable if agent else ()
         said = [
             f"- {_SOURCES[tool].what} ({tool}): {self._words(tool, state)}."
+            + ("" if tool not in ready else _WEB_READY if tool in _WEB else _OWN_READY)
             for tool, state in sorted(self.states.items())
             if tool in _SOURCES
         ]
@@ -221,7 +249,7 @@ class SourceFacts:
 
     def for_agent(self) -> str:
         """The prompt's section on what can be read here; "" when there is nothing to say."""
-        lines = self._lines()
+        lines = self._lines(agent=True)
         if not lines:
             return ""
         return (
@@ -370,6 +398,7 @@ __all__ = [
     "NOT_CONNECTED",
     "NO_OUTAGE",
     "OUTAGES",
+    "OWN_TOOLS",
     "RUN_MARKS",
     "PartlyRead",
     "RunRecord",

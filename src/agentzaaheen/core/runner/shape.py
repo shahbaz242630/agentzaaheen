@@ -44,12 +44,16 @@ _CUT_OFF_KEPT = 400  # characters of a cut-off answer sent back: all of it would
 
 
 class ShapeRefusal(Exception):  # noqa: N818  # a refusal, not an error: the run goes on
-    """An answer that does not have the role's shape: ``code`` for the logs, ``tell`` for the model."""
+    """An answer that does not have the role's shape: ``code`` for the logs, ``tell`` for the model.
 
-    def __init__(self, code: str, tell: str) -> None:
+    ``asked``: the tool it asked for and does not have, in words that are safe to log.
+    """
+
+    def __init__(self, code: str, tell: str, *, asked: str = "") -> None:
         super().__init__(code)
         self.code = code if _CODE.fullmatch(code) and len(code) <= 64 else "shape.refused"
         self.tell = tell
+        self.asked = asked
 
 
 class AgentFailedError(Exception):
@@ -194,6 +198,9 @@ class CheckedModel:
                 self.last_refusal = code
                 say(self._log, "agent_answer_refused", role=self._role, run_id=self._run_id,
                     attempt=attempt, code=code)  # fmt: skip
+                if refusal.asked:
+                    say(self._log, "agent_asked_unknown_tool", role=self._role, run_id=self._run_id,
+                        attempt=attempt, tool=refusal.asked)  # fmt: skip
                 talk = [*talk, {"role": "assistant", "content": text},
                         {"role": "user", "content": _RETRY.format(tell=tell)}]  # fmt: skip
         say(self._log, "agent_needs_a_look", role=self._role, run_id=self._run_id, attempt=self.attempts,
