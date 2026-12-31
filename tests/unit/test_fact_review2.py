@@ -457,6 +457,7 @@ def test_8_a_project_whose_schedule_cannot_be_read_goes_by_the_gap() -> None:
         ([(time(22, 0), 127), (time(1, 0), 127)], at(2), at(22, day=9)),  # past midnight
         ([(time(18, 0), 1 << 3)], at(18, 5), at(18)),  # Thursdays: today
         ([(time(18, 0), 1 << 2)], at(18, 5), at(18, day=9)),  # Wednesdays: yesterday's
+        ([(time(18, 0), 1 << 3)], at(17), at(18, day=3)),  # Thursdays, before the hour: last week's
         ([(time(h, 0), 127) for h in range(24)], at(3), at(5, day=9)),  # round the clock: the sheet's day
         ([(time(h, 0), 127) for h in range(24)], at(6), at(5)),
         ([], at(18), None),
