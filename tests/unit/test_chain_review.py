@@ -182,12 +182,12 @@ def test_only_the_exact_json_shape_is_a_review() -> None:
         '{"verdict": "approved", "summary": "Fine.", "points": []}',  # not a known verdict
         '{"verdict": "ready", "summary": 3, "points": []}',
         '{"verdict": "ready", "summary": "Fine.", "points": "none"}',
-        '{"verdict": "ready", "summary": "Fine.", "points": ["a", "b", "c", "d", "e", "f"]}',  # six
         '{"verdict": "ready", "summary": "Fine.", "points": [1]}',
         '{"verdict": "ready", "summary": "Fine.", "points": [" "]}',
         '{"verdict": "ready", "summary": "  ", "points": []}',
-        '{"verdict": "ready", "summary": "' + "x" * 301 + '", "points": []}',
-        '{"verdict": "ready", "summary": "Fine.", "points": ["' + "x" * 201 + '"]}',
+        '{"verdict": ["ready"], "summary": "Fine.", "points": []}',
+        '{"verdict": "needs_changes", "summary": "Fine.", "points": ["Cite pa',  # cut off
+        GOOD + " Hope this helps.",
     ):
         assert parse_review(bad) is None, bad
 

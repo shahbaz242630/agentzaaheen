@@ -961,6 +961,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "nothing is trimmed and nothing goes to another model instead.",
         explains="code",
     ),
+    "board_review_bad_shape": LogEvent(
+        "warning",
+        what="The Board reviewer's answer on try {attempt} was not a review: {reason} ({chars} characters).",
+        why="Only the exact JSON shape counts, so nothing is guessed from an answer; one that is only too "
+        "long is shortened instead.",
+        next="It is asked once more. If it repeats with 'cut_off', the reviewer's output cap is too small.",
+    ),
+    "board_review_without_brief": LogEvent(
+        "info",
+        what="A result was sent for review without the project's brief: the model gate would not let the "
+        "brief go.",
+        explains="code",
+        next="Take the customer's name or the secret out of the brief in the project's setup.",
+    ),
     "board_review_crashed": LogEvent(
         "warning",
         what="The Board reviewer's call stopped with an unexpected {kind} error.",

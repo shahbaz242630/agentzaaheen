@@ -81,8 +81,10 @@ _STATE_WORDS: Mapping[SourceState, str] = {
         "not be checked. That is news to report; what it would say is unknown, never zero"
     ),
     SourceState.PAUSED: (
-        "CONNECTED, AND IT IS PAUSED. That is news to report, whatever its numbers say: a number may still "
-        "count what happened before the pause, and what it does not give is unknown, never zero"
+        "CONNECTED, AND IT IS PAUSED. That is news to report, whatever its numbers say. A number it gives "
+        "may be quoted only with the pause, like 'it reports 0; it is paused, so that says nothing about "
+        "demand'; "
+        "what it does not give is unknown, never zero"
     ),
     SourceState.TROUBLED: (
         "CONNECTED, BUT NOT RUNNING AS IT SHOULD (unhealthy, failed, restarting or removed). That is news to "

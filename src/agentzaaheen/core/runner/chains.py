@@ -50,7 +50,7 @@ codes and ids only: never a chain's name, its task or any model text.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -247,6 +247,7 @@ class ResultReviewer(Protocol):
         tainted: bool,
         fix: FixStep | None = None,
         sources: SourceFacts | None = None,
+        brief: str = "",
     ) -> ChainReview | None:
         """The round's kept review (or why none), or ``None`` when that round already had one."""
         ...
@@ -284,6 +285,7 @@ class StepEnd:
     code: str | None = None  # why it did not finish (the run's own code), e.g. "run.needs_a_look"
     declined: bool = False  # it finished by declining the task (outside its job card): the run stops
     sources: SourceFacts | None = None  # what its agent was told it could read; the reviewer reads the same
+    brief: str = field(default="", repr=False)  # the project's brief as its agent read it
 
 
 class ChainRuns:
@@ -612,7 +614,7 @@ class ChainRuns:
         try:
             review = await self._reviewer.review(
                 workspace, chain, end.task.task_id, link.chain_run, tainted=end.customer_side, fix=fix,
-                sources=end.sources,
+                sources=end.sources, brief=end.brief,
             )  # fmt: skip
         except StoreError as exc:  # the result still stands; the log says the review was not kept
             say(self._log, "chain_review_failed", workspace=workspace.slug, run_id=str(link.chain_run),

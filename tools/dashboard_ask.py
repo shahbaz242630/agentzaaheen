@@ -539,6 +539,7 @@ class LaptopAsk:
             code=None if finished else code,
             declined=declined,
             sources=facts,
+            brief=brief,
         )
         await self._chain_after(ended, workspace, answers=report.findings)
         await self._tell(workspace, task, role_id, finished=finished)

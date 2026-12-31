@@ -6,8 +6,10 @@ ADR-049 slice d. A fake door stands in for Claude: no network, no key.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -33,6 +35,7 @@ from agentzaaheen.core.llm_gateway.board_review import (
 from agentzaaheen.core.llm_gateway.model_map import ModelEntry
 from agentzaaheen.core.net import ClaudeReply, NetError, NetErrorCode
 from agentzaaheen.core.sdk import DataClass, ModelLevel
+from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SUMMARY
 from tests.fixtures.name_prints import PRINTER
 
 DEC = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -117,11 +120,25 @@ def test_a_cleared_review_goes_through_the_door_once_capped_and_is_counted_as_bo
     assert reply.cost_micro > 0
     [call] = door.calls
     assert call["system"] == [RULES]
-    assert call["max_tokens"] == MAX_REVIEW_TOKENS == 800
+    assert call["max_tokens"] == MAX_REVIEW_TOKENS
     assert call["effort"] == "low"
     assert call["messages"] == [{"role": "user", "content": "\n\n".join(p.text for p in PARTS)}]
     assert asyncio.run(book.spent(Use.BOARD_REVIEW, "2026-12")) == reply.cost_micro
     assert asyncio.run(book.spent(Use.BOARD_CHAT, "2026-12")) == 0
+
+
+def test_an_answer_stopped_at_the_output_cap_says_so() -> None:
+    cut = replace(REPLY, text='{"verdict": "ready", "summ', stop_reason="max_tokens")
+    for reply, expected in ((cut, True), (REPLY, False)):
+        model, _ = reviewer(FakeDoor(reply))
+        assert asyncio.run(model.ask(RULES, PARTS)).cut_off is expected
+
+
+def test_the_output_cap_leaves_room_to_think_beside_the_longest_answer() -> None:
+    longest = json.dumps(
+        {"verdict": "needs_changes", "summary": "s" * MAX_SUMMARY, "points": ["p" * MAX_POINT] * MAX_POINTS}
+    )
+    assert len(longest) + 1_000 <= MAX_REVIEW_TOKENS  # even at one token a character
 
 
 def test_a_customers_name_or_customer_data_never_goes_to_claude() -> None:

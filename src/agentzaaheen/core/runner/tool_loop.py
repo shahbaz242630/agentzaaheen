@@ -1195,6 +1195,12 @@ _CHECKING = (
     f"or about a named person or company): open the page with {WEB_READ} before you report it, if "
     "calls are left.\n"
 )
+_FOR_READERS = (
+    "A text meant for publishing (a post, an article, an email, a page) is read by people outside: write no "
+    "tag or remark in it about where you looked, such as '(project brief)' or a tool's name. What the text "
+    "about this project says of the product needs no source; every other claim does. If you list your claims "
+    "and where they came from, do it after the text, under a heading of its own.\n"
+)
 # A run that cannot open pages is never told of a tool it does not have: it would ask for it.
 _CHECKING_OWN = (
     "Checking: say only what your tools showed you in this run. What you did not check, call unconfirmed.\n"
@@ -1278,9 +1284,11 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
         "Numbers from your own tools have no link: end each line that has them with the place they came "
-        "from, in brackets, like (GitHub); for revenue, name the payment service itself, like (Stripe). "
+        "from, in brackets, like (GitHub), except inside a text meant for publishing; for revenue, name the "
+        "payment service itself, like (Stripe). "
         "When something changed, give the number it started from and the number it is now, "
         "each with its date, not only a percentage.\n"
+        f"{_FOR_READERS}"
         "When you list plans, prices or options from a page, include every one it shows, or say which you "
         "left out.\n"
         f"{_CHECKING if can_open else _CHECKING_OWN}"

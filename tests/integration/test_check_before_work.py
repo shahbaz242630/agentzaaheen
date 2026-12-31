@@ -74,6 +74,8 @@ SAID = "```answer\ntitle: {}\nsources: none\n{}\n```"
 GAP = SAID.format(
     "No revenue numbers here", "No payment service is connected, so there is no revenue to report."
 )
+HELD = SAID.format("Revenue held", "MRR is USD 100.00 (Stripe).")
+BRIEF = "Teapot keeps recipes on your own phone."  # what the owner approved about the project
 TASK = "Report revenue and usage trends."
 
 
@@ -165,6 +167,7 @@ class Nights:
     def __init__(self, r: Rig, agent: UUID, project: Project, model: ScriptedModel, claude: Claude) -> None:
         self.r, self.agent, self.project, self.model, self.claude = r, agent, project, model, claude
         self.phone: list[tuple[str, str]] = []
+        self.brief = ""  # what the project is, as its owner approved it
         self.switches = Laptop(r)
 
         async def told(title: str, message: str) -> None:
@@ -180,6 +183,7 @@ class Nights:
         self.asking = LaptopAsk(
             self.switches, model, r.library, clock=r.clock, chains=self.switches, reviewer=reviewer,
             agent_reviewer=reviewer, workspace_tools=project.tools(), phone=told,
+            briefs=lambda _slug: self.brief,
         )  # fmt: skip
 
     async def night(self) -> str:
@@ -463,6 +467,23 @@ def test_an_agent_with_no_tool_that_can_answer_may_say_so_without_calling_one(
         assert "call none of them" in model.seen[0][0]["content"]
         assert "Not one of its tools has anything to answer from" in claude.shown[0][2]
         assert (await _review(n)).decision is ResultDecision.ACCEPTED
+
+    rig(test_db, library, use)
+
+
+def test_the_reviewer_reads_the_brief_the_agent_read_in_every_round(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([READ.format("revenue.read"), HELD, READ.format("revenue.read"), HELD])
+
+    async def use(r: Rig) -> None:
+        n = await nights(r, "money", Project(card("stripe")), model, claude := Claude(NEEDS, READY))
+        n.brief = BRIEF
+        await n.night()
+        assert len(claude.shown) == 2
+        block = f"<project_brief>\n{BRIEF}\n</project_brief>"
+        assert all(block in shown[1] for shown in claude.shown)
+        assert block in model.seen[0][0]["content"]
 
     rig(test_db, library, use)
 

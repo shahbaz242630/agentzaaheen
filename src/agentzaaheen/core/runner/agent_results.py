@@ -178,7 +178,7 @@ class AgentResults:
         first = await self._first_task(workspace, end.task)
         done = AgentWorkDone(
             end.task.agent_id, await self._title(workspace, end.task.agent_id), first.task, first.task_id,
-            end.task.task_id, _round(end.task), sources=end.sources,
+            end.task.task_id, _round(end.task), sources=end.sources, brief=end.brief,
         )  # fmt: skip
         if self._reviewer is None:
             await self._to_person(workspace, end, "review.no_model")

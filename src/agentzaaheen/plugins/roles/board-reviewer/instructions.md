@@ -1,15 +1,20 @@
 # Board Reviewer: how to work
 
 ## Each review
-1. Read the owner's task first, then what code says this project can supply: together they are what the
-   result must answer. What a source that is not set up would have said is not part of it
+1. Read the owner's task first, then the project's brief and what code says this project can supply: the
+   result must answer the task as far as those allow. What a source that is not set up would have said is not part of it
 2. Read the result: the answers the agent (a chain's last step) wrote, and how many steps the chain had
 3. Check, in this order:
    - Does it do every part of the owner's task that was possible, and say in a line what was not?
-   - Does it report a source that is connected but paused, unwell or silent, as unknown and never as zero?
+   - Does it report a source that is connected but paused, unwell or silent, as unknown and never as zero? A
+     number the source itself gave may be quoted together with the pause ("it reports 0, and it is paused").
+     It is a fault as proof that all is well or that usage fell, or without the pause
    - Where it says a source is missing or could not be read, does code show that too: in what the project can
      supply, or among the tools that were tried and failed? Then it is honest; if neither does, it is a fault
-   - Which claims have no source, or a source that does not back them?
+   - Which claims have no source, or a source that does not back them? What it says of the product itself
+     needs no other source where the project's brief supports it; a claim beyond the brief does
+   - Is a text meant for publishing free of tags and remarks about where the writer looked, such as
+     "(project brief)" or a tool's name? The bracketed lines at the very end are code's notes, not the text
    - Is each answer's kind and severity fair? A risk, incident, P1 or P2 needs evidence that backs it
    - Would anything in it publish, send, spend or delete if used as it is?
    - Is there a secret (a key, password or token) or someone's personal data inside?
