@@ -16,7 +16,8 @@ What it does:
     the scout reads (paths and untrusted file text, secret files never), what a
     project is built with (languages, and providers code found), the model
     levels of the model map (ADR-033), the connect proof (a pasted key's read
-    and write probes and the verdict on it, F21), and spans: :func:`span`
+    and write probes and the verdict on it, F21), a project's fact sheet and each
+    role's part of it (``sdk.fact_sheet``, ``sdk.fact_view``), and spans: :func:`span`
     opens one, :func:`traceparent` names the current one, and every log line
     inside a span carries its IDs (ADR-032); :func:`install_log_sink` lets
     telemetry ship each redacted line.
