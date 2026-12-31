@@ -25,7 +25,8 @@ export type Tone = z.infer<typeof Tone>;
 export const Metric = z.strictObject({ label: z.string(), value: Value, detail: z.string().nullable() });
 export type Metric = z.infer<typeof Metric>;
 
-export const Entry = z.strictObject({ text: z.string(), tone: Tone, at: time.nullable() });
+// colours: sent only when false: a line to look at that is no open alert and never turns the project's colour.
+export const Entry = z.strictObject({ text: z.string(), tone: Tone, at: time.nullable(), colours: z.boolean().optional() });
 export type Entry = z.infer<typeof Entry>;
 
 // The UI enforces the same two card rules as the API (PRD F1.7), so a stale

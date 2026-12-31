@@ -221,17 +221,21 @@ class LaptopFactSheets:
         self._task = asyncio.create_task(self._run())
 
     async def close(self) -> None:
-        """Stop looking (the dashboard is stopping)."""
+        """Stop looking (the dashboard is stopping). Never raises: other jobs are closed after this one."""
         if self._task is not None:
             self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._task
             self._task = None
 
     async def _run(self) -> None:
-        await self._settle()
+        """Look again and again; nothing unexpected in one look ends it."""
         while True:
-            await self.tick()
+            try:
+                await self._settle()
+                await self.tick()
+            except Exception as exc:  # noqa: BLE001  # said, and looked at again in a few minutes
+                say(self._log, "fact_sheet_job_failed", kind=type(exc).__name__)
             await asyncio.sleep(self._check_every_s)
 
     async def _settle(self) -> None:
@@ -264,6 +268,9 @@ class LaptopFactSheets:
                 await self._clean(control, workspace, archived=True)
         except StoreError as exc:  # tried again with the next look
             say(self._log, "fact_sheets_not_cleaned", code=exc.code.value)
+            return
+        except Exception as exc:  # noqa: BLE001  # the sheets just made still count
+            say(self._log, "fact_sheet_job_failed", kind=type(exc).__name__)
             return
         self._archived_on = today
 

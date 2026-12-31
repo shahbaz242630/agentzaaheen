@@ -127,7 +127,9 @@ def heartbeats_text(report: HeartbeatReport, slugs: tuple[str, ...] | None) -> s
     """Each of this project's checks in a fresh read (``None``: the read holds only its own)."""
     found = {check.slug: check for check in report.checks}
     names = tuple(sorted(found)) if slugs is None else tuple(dict.fromkeys(slugs))
-    if not names:
+    # Checks with no usable name or status: only a read that holds this project's own can say whose they are.
+    down, unread = (report.down_unnamed, report.unread) if slugs is None else (0, 0)
+    if not names and not down and not unread:
         return (
             f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: connected, but no check "
             "belongs to this project, so no job of its own is watched. Say so; it is not the same as fine."
@@ -141,7 +143,12 @@ def heartbeats_text(report: HeartbeatReport, slugs: tuple[str, ...] | None) -> s
         ping = f", last ping {time_text(check.last_ping)}" if check.last_ping is not None else ""
         lines.append(f"- {name}: {_CHECKS[check.status]}{ping}")
     up = sum(1 for name in names if name in found and found[name].status is CheckStatus.UP)
-    head = f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: {up} of {len(names)} checks up."
+    head = f"{_WHAT[HEALTHCHECKS_READ]}, read {time_text(report.fetched_at)}: {up} of "
+    head += f"{len(names) + down + unread} checks up."
+    if down:
+        lines.append(f"- {down} {'check' if down == 1 else 'checks'} with a name this code cannot use: DOWN")
+    if unread:
+        lines.append(f"- {unread} {'check' if unread == 1 else 'checks'} could not be read: state unknown")
     return "\n".join((head, *lines))
 
 

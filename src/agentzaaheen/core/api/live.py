@@ -256,17 +256,28 @@ def _failed_before_today(payments: Sequence[Payment], read_at: datetime) -> str:
     return f" ({earlier} of them by the end of {(today - timedelta(days=1)).isoformat()})"
 
 
-def _heartbeat_lines(statuses: Sequence[CheckStatus]) -> tuple[Entry, ...]:
-    """What is wrong, or that nothing is; nothing for checks that never reported."""
+def _heartbeat_lines(statuses: Sequence[CheckStatus], unread: int) -> tuple[Entry, ...]:
+    """What is wrong, or that nothing is; no word that all is up while a check never reported or is unread.
+
+    Late inside the allowed time is fine, as the Monitoring agent has it: said, and nothing to look at.
+    """
     down, late = statuses.count(CheckStatus.DOWN), statuses.count(CheckStatus.GRACE)
     lines: list[Entry] = []
     if down:
-        words = "check is down: what it watches" if down == 1 else "checks are down: what they watch"
-        lines.append(Entry(text=f"{down} {words} did not report in time", tone=Tone.ALERT))
+        who, they = ("check is", "it") if down == 1 else ("checks are", "they")
+        text = f"{down} {who} down: {they} did not report in time, or {they} reported a failure"
+        lines.append(Entry(text=text, tone=Tone.ALERT))
+    if unread:
+        text = f"{unread} {'check' if unread == 1 else 'checks'} could not be read"
+        lines.append(Entry(text=text, tone=Tone.WARN))
     if late:
-        lines.append(Entry(text=f"{late} {'check is' if late == 1 else 'checks are'} late", tone=Tone.WARN))
-    if set(statuses) - {CheckStatus.PAUSED} == {CheckStatus.UP}:
-        lines.append(Entry(text="Every check that is not paused is up", tone=Tone.OK))
+        who, their = ("check is", "its") if late == 1 else ("checks are", "their")
+        text = f"{late} {who} late, still inside {their} allowed time"
+        lines.append(Entry(text=text, tone=Tone.INFO))
+    working = set(statuses) - {CheckStatus.PAUSED}
+    if not unread and CheckStatus.UP in working and working <= {CheckStatus.UP, CheckStatus.GRACE}:
+        or_late = ", or late inside its allowed time" if late else ""
+        lines.append(Entry(text=f"Every check that is not paused is up{or_late}", tone=Tone.OK))
     return tuple(lines)
 
 
@@ -278,8 +289,8 @@ def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetim
         gone = NotKnown(reason=f"freshness.{fresh.value}")
         numbers = tuple(Metric(label=label, value=gone) for label in _HEARTBEAT_LABELS)
     else:
-        lines = _heartbeat_lines([check.status for check in report.checks])
-        statuses = [check.status for check in report.checks]
+        statuses = [*(check.status for check in report.checks), *[CheckStatus.DOWN] * report.down_unnamed]
+        lines = _heartbeat_lines(statuses, report.unread)
         numbers = (
             Metric(label=_HEARTBEAT_LABELS[0], value=Count(value=statuses.count(CheckStatus.UP))),
             Metric(label=_HEARTBEAT_LABELS[1], value=Count(value=statuses.count(CheckStatus.DOWN))),

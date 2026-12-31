@@ -179,7 +179,9 @@ async def _started(  # noqa: PLR0913, PLR0917  # where to look, when, and for ho
     start = first_checkpoint(repo, tip, now, kept, wanted or ())
     if found is None:
         return start
-    return start.model_copy(update={"found": dict(found.found), "capped": found.capped})
+    return start.model_copy(
+        update={"found": dict(found.found), "capped": found.capped, "unsettled": bool(found.unread)}
+    )
 
 
 def _still(kept: Checkpoint, now: datetime) -> Checkpoint:

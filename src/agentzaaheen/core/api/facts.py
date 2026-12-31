@@ -95,11 +95,16 @@ def _project_line(project: ProjectSummary) -> str:
 def _open_alerts(cards: Sequence[Card]) -> list[str]:
     """The page's "Open alerts" list: every card entry marked alert or needs-a-look, with its card.
 
+    A line that never turns the project's colour (failed payments) is on its card only.
+
     Said once, counted, so "how many alerts are open?" is answered from the same list the person sees
     (the small model guessed from scattered entries and the escalation count before, 17 Dec).
     """
     open_ = [
-        f"  - {card.title}: {entry.text}" for card in cards for entry in card.entries if entry.tone in _ALERT
+        f"  - {card.title}: {entry.text}"
+        for card in cards
+        for entry in card.entries
+        if entry.tone in _ALERT and entry.colours
     ]
     return [f"Open alerts (as the page lists them): {len(open_) or 'none'}", *open_]
 

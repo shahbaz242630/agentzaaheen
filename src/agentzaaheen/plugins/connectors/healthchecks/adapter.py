@@ -6,9 +6,10 @@ belong to which workspace (``core.sdk.shared``: an assignment, then a tag, then 
 workspace only its own; the checks that belong to none are listed for the owner. For that, each check's
 ``unique_key``, ``name`` and ``tags`` are read **in memory only**: never stored, never logged.
 
-Only each check's slug, status and last ping reach the card. A check with no slug, or a status this code
-does not know, is left out of the card: the Monitoring agent then says the check it expected is missing,
-so nothing is ever counted as fine that was not read as fine.
+Only each check's slug, status and last ping reach the card. A check with no slug this code can use, or a
+status it does not know, is not listed but counted: as down when Healthchecks says it is down, else as not
+read. So nothing is ever counted as fine that was not read as fine, and the Monitoring agent says that the
+check it expected is missing.
 """
 
 from __future__ import annotations
@@ -43,10 +44,11 @@ _STATUSES = {status.value: status for status in CheckStatus}
 
 @dataclass(frozen=True)
 class ReadCheck:
-    """One check as read: its card line and its matching item (either may be ``None``)."""
+    """One check as read: its card line and its matching item (either may be ``None``), and its status."""
 
     card: HeartbeatCheck | None
     item: SharedItem | None
+    status: CheckStatus | None = None
 
 
 class HealthchecksSource:
@@ -73,14 +75,16 @@ class HealthchecksSource:
             raise SourceError(SourceErrorCode.BAD_RESPONSE, "the answer has no list of checks")
         if len(raw) > MAX_CHECKS:
             raise SourceError(SourceErrorCode.TOO_MUCH_DATA, "more checks than one project should have")
-        return tuple(_read(item) for item in raw if isinstance(item, dict))
+        return tuple(_read(item) if isinstance(item, dict) else ReadCheck(None, None) for item in raw)
 
     async def fetch(self, *, now: datetime) -> HeartbeatReport:
         """Every check (only those with the tag, if one was given), as of ``now``."""
         read = await self.read_all()
         if self._tag is not None:
             want = self._tag.casefold()
-            read = tuple(r for r in read if r.item and want in {t.casefold() for t in r.item.tags})
+            tagged = [r for r in read if r.item and want in {t.casefold() for t in r.item.tags}]
+            # One whose tags cannot be read could carry it: counted as not read.
+            read = (*tagged, *(ReadCheck(None, None) for r in read if r.item is None))
         return report(read, None, now)
 
     async def shared(self, *, now: datetime) -> SharedRead:
@@ -91,18 +95,30 @@ class HealthchecksSource:
 
 
 def report(read: Sequence[ReadCheck], keys: frozenset[str] | None, now: datetime) -> HeartbeatReport:
-    """The card's report: every check read (``keys`` None), or only the checks with those keys."""
-    checks = tuple(
-        r.card
-        for r in read
-        if r.card is not None and (keys is None or (r.item is not None and r.item.key in keys))
-    )
-    return HeartbeatReport(checks=checks, fetched_at=now)
+    """The card's report: every check read (``keys`` None), or only the checks with those keys.
+
+    A check with no key of its own could be anyone's: with ``keys``, each workspace hears that one could not
+    be read, whatever its status, and none is told that it is its own.
+    """
+    checks: list[HeartbeatCheck] = []
+    down = unread = 0
+    for one in read:
+        if keys is not None and one.item is None:
+            unread += 1
+        elif keys is not None and one.item is not None and one.item.key not in keys:
+            continue
+        elif one.card is not None:
+            checks.append(one.card)
+        elif one.status is CheckStatus.DOWN:
+            down += 1
+        else:
+            unread += 1
+    return HeartbeatReport(checks=tuple(checks), down_unnamed=down, unread=unread, fetched_at=now)
 
 
 def _read(item: dict[str, object]) -> ReadCheck:
     status = _STATUSES.get(str(item.get("status")))
-    return ReadCheck(card=_card(item, status), item=_item(item, status))
+    return ReadCheck(card=_card(item, status), item=_item(item, status), status=status)
 
 
 def _card(item: dict[str, object], status: CheckStatus | None) -> HeartbeatCheck | None:

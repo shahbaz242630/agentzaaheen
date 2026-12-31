@@ -305,9 +305,9 @@ UP, DOWN, LATE, NEW, PAUSED = (
 @pytest.mark.parametrize(
     ("statuses", "lines"),
     [
-        ((UP, DOWN, DOWN), [("2 checks are down: what they watch did not report in time", Tone.ALERT)]),
-        ((UP, DOWN, LATE), [("1 check is down: what it watches did not report in time", Tone.ALERT),
-                            ("1 check is late", Tone.WARN)]),
+        ((UP, DOWN, LATE),
+         [("1 check is down: it did not report in time, or it reported a failure", Tone.ALERT),
+          ("1 check is late, still inside its allowed time", Tone.INFO)]),
         ((UP, UP, PAUSED), [("Every check that is not paused is up", Tone.OK)]),
         ((UP, NEW), []),  # one never reported: not fine, and not an alarm
         ((PAUSED,), []),
@@ -352,7 +352,7 @@ def test_6_on_the_first_of_the_month_there_is_no_earlier_count() -> None:
     [
         ((shop(failed=3),), Health.OK),  # ordinary where people subscribe
         ((shop(failed=3, disputes=1),), Health.WARN),  # a dispute has a deadline
-        ((shop(failed=3), beats(UP, LATE)), Health.WARN),
+        ((shop(failed=3), beats(UP, LATE)), Health.OK),  # late inside its time is fine
         ((shop(failed=3), beats(UP, DOWN)), Health.ALERT),  # a job that stopped reporting
     ],
 )
@@ -384,10 +384,6 @@ def test_6_no_daily_summary_says_all_fine_beside_failed_payments() -> None:
 
     assert day(shop(failed=1)) == ("1 thing to look at.", "1 flagged")
     assert day(shop()) == ("All fine.", "all fine")
-
-
-def test_6_which_lines_colour_is_not_sent_to_the_page() -> None:
-    assert set(shop(failed=1).model_dump()["entries"][0]) == {"text", "tone", "at"}
 
 
 @pytest.mark.parametrize("role_tools", [{"healthchecks.read"}, {"email.read"}, {"supabase.read"}])

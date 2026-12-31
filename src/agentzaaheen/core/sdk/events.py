@@ -2371,6 +2371,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="The other projects' sheets are made as usual, and this one is tried again, each time after a "
         "longer wait. If it keeps happening, tell Claude.",
     ),
+    "fact_sheet_job_failed": LogEvent(
+        "warning",
+        what="The fact sheet job could not finish this look.",
+        why="It stopped with an unexpected {kind} error.",
+        next="It looks again in a few minutes. If it keeps happening, tell Claude.",
+    ),
     "fact_sheet_row_odd": LogEvent(
         "warning",
         what="The job card of the role {role} asks for a fact sheet in words we do not know ({count} odd).",

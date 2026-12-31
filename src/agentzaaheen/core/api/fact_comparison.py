@@ -209,19 +209,17 @@ class Comparison:
                 "longer in the repository, and what it held was not kept."
             )
             return _Told([self._say("files", says, weight=0, reason=SheetReason.HISTORY_GONE)])
-        return _Told(self._file_facts(found, wanted, len(now), since))
+        return _Told(await asyncio.to_thread(self._file_facts, found, wanted, len(now), since))
 
     def _file_facts(self, found: Moves, wanted: Sequence[str], total: int, since: str) -> list[Fact]:
-        rows: list[tuple[str, str, str, tuple[Quote, ...]]] = []  # by its earlier name, its name now, ...
-        for new, old in found.renamed:
-            both = (self._quote(QuoteKind.FILE, new), self._quote(QuoteKind.OLD_FILE, old))
-            rows.append((old, new, "was renamed or moved", both))
+        # Its earlier name, its name now, what happened. Quotes are made only for the rows that are listed.
+        rows = [(old, new, "was renamed or moved") for new, old in found.renamed]
         for paths, words in (
             (found.added, "was added"),
             (found.removed, "is no longer in the repository"),
             (found.changed, "was changed"),
         ):
-            rows += [(path, path, words, (self._quote(QuoteKind.FILE, path),)) for path in paths]
+            rows += [(path, path, words) for path in paths]
         if not rows:
             says = (
                 f"No product document, page or content file was added, changed or removed since {since}: all "
@@ -229,11 +227,14 @@ class Comparison:
             )
             return [self._say("files", says, weight=2)]
         facts = []
-        for before, path, words, quotes in rows[:MAX_FILES]:
+        for before, path, words in rows[:MAX_FILES]:
+            quotes = [self._quote(QuoteKind.FILE, path)]
+            if before != path:
+                quotes.append(self._quote(QuoteKind.OLD_FILE, before))
             kind = kind_of(path, wanted) or "document"
             name = file_fact_id(before).removeprefix("changes.")
             facts.append(self._say(name, f"A {_KIND_WORDS[kind]} {words}.", *quotes))
-        kinds = _kinds(kind_of(path, wanted) for _, path, _, _ in rows[MAX_FILES:])
+        kinds = _kinds(kind_of(path, wanted) for _, path, _ in rows[MAX_FILES:])
         left = len(rows) - MAX_FILES
         if left > 0:
             facts.append(self._say("more.files", f"{many(left, 'more changed file')} not listed: {kinds}."))
@@ -244,33 +245,42 @@ class Comparison:
     async def _services(self) -> _Told:
         mark = self._base.services
         every = await self._diff(mark.commit)
-        if every is not None and not await asyncio.to_thread(may_tell, every):
+        settled = not self._base.unsettled
+        if every is not None and settled and not await asyncio.to_thread(may_tell, every):
             since = time_text(mark.checked_at)
             says = f"Our rules find the same outside services as at {since}: no file they look at changed."
             return _Told([self._say("services", says, weight=2)])
         now = await self._source.services(self._tip.commit)
         before = await self._services_before(gone=every is None)
         if before is None:
-            self._kept |= {"found": dict(now.found), "capped": now.capped, "rules": RULES}
+            self._kept |= {"found": dict(now.found), "capped": now.capped, "rules": RULES,
+                           "unsettled": bool(now.unread)}  # fmt: skip
             says = (
                 "Whether the code uses other services now is not known: the commit checked before is no "
                 "longer in the repository, and what was found in it was not kept."
             )
             return _Told([self._say("services", says, reason=SheetReason.HISTORY_GONE)])
         touched = None if every is None else every.touched
-        capped = now.capped or before.capped
 
-        def certain(shown_by: Sequence[str]) -> bool:
-            """Whether the difference is in the code, not in which files were read this time."""
+        def certain(shown_by: Sequence[str], *, whole: bool) -> bool:
+            """Whether the difference is in the code, not in which files were read.
+
+            ``whole``: the read that did not find it looked at every file that could tell.
+            """
             if now.unread & set(shown_by):  # it was not given this time: that is not "gone"
                 return False
-            return not capped or (touched is not None and all(_touched(p, touched) for p in shown_by))
+            return whole or (touched is not None and all(_touched(p, touched) for p in shown_by))
 
         new = [one for one in _NAMES if one in now.found and one not in before.found]
         lost = [one for one in _NAMES if one in before.found and one not in now.found]
-        doubtful = [one for one in new if not certain(now.found[one])]
-        kept_on = [one for one in lost if not certain(before.found[one])]
+        doubtful = [one for one in new if not certain(now.found[one], whole=not before.capped)]
+        kept_on = [one for one in lost if not certain(before.found[one], whole=not now.capped)]
+        # A doubt stays until a read of every file that could tell: till then nothing is "the same".
+        shows = {path for found in (now.found, before.found) for paths in found.values() for path in paths}
+        doubt = bool(doubtful or kept_on or now.unread & shows)
+        unsettled = now.capped and (doubt or self._base.unsettled)
         self._kept |= {
+            "unsettled": unsettled,
             "found": dict(now.found) | {one: before.found[one] for one in kept_on},
             "capped": now.capped,
             "rules": RULES,
@@ -291,7 +301,7 @@ class Comparison:
             for one in lost
             if one not in kept_on
         ]
-        return _Told([*facts, *self._services_rest(facts, [*doubtful, *kept_on], now, capped=capped)])
+        return _Told([*facts, *self._services_rest(facts, [*doubtful, *kept_on], now, unsettled=unsettled)])
 
     async def _services_before(self, *, gone: bool) -> ServicesRead | None:
         """What our rules of today found at the last check: kept, or read again at that commit."""
@@ -301,20 +311,26 @@ class Comparison:
         return None if gone else await self._source.services(base.services.commit)
 
     def _services_rest(
-        self, facts: Sequence[Fact], doubtful: Sequence[str], now: ServicesRead, *, capped: bool
+        self, facts: Sequence[Fact], doubtful: Sequence[str], now: ServicesRead, *, unsettled: bool
     ) -> list[Fact]:
         """What can be said of all the other services: how much was read, or that it is not known."""
         looked = f"our rules read {many(now.read, 'file')}"
         if doubtful:
             says = (
                 f"Whether the code uses {many(len(doubtful), 'more service')} or fewer now is not known: "
-                f"{looked}, there are more that could tell, and they are not the same ones as before."
+                f"{looked}, and not every file that could tell was read both times."
             )
             return [self._say("services", says, reason=SheetReason.TOO_MANY)]
+        if unsettled:
+            says = (
+                f"Whether the code uses other services now is not known: {looked}, and a file that could "
+                "tell was not read, now or at an earlier check."
+            )
+            return [self._say("services", says, reason=SheetReason.PARTLY_READ)]
         if facts:
             return []
         since = time_text(self._base.services.checked_at)
-        more = ", and there are more that could tell" if capped else ""
+        more = ", and there are more that could tell" if now.capped or self._base.capped else ""
         says = f"The outside services found in the code are the same as at {since}: {looked}{more}."
         return [self._say("services", says, weight=2)]
 

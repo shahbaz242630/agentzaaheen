@@ -58,6 +58,8 @@ class Checkpoint(_Kept):
         None  # the services at ``services``, by the files that show them
     )
     capped: bool = False  # more files could tell of a service than were read
+    # What was found then is in doubt until a read of every file that could tell.
+    unsettled: bool = False
     rules: str = RULES
 
     @property

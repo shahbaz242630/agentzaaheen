@@ -78,14 +78,14 @@ class Entry(_View):
     """One line in a card's list, e.g. an escalation or something an agent did.
 
     ``colours``: whether the line may turn its project's colour. Not for one that needs a look and is part
-    of any ordinary week (a failed payment): a project that is always amber is one nobody looks at. It is
-    for the server's own rules only and never sent.
+    of any ordinary week (a failed payment): a project that is always amber is one nobody looks at. Such a
+    line is no open alert either. It is sent only when it is false.
     """
 
     text: str = Field(min_length=1, max_length=160)
     tone: Tone = Tone.INFO
     at: datetime | None = None
-    colours: bool = Field(default=True, exclude=True)
+    colours: bool = Field(default=True, exclude_if=bool)
 
 
 class Card(_View):
