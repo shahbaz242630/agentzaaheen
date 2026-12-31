@@ -148,12 +148,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
-from agentzaaheen.core.policy.data_sources import SourceFacts
+from agentzaaheen.core.policy.data_sources import SourceFacts, failed_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner import number_sources
@@ -269,11 +270,15 @@ NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite 
 MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 NOTHING_READ = "It used none of its tools in this run, so nothing it says was checked."
+CANNOT_READ = (
+    "Not one of its tools has anything to answer from in this project, so nothing it says was checked."
+)
 CHOOSE_TOPIC = (
     "Nobody is there to name a topic: your own schedule started this run and the task is your standing job. "
     "Choose the most useful piece of it yourself, from what the project is, what your tools show and what "
     "your earlier findings have not covered. Use a tool first, then give the whole answer."
 )
+NO_FAILURES: Mapping[str, str] = MappingProxyType({})
 MAX_PROJECT_CHARS = 80  # the project's name in the prompt
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
@@ -1223,6 +1228,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     ``sources``: what its data tools can answer here, worked out by code (:mod:`.data_sources`' fixed words).
     """
     can_open = any(t.name == WEB_READ for t in tools)
+    unable = sources is not None and sources.unable  # it has no tool to look with: not told to use one
     about = brief_text(brief)
     about = f"{about}\n\n" if about else ""
     system = (
@@ -1243,7 +1249,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         f"{handed_text(handed)}"
         f"{sent_back_text(handed)}"
         f"{'' if sources is None else sources.for_agent()}"
-        f"{'## This run' + chr(10) + CHOOSE_TOPIC + chr(10) + chr(10) if scheduled else ''}"
+        f"{'## This run' + chr(10) + CHOOSE_TOPIC + chr(10) + chr(10) if scheduled and not unable else ''}"
         "## How to reply\n"
         "Each reply is exactly one fenced block. To use a tool:\n"
         "```tool\nname: <one tool name from the list>\nargs: <one JSON object>\n```\n"
@@ -1338,7 +1344,7 @@ class ToolLoopWork:
         """The same task with ``tools``: the runner gives those its role's frozen job card names (F15)."""
         return replace(self, tools=tools)
 
-    async def run(self, ticket: RunTicket) -> AgentResult:
+    async def run(self, ticket: RunTicket) -> AgentResult:  # noqa: PLR0915  # one loop, read top to bottom
         """Ask, call through the door, ask again; the checked answer's findings (or its one declined task)."""
         if ticket.model is None:
             raise AgentFailedError("loop.no_model")
@@ -1364,6 +1370,7 @@ class ToolLoopWork:
         seen = ""
         called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
+        failed: dict[str, str] = {}  # the tools whose source failed in this run, each with its first code
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
         covers: list[DayCover] = []  # which days each day-by-day answer had numbers for
         prices = SourcePrices()  # the amounts each page showed: a price's source number is checked
@@ -1409,12 +1416,14 @@ class ToolLoopWork:
                     continue
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
-                    covers=covers, called=called,
+                    covers=covers, called=called, failed=failed,
                 )  # fmt: skip
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
             called.append(step.tool)
+            if said.failed is not None:
+                failed.setdefault(step.tool, said.failed)
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
@@ -1456,7 +1465,7 @@ class ToolLoopWork:
             asked.add("topic")
             return CHOOSE_TOPIC
         said = "\n".join(a.body for a in step.findings)
-        idle = bool(tools) and not called and (self.only_new or self.untrusted_input)
+        idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         numbers = number_sources.faults([a.body for a in step.findings], read)
@@ -1474,6 +1483,10 @@ class ToolLoopWork:
                 asked.add(name)
                 return words
         return ""
+
+    def _unable(self) -> bool:
+        """Whether code knows that not one of its tools has anything to answer from in its project."""
+        return self.sources is not None and self.sources.unable
 
     def _team_left_out(self, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> bool:
         """Whether the task asks what the team found and the run, which could look, did not."""
@@ -1507,6 +1520,7 @@ class ToolLoopWork:
         about: Sequence[str] = (),
         covers: Sequence[DayCover] = (),
         called: Sequence[str] = (),
+        failed: Mapping[str, str] | None = None,
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1541,7 +1555,8 @@ class ToolLoopWork:
                 for a in answers
             )
             if tools and not called:
-                answers = tuple(replace(a, notes=(*a.notes, NOTHING_READ)) for a in answers)
+                unread = CANNOT_READ if self._unable() else NOTHING_READ
+                answers = tuple(replace(a, notes=(*a.notes, unread)) for a in answers)
             answers = tuple(
                 replace(a, notes=(*a.notes, not_called_note(names)))
                 if (names := named_uncalled(a.body, tools, called))
@@ -1555,7 +1570,7 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
-        found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
+        found = tuple(self._finding(ticket, a, read, frozenset(opened), failed or {}) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
     def _finding(
@@ -1564,14 +1579,18 @@ class ToolLoopWork:
         answer: Answer,
         read: Sequence[str] = (),
         opened: frozenset[str] = frozenset(),
+        failed: Mapping[str, str] = NO_FAILURES,
     ) -> FindingDraft:
         # The links first, in their [n] order (the shape check renumbered them), then the run and tools.
         evidence = [Evidence(url=s) for s in answer.sources[:MAX_SOURCES]]
         evidence.append(Evidence(metric_id=f"agent_run:{ticket.run_id}"))
         tools = list(dict.fromkeys(read))[:MAX_TOOL_EVIDENCE]  # each tool once, e.g. github.read
         evidence += [Evidence(metric_id=f"tool:{name}") for name in tools]
+        evidence += [Evidence(metric_id=failed_mark(name, code)) for name, code in failed.items()]
         body = answer.body
         notes = list(answer.notes)
+        if failed:
+            notes.append(f"In this run it tried {', '.join(failed)}, which could not read all of its source.")
         weak = unchecked_strong(body, answer.sources, opened)
         if weak:
             notes.append(

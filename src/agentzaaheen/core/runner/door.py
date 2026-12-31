@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -37,6 +37,7 @@ from pydantic import ValidationError
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.policy import (
     AgentPolicy,
+    DenyReason,
     Effect,
     ProjectPolicy,
     RunState,
@@ -47,6 +48,7 @@ from agentzaaheen.core.policy import (
     load_kill_switches,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import Drafter
+from agentzaaheen.core.policy.data_sources import PartlyRead
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
@@ -81,6 +83,9 @@ class ToolAnswer:
     text: str = ""
     reason: str | None = None
     proposal_id: UUID | None = None
+    # Why its source could not be read, or not all of it (a fixed code), also beside an answer that says so.
+    # None for a call refused for how it was asked: that says nothing about the source.
+    failed: str | None = None
 
 
 class DoorChecks:
@@ -213,7 +218,8 @@ class ToolDoor:
         if not decision.allowed or spec is None:
             reason = decision.reason.value if decision.reason is not None else "door.refused"
             say(self._log, "tool_call_refused", tool=call.tool, reason=reason)
-            return ToolAnswer(allowed=False, reason=reason)
+            closed = decision.reason is DenyReason.SPLIT_RUN_REQUIRED  # by what the run had read before
+            return ToolAnswer(allowed=False, reason=reason, failed=reason if closed else None)
         if decision.effect is Effect.EXECUTE:
             return await self._run(call, spec)
         return await self._propose(call, spec, tainted=decision.proposal_tainted)
@@ -221,15 +227,18 @@ class ToolDoor:
     async def _run(self, call: ToolCall, spec: ToolSpec) -> ToolAnswer:
         run = self._runs.get(spec.name)
         if run is None:
-            return await self._said(spec.name, "door.no_runner")
+            return replace(await self._said(spec.name, "door.no_runner"), failed="door.no_runner")
         try:
-            text = (await run(call.args, call.target))[:MAX_ANSWER_CHARS]
+            said = await run(call.args, call.target)
         except SourceError as exc:
-            return await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
+            refused = await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
+            return replace(refused, failed=exc.reason_code)
+        text = said[:MAX_ANSWER_CHARS]
         self._state = self._state.after_result(spec, tokens=len(text) // 4)
         say(self._log, "tool_call_answered", tool=spec.name, chars=len(text))
         shown = text if spec.result_trust is Trust.TRUSTED else wrapped(f"tool:{spec.name}", text)
-        return ToolAnswer(allowed=True, text=shown)
+        failed = said.code if isinstance(said, PartlyRead) else None
+        return ToolAnswer(allowed=True, text=shown, failed=failed)
 
     async def _propose(self, call: ToolCall, spec: ToolSpec, *, tainted: bool) -> ToolAnswer:
         target = call.target

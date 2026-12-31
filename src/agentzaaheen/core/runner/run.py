@@ -302,9 +302,11 @@ class Runner:
             return SourceFacts()
         card = pack.files.get("ROLE.md", "")
         found = await self._workspace_found(workspace_id)
+        # A run is handed the workspace's own read tools too (its folders), whatever its card names.
+        named = tools_of(card) | {n for n, spec in found.specs.items() if spec.level is ToolLevel.READ}
         states = {
             name: self._stands(name, found)
-            for name in sorted(tools_of(card))
+            for name in sorted(named)
             if (spec := self._tools.get(name)) is None or spec.level is ToolLevel.READ
         }
         return SourceFacts(states, needs_of(card), custom=await self._has_custom(workspace_id, agent_id))

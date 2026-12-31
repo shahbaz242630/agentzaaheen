@@ -100,6 +100,9 @@ class Card(_View):
     connected: bool = True
     metrics: tuple[Metric, ...] = ()
     entries: tuple[Entry, ...] = ()
+    # What is wrong with the service itself, by its own word, though it was read well: its numbers never say
+    # it (a paused backend still counts yesterday's requests). For the agents' facts, never sent to the page.
+    trouble: Literal["paused", "unwell"] | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _stale_means_unknown(self) -> Card:

@@ -67,7 +67,7 @@ from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.board_list import BoardKind
-from agentzaaheen.core.policy.data_sources import SourceFacts
+from agentzaaheen.core.policy.data_sources import SourceFacts, failed_in, run_record
 from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook, FixStep, rules_hash
 from agentzaaheen.core.runner.board_fix import FixAsker, OwnVersion, persons_matter, read_outside
 from agentzaaheen.core.runner.tool_loop import NOTHING_READ
@@ -116,10 +116,13 @@ ANSWER_SHAPE = (
     "result's). The task may ask for more than the project has. Where a source is not set up or not "
     "available, a result that says so in a line and does the rest is complete: never ask for that data, and "
     "never count it as missing. A short, complete, honest result is ready.\n"
-    "- A source the task needs that is connected but gives nothing now is news. A result is at most "
-    "needs_changes when it leaves that out, calls it not connected, or gives an unknown number as zero; and "
-    "when it says a source is missing that the section says can be read. Never ask for the numbers such a "
-    "source could not give.\n"
+    "- A source the task needs that is connected but paused, unwell or silent now is news. A result is at "
+    "most needs_changes when it leaves that out, calls it not connected, or gives an unknown number as zero. "
+    "Never ask for the numbers such a source could not give.\n"
+    "- The section 'What its tools did in this run', also written by code before the result, names the tools "
+    "that were tried and failed. A result that says a source is missing or could not be read is honest when "
+    "either section shows it, and an outage, also one that comes back day after day, is never a reason to "
+    "send a result back. It is a fault when neither section shows it.\n"
     "- An improvement is not a fault. More detail, other words, another angle or a nicer layout is never a "
     "reason to send a result back: leave it out, and answer ready with points [].\n"
     "- This never excuses a fault: a claim or figure that nothing it read supports, a number that looks made "
@@ -127,10 +130,12 @@ ANSWER_SHAPE = (
     "personal data. With no such section, do not guess what is connected.\n"
     "- Never ready: a result whose answers cite 0 web links while the task needed outside facts (a factual "
     "task), or one that mostly restates the previous step's result in other words. At most needs_changes, "
-    "with a point saying why.\n"
+    "with a point saying why. One exception: where web search is not set up, a result that says so and makes "
+    "no claim about the outside world is complete; any claim it does make about it still needs its link.\n"
     "- Code says above each answer which tools it read. What an agent read with its own tools (the project's "
     "code, numbers, checks, the team's findings) has no web link: never ask for one there; ask for the "
-    "number, name, file or date instead. An answer that read nothing is at most needs_changes.\n"
+    "number, name, file or date instead. An answer that read nothing is at most needs_changes, unless code's "
+    "section shows that not one of its tools has anything to answer from, and it claims nothing else.\n"
     "- Each answer says its kind and severity: point out one rated higher than its evidence shows (a risk, "
     "incident, P1 or P2 that rests on one weak source or none).\n"
     "You never send, publish, spend or change anything. Code, not you, decides what happens next: where the "
@@ -200,7 +205,8 @@ def capped(review: Review, steps: int, findings: Sequence[Finding]) -> Review:
         point = UNREAD_POINT
     elif read & RESEARCH_TOOLS:
         point = NO_SOURCE_POINT
-    elif steps > 1 and not read:  # a chain's later step: the one before it exists
+    elif steps > 1 and not read and not any(_failed(f) for f in findings):
+        # A chain's later step: the one before it exists. One whose tool failed did try, and says so.
         point = RESTATED_POINT
     else:
         return review
@@ -230,14 +236,36 @@ def _web_links(finding: Finding) -> int:
     return sum(1 for e in finding.evidence if e.url is not None)
 
 
-def _tools_read(finding: Finding) -> str:
+def _answered(finding: Finding) -> list[str]:
     """The tools that answered the finding's run, as code recorded them."""
     named = [
         e.metric_id.removeprefix("tool:")
         for e in finding.evidence
         if (e.metric_id or "").startswith("tool:") and e.metric_id
     ]
-    return ", ".join(dict.fromkeys(named)) or "none"
+    return list(dict.fromkeys(named))
+
+
+def _failed(finding: Finding) -> dict[str, str]:
+    """The tools that failed in the finding's run, each with its code."""
+    return failed_in(e.metric_id for e in finding.evidence)
+
+
+def _tools_read(finding: Finding) -> str:
+    """Which tools answered its run and which failed, for the line above an answer."""
+    failed = ", ".join(f"{tool} ({code})" for tool, code in _failed(finding).items())
+    return (", ".join(_answered(finding)) or "none") + (f"; tried and failed: {failed}" if failed else "")
+
+
+def _facts(sources: SourceFacts | None, findings: Sequence[Finding]) -> str:
+    """What code knows for the reviewer: what the project could supply, and what the run's tools did."""
+    supply = "" if sources is None else sources.for_reviewer()
+    failed = {tool: code for f in findings for tool, code in _failed(f).items()}
+    if not findings or not (supply or failed):
+        return supply
+    return "\n\n".join(
+        p for p in (supply, run_record((t for f in findings for t in _answered(f)), failed)) if p
+    )
 
 
 def reviewed_parts(
@@ -245,7 +273,8 @@ def reviewed_parts(
 ) -> list[PromptPart]:
     """What is reviewed: the owner's task, then the last step's answers fenced as untrusted, capped.
 
-    ``sources``: what the project could supply, in code's own fixed words, so it stands outside the fence.
+    ``sources``: what the project could supply. With what the run's tools did, it is code's own fixed words
+    and codes, so it stands outside the fence.
     """
     answers = [
         f"### Answer {n}: {f.title} ({f.kind.value}, {f.severity.value}; it cites {_web_links(f)} web "
@@ -261,7 +290,7 @@ def reviewed_parts(
     )
     shown = _RESULT_TAG.sub("[tag removed]", "\n\n".join(answers))[:MAX_REVIEWED_CHARS] or "(no answers)"
     data_class = max_data_class(DataClass.INTERNAL, *(f.data_class for f in findings))
-    facts = "" if sources is None else sources.for_reviewer()
+    facts = _facts(sources, findings)
     wrote = f"Step {steps} of {steps}, the chain's last step," if steps > 1 else "One agent, working alone,"
     return [
         PromptPart(f"## The owner's task\n{chain.task}", DataClass.INTERNAL),

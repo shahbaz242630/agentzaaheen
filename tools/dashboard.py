@@ -139,7 +139,7 @@ from agentzaaheen.core.api.agent_chains import DashboardChains
 from agentzaaheen.core.api.agent_schedules import DashboardAgentSchedules
 from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
-from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads, History
+from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, AtStart, ConnectorReads, History
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
@@ -1058,6 +1058,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
         if switches is not None
         else None,
+        at_start=read_at_start(
+            wired, directory, _repos_of(switches, repos), github=bool(ns.github_token_env)
+        ),
     )
     # ... its revenue, from whichever payment services its project connected
     payment_reads = PaymentReads(
@@ -2064,6 +2067,30 @@ def _summary_history(switches: LaptopSwitches) -> History:
         return await (await switches.summary_control()).recent(workspace, until=until, days=days)
 
     return recent
+
+
+def read_at_start(
+    wired: Mapping[str, tuple[str, tuple[str, ...]]],
+    directory: WorkspaceDirectory,
+    repos: Repos,
+    *,
+    github: bool,
+) -> AtStart:
+    """Which connectors a workspace is read with from this start's flags and lists, without a connection.
+
+    Supabase and uptime for the projects on their lists (also where a list names an address no project has
+    now: whose it was is not known); with a GitHub key given at start (``github``), every project with a
+    repository, also one added since.
+    """
+
+    async def of(workspace: WorkspaceRow) -> frozenset[str]:
+        def mine(project: str) -> bool:  # an address no project has now may be this one's old one
+            return project == workspace.slug or directory.find(project) is None
+
+        lists = {c for c, (_, projects) in wired.items() if c != "github" and any(map(mine, projects))}
+        return frozenset(lists | ({"github"} if github and workspace.slug in await repos() else set()))
+
+    return of
 
 
 def _repos_of(switches: LaptopSwitches | None, repos: Mapping[str, str]) -> Repos:

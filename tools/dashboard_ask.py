@@ -112,6 +112,7 @@ from tools.dashboard_turns import Turns
 
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
 _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
+UNSAID = "unsaid"  # behind the code of a task whose note on what to connect was not kept
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
 ProductName = Callable[[], Awaitable[str]]  # the tenant's own product name (Customize), read per task
@@ -436,14 +437,20 @@ class LaptopAsk:
         facts: SourceFacts,
         board: WorkBoard,
     ) -> None:
-        """End a scheduled task that has nothing to work on: finished, no run, and what to connect."""
+        """End a scheduled task that has nothing to work on: finished, no run, and what to connect.
+
+        The note comes first: a task that ends with ``facts.code`` keeps the next days quiet, so it ends so
+        only once the note is on the board. One that was not kept ends with :data:`UNSAID` behind its code,
+        and the next scheduled day says it again.
+        """
+        words = not_connected_text(self._title(role_id), facts.to_connect)
+        noted = await self._note(workspace, board, task, WorkStep.NOT_CONNECTED, words, answers=None)
+        code = facts.code if noted is not None else f"{facts.code}.{UNSAID}"
         await tasks.end(
-            task.task_id, TaskState.FINISHED, self._clock(), outcome=TASK_NOT_CONNECTED, code=facts.code
+            task.task_id, TaskState.FINISHED, self._clock(), outcome=TASK_NOT_CONNECTED, code=code
         )
         say(self._log, "agent_not_connected", workspace=workspace.slug, role=role_id, code=NOT_CONNECTED)
         await self._audit_not_connected(workspace, task.agent_id, facts)
-        words = not_connected_text(self._title(role_id), facts.to_connect)
-        await self._note(workspace, board, task, WorkStep.NOT_CONNECTED, words, answers=None)
         if self._phone is not None:
             await self._phone(
                 f"{self._title(role_id)} needs something connected",

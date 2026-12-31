@@ -7,6 +7,7 @@ set-ups: everything connected, nothing connected, and connected but failing or p
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import time, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,12 +20,14 @@ from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.llm_gateway import ChatModel, FixedNames, PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewReply
-from agentzaaheen.core.policy import Ledger
+from agentzaaheen.core.policy import Ledger, RunTools
 from agentzaaheen.core.policy.data_sources import NOT_CONNECTED
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.board_decide import BoardDecider
 from agentzaaheen.core.runner.chain_review import BoardReviewer
+from agentzaaheen.core.runner.work_posts import NotePosted, NoteVerdict, WorkBoard
+from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import (
     TASK_NOT_CONNECTED,
     AgentSchedule,
@@ -46,7 +49,7 @@ from tests.integration.test_chain_runs import notes
 from tests.integration.test_dashboard_ask import ME, WORKSPACE
 from tests.integration.test_policy_ledger import draft
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
-from tests.integration.test_tool_loop import ScriptedModel
+from tests.integration.test_tool_loop import ScriptedModel, findings
 from tests.unit.test_connector_reads import Cards, github_card
 from tests.unit.test_data_sources import paused_backend
 from tests.unit.test_payment_reads import card, unread_card
@@ -102,6 +105,7 @@ class Project:
         self.cards = cards
         self.statuses = dict(statuses or {})
         self.down = False
+        self.fails: set[str] = set()  # the tools whose source stops answering once the run is going
 
     async def standing(self, _workspace: WorkspaceRow) -> Mapping[str, str]:
         if self.down:
@@ -117,7 +121,16 @@ class Project:
 
         connectors = ConnectorReads(now, mine, statuses=self.standing)
         payments = PaymentReads(now, mine, statuses=self.standing)
-        return dashboard._workspace_tools(connectors.tools_for, payments.tools_for)
+        both = dashboard._workspace_tools(connectors.tools_for, payments.tools_for)
+
+        async def fails(_args: object, _target: object) -> str:
+            raise SourceError(SourceErrorCode.UNAVAILABLE, "down")
+
+        async def tools_for(workspace_id: UUID) -> RunTools:
+            found = await both(workspace_id)
+            return replace(found, runs={**found.runs, **dict.fromkeys(self.fails, fails)})
+
+        return tools_for
 
 
 class Claude:
@@ -352,7 +365,7 @@ def test_with_part_of_it_missing_it_runs_and_a_result_sent_back_reads_the_same_f
         n = await nights(r, "trends", project, model, claude := Claude(NEEDS, READY))
         await n.night()
         first, again = model.seen[0][0]["content"], model.seen[3][0]["content"]
-        facts = [line for line in claude.shown[0][1].splitlines() if line.startswith("- ")]
+        facts = [line for line in claude.shown[0][1].splitlines() if ".read): " in line]
         assert len(facts) == 3
         for line in facts:
             assert line in first
@@ -360,7 +373,7 @@ def test_with_part_of_it_missing_it_runs_and_a_result_sent_back_reads_the_same_f
         assert claude.shown[0][1] == claude.shown[1][1]
         assert "(github.read): can be read" in first
         assert "(revenue.read): NOT SET UP" in first
-        assert "(supabase.read): CONNECTED, BUT IT GIVES NOTHING NOW" in first
+        assert "(supabase.read): CONNECTED, AND IT IS PAUSED" in first
         assert "<reviewer_notes" in again
         review = await _review(n)
         assert (review.round, review.decision) == (2, ResultDecision.ACCEPTED)
@@ -385,6 +398,70 @@ def test_with_everything_connected_the_facts_say_so_and_nothing_else_changes(
         for words in (model.seen[0][0]["content"], claude.shown[0][1]):
             assert words.count("): can be read.") == 3
             assert "NOT SET UP" not in words
+        assert (await _review(n)).decision is ResultDecision.ACCEPTED
+
+    rig(test_db, library, use)
+
+
+# ---- what an independent review found
+
+
+def test_a_note_that_was_not_kept_is_said_again_the_next_night(
+    test_db: ScratchDb, library: RoleLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = WorkBoard.post
+
+    async def lost(*_args: Any) -> NotePosted:
+        return NotePosted(NoteVerdict.NOT_SAVED)
+
+    async def use(r: Rig) -> None:
+        n = await nights(r, "money", Project(), ScriptedModel([]), Claude())
+        monkeypatch.setattr(WorkBoard, "post", lost)
+        assert await n.night() == "ask.started"
+        (task,) = await n.tasks()
+        assert (task.outcome, task.code) == (TASK_NOT_CONNECTED, "task.not_connected.payments.unsaid")
+        monkeypatch.setattr(WorkBoard, "post", kept)
+        assert await n.night() == "ask.started"  # it does not go quiet: nobody was told yet
+        assert len([m for m in await notes(r) if "Connect a payment service" in m]) == 1
+        assert await n.night() == NOT_CONNECTED
+
+    rig(test_db, library, use)
+
+
+def test_a_source_that_fails_in_the_run_is_shown_to_the_reviewer_in_every_round(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    down = SAID.format("The backend could not be read", "The backend did not answer when I read it.")
+    model = ScriptedModel([READ.format("supabase.read"), down, READ.format("supabase.read"), down])
+
+    async def use(r: Rig) -> None:
+        project = Project(github_card(), card("stripe"), card("supabase", title="Backend"))
+        project.fails = {"supabase.read"}
+        n = await nights(r, "trends", project, model, claude := Claude(NEEDS, READY))
+        await n.night()
+        assert len(claude.shown) == 2
+        for shown in claude.shown:
+            assert "(supabase.read): can be read" in shown[1]  # so it was, before the run
+            assert "all of their source: supabase.read (source.unavailable)" in shown[1]
+            assert "tried and failed: supabase.read (source.unavailable)" in shown[2]
+        found = await findings(r)
+        assert "it tried supabase.read, which could not read all of its source" in found[0]["body"]
+        assert (await _review(n)).decision is ResultDecision.ACCEPTED
+
+    rig(test_db, library, use)
+
+
+def test_an_agent_with_no_tool_that_can_answer_may_say_so_without_calling_one(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([GAP])
+
+    async def use(r: Rig) -> None:
+        n = await nights(r, "plain", Project(), model, claude := Claude(READY))
+        await n.night()
+        assert len(model.seen) == 1  # never sent back to use a tool that has nothing
+        assert "call none of them" in model.seen[0][0]["content"]
+        assert "Not one of its tools has anything to answer from" in claude.shown[0][2]
         assert (await _review(n)).decision is ResultDecision.ACCEPTED
 
     rig(test_db, library, use)

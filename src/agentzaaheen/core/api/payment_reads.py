@@ -37,16 +37,16 @@ from agentzaaheen.core.api.connector_reads import (
     PortfolioNow,
     Statuses,
     WorkspaceOf,
-    gives_nothing,
     history_text,
     since_problem,
+    stand_of,
 )
 from agentzaaheen.core.api.facts import card_facts
 from agentzaaheen.core.api.home_facts import REVENUE_CARD
 from agentzaaheen.core.api.summary import read_summary
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.policy import RunTools, Target
-from agentzaaheen.core.policy.data_sources import SourceState
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
 from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust, get_logger, say
 from agentzaaheen.core.sdk.revenue import PAYMENT_SERVICES, REVENUE_READ, PaymentService
 from agentzaaheen.core.store import StoreError, SummaryRow, WorkspaceRow
@@ -184,7 +184,7 @@ class PaymentReads:
             lines += [f"From {one.service.name}:", *_note(one)]
             if one.card is not None:
                 lines.append(card_facts(one.card))
-        return "\n".join((*lines, *_unchecked(found)))
+        return _told("\n".join((*lines, *_unchecked(found))), found)
 
     async def days(self, workspace: WorkspaceRow, days: int) -> str:
         """Each service's totals for each of the last ``days`` days, from the daily summaries.
@@ -214,7 +214,7 @@ class PaymentReads:
             lines.append(
                 history_text(one.shown, workspace.name, rows, days=days, today=today, together=cards)
             )
-        return "\n".join((*lines, *_unchecked(found)))
+        return _told("\n".join((*lines, *_unchecked(found))), found)
 
     async def connected(self, workspace: WorkspaceRow) -> bool | None:
         """Whether the workspace has a payment service connected; ``None``: that could not be checked."""
@@ -246,7 +246,7 @@ class PaymentReads:
         """No service to answer from: none is connected, or that could not be checked."""
         unchecked = _unchecked(found)
         if unchecked:
-            return "\n".join((f"Project: {workspace.name}", *unchecked))
+            return _told("\n".join((f"Project: {workspace.name}", *unchecked)), found)
         say(self._log, "connector_tool_not_connected", tool=REVENUE_READ, project=workspace.slug)
         return no_payment_service(workspace.name)
 
@@ -262,15 +262,25 @@ class PaymentReads:
 
 
 def _as_source(found: Sequence[Standing]) -> SourceState:
-    """How all the payment services stand together: not set up only when each was checked and none is."""
+    """How all the payment services stand together: not set up only when each was checked and none is.
+
+    Ready only when each was checked and every connected one was read.
+    """
     connected = [f for f in found if f.state not in ("none", "unchecked")]
     if not connected:
         unsure = any(f.state == "unchecked" for f in found)
         return SourceState.UNCHECKED if unsure else SourceState.NOT_SET_UP
-    given = [f for f in connected if f.state == "read" and f.card is not None and not gives_nothing(f.card)]
+    given = [f for f in connected if f.card is not None and stand_of(f.card) is SourceState.READY]
     if not given:
         return SourceState.UNREADABLE
-    return SourceState.READY if len(given) == len(connected) else SourceState.PARTLY
+    known = [f for f in found if f.state != "none"]  # one nobody could look at may be connected too
+    return SourceState.READY if len(given) == len(known) else SourceState.PARTLY
+
+
+def _told(text: str, found: Sequence[Standing]) -> str:
+    """``text``, marked as only partly read when a service failed or could not be looked at."""
+    whole = all(f.state in ("read", "none") for f in found)
+    return text if whole else PartlyRead(text, "source.unavailable")
 
 
 def _standing(service: PaymentService, card: Card | None, statuses: Mapping[str, str] | None) -> Standing:

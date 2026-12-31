@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta
+from typing import Literal
 
 from agentzaaheen.core import metrics
 from agentzaaheen.core.api.views import Card, Count, Entry, Metric, NotKnown, Percent, Tone
@@ -64,7 +65,16 @@ def backend_card(health: BackendHealth, *, source_label: str, schedule: timedelt
             else NotKnown(reason="source.unavailable"),
         ),
     )
-    return _card(fresh, numbers, _lines(health), source_label=source_label, last_success_at=seen)
+    card = _card(fresh, numbers, _lines(health), source_label=source_label, last_success_at=seen)
+    return card.model_copy(update={"trouble": trouble_of(health)})
+
+
+def trouble_of(health: BackendHealth) -> Literal["paused", "unwell"] | None:
+    """What is wrong with the backend, from its own state and its services' only, never from a number."""
+    if health.state is ProjectState.PAUSED:
+        return "paused"
+    well = health.state is ProjectState.HEALTHY and all(service.healthy for service in health.services)
+    return None if well else "unwell"
 
 
 def failed_backend_card(code: str, *, source_label: str) -> Card:

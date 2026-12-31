@@ -10,6 +10,7 @@
 | **Manages** | Nobody |
 | **Highest permission** | Read |
 | **Tools** | web.search, web.read |
+| **Needs one of** | web.search |
 | **Wakes on** | Daily, and when another team member asks for evidence |
 
 ## Mission

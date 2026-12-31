@@ -10,9 +10,14 @@ agent's tools says how it stands in the workspace (:class:`SourceState`, given w
   was possible;
 - for the **owner**, when nothing a role needs is set up (:attr:`SourceFacts.nothing`): what to connect.
 
-**Not set up is only said when it is known.** Connected but failing, paused, stopped or never read is
-:attr:`~SourceState.UNREADABLE`: news the agent reports. What could not be looked at is
-:attr:`~SourceState.UNCHECKED`. Neither ever stops a run.
+**Not set up is only said when it is known.** Connected but failing, stopped or never read is
+:attr:`~SourceState.UNREADABLE`, and a source that says itself that it is paused or unwell is
+:attr:`~SourceState.PAUSED` or :attr:`~SourceState.TROUBLED`: news the agent reports. What could not be looked
+at is :attr:`~SourceState.UNCHECKED`. None of them ever stops a run.
+
+**What happened while it worked** is recorded too: a tool that failed, or answered that it could not read all
+of its source (:class:`PartlyRead`), is kept with the finding (:func:`failed_mark`) and shown to the reviewer
+(:func:`run_record`), so an honest "it could not be read" is told apart from an excuse.
 
 These words stand outside the prompts' untrusted fences, so every one of them is fixed here: no project name,
 no vendor's answer, no error text, and a tool this module does not know is never named.
@@ -20,7 +25,8 @@ no vendor's answer, no error text, and a tool this module does not know is never
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -32,6 +38,9 @@ class SourceState(StrEnum):
 
     READY = "ready"
     PARTLY = "partly"  # several services behind one tool: some were read, at least one was not
+    PAUSED = "paused"  # read, and it says itself that it is paused
+    TROUBLED = "troubled"  # read, and it says itself that it is not running as it should
+    KEPT = "kept"  # taken away, and what was read before is still here
     UNREADABLE = "unreadable"  # set up, but it gives nothing now: failing, paused, stopped or not read yet
     UNCHECKED = "unchecked"  # we could not look
     NOT_SET_UP = "not_set_up"
@@ -68,17 +77,35 @@ _SOURCES: Mapping[str, _Source] = {
 _STATE_WORDS: Mapping[SourceState, str] = {
     SourceState.READY: "can be read",
     SourceState.PARTLY: (
-        "CONNECTED, BUT ONLY PART OF IT CAN BE READ: at least one connected service gives nothing now. That "
-        "is news to report; what it would say is unknown, never zero"
+        "CONNECTED, BUT NOT ALL OF IT CAN BE READ: at least one service behind it gives nothing now or could "
+        "not be checked. That is news to report; what it would say is unknown, never zero"
+    ),
+    SourceState.PAUSED: (
+        "CONNECTED, AND IT IS PAUSED. That is news to report, whatever its numbers say: a number may still "
+        "count what happened before the pause, and what it does not give is unknown, never zero"
+    ),
+    SourceState.TROUBLED: (
+        "CONNECTED, BUT NOT RUNNING AS IT SHOULD (unhealthy, failed, restarting or removed). That is news to "
+        "report, whatever its numbers say; what it does not give is unknown, never zero"
+    ),
+    SourceState.KEPT: (
+        "NOT CONNECTED ANY MORE: only what was read before is kept here, and nothing new comes in. Say so"
     ),
     SourceState.UNREADABLE: (
-        "CONNECTED, BUT IT GIVES NOTHING NOW (failing, paused, stopped or not read yet). That is news to "
+        "CONNECTED, BUT IT GIVES NOTHING NOW (failing, stopped or not read yet). That is news to "
         "report; what it would say is unknown, never zero, and it is not the same as not set up"
     ),
     SourceState.UNCHECKED: "it could not be checked whether this is connected, so do not say that it is not",
     SourceState.NOT_SET_UP: "NOT SET UP in this project, so it has no data here",
     SourceState.NOT_HERE: "NOT AVAILABLE in this app, so it has no data here",
 }
+
+
+_USE_ONE = "Use at least one of the tools that can answer before you do."
+_NO_TOOL = (
+    "Not one of your tools has anything to answer from here: call none of them, say what is missing, and "
+    "claim nothing else."
+)
 
 
 def absent(tool: str) -> SourceState:
@@ -110,6 +137,16 @@ class SourceFacts:
             and not self.custom
             and all(self.states.get(tool) in _MISSING for tool in self.needs)
         )
+
+    @property
+    def unable(self) -> bool:
+        """Whether not one tool of the agent has anything to answer from here.
+
+        Opening web pages does not count without a search: nothing says which page to open.
+        """
+        without_search = self.states.get("web.search") in _MISSING
+        tools = [t for t in self.states if not (t == "web.read" and without_search)]
+        return bool(tools) and not self.custom and all(self.states[t] in _MISSING for t in tools)
 
     def _to_connect(self) -> list[_Source]:
         return [
@@ -159,9 +196,9 @@ class SourceFacts:
             f"{lines}\n"
             "Do every part of the task these sources allow. For what is not set up or not available, say so "
             "in one line, in plain words, and go on: never guess it, and never call it zero. What is "
-            "connected but gives nothing now is news: report it, and never call it not connected. Still use "
-            "at least one of your tools before you answer, if only to confirm what is missing. If a reviewer "
-            "asked for data that does not exist here, say that it does not.\n\n"
+            "connected but paused, unwell or silent now is news: report it, and never call it not connected. "
+            f"{_NO_TOOL if self.unable else _USE_ONE} If a reviewer asked for data that does not exist here, "
+            "say that it does not.\n\n"
         )
 
     def for_reviewer(self) -> str:
@@ -176,4 +213,66 @@ class SourceFacts:
         )
 
 
-__all__ = ["NOT_CONNECTED", "SourceFacts", "SourceState", "absent"]
+class PartlyRead(str):
+    """A tool's answer that says itself that (part of) its source could not be read; ``code``: why."""
+
+    __slots__ = ("code",)
+    code: str
+
+    def __new__(cls, text: str, code: str) -> PartlyRead:
+        """``text`` as the agent reads it, with the reason beside it for the run's record."""
+        made = super().__new__(cls, text)
+        made.code = code
+        return made
+
+
+FAILED_MARK = "tool_failed:"  # how a finding's evidence names a tool that failed in its run
+_CODE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+
+
+def failed_mark(tool: str, code: str) -> str:
+    """The evidence entry of a tool that failed: its name and a fixed code, never a vendor's words."""
+    kept = code[:48].rstrip(".")
+    return f"{FAILED_MARK}{tool[:60].rstrip('.')}:{kept if _CODE.fullmatch(kept) else 'source.unavailable'}"
+
+
+def failed_in(marks: Iterable[str | None]) -> dict[str, str]:
+    """The tools the ``marks`` say failed, each with its code; an entry of another shape is left out."""
+    found: dict[str, str] = {}
+    for mark in marks:
+        if mark is None or not mark.startswith(FAILED_MARK):
+            continue
+        tool, _, code = mark.removeprefix(FAILED_MARK).partition(":")
+        if _CODE.fullmatch(tool) and _CODE.fullmatch(code):
+            found.setdefault(tool, code)
+    return found
+
+
+def _listed(tools: Iterable[str]) -> str:
+    """Tools by name; one of a custom server, whose name is somebody else's words, only as what it is."""
+    shown = ("another tool" if t.startswith("mcp.") or not _CODE.fullmatch(t) else t for t in tools)
+    return ", ".join(dict.fromkeys(shown)) or "none"
+
+
+def run_record(answered: Iterable[str], failed: Mapping[str, str]) -> str:
+    """What code saw the agent's tools do in the run under review, in fixed words and codes."""
+    tried = ", ".join(f"{_listed([tool])} ({code})" for tool, code in failed.items()) or "none"
+    return (
+        "## What its tools did in this run\n"
+        "Recorded by code as it happened, not written by the agent:\n"
+        f"- answered: {_listed(answered)}\n"
+        f"- tried, and failed or could not read all of their source: {tried}"
+    )
+
+
+__all__ = [
+    "FAILED_MARK",
+    "NOT_CONNECTED",
+    "PartlyRead",
+    "SourceFacts",
+    "SourceState",
+    "absent",
+    "failed_in",
+    "failed_mark",
+    "run_record",
+]

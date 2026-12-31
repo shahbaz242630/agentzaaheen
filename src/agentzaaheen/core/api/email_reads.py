@@ -197,11 +197,12 @@ class EmailReads:
             say(self._log, "connector_tool_not_checked", project=workspace.slug, code=exc.code.value)
             return SourceState.UNCHECKED
         boxes = {statuses.get(connector) for connector in MAILBOXES}
-        if "live" in boxes:
-            return SourceState.READY
-        if boxes & {"failing", "refused_now_writes"}:
+        stopped = bool(boxes & {"failing", "refused_now_writes"})
+        if "live" in boxes:  # one the owner took away is no fault of the one that works
+            return SourceState.PARTLY if stopped else SourceState.READY
+        if stopped:
             return SourceState.UNREADABLE
-        return SourceState.READY if stored else SourceState.NOT_SET_UP
+        return SourceState.KEPT if stored else SourceState.NOT_SET_UP
 
     async def _answerable(self, workspace: WorkspaceRow) -> dict[str, StoredEmail]:
         """This workspace's newest stored emails by id (none if they cannot be read: nothing to answer)."""

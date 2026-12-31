@@ -95,7 +95,7 @@ def test_nothing_connected_is_not_set_up_also_with_sample_and_offered_cards() ->
 
 def test_connected_but_failing_paused_stopped_or_never_read_is_never_not_set_up() -> None:
     failing = stands(github_card(fresh=False), unread_card("stripe"), paused_backend())
-    assert failing == three(UNREADABLE, UNREADABLE, UNREADABLE)
+    assert failing == three(UNREADABLE, UNREADABLE, SourceState.PAUSED)
     failed = failed_backend_card("source.auth", source_label="Supabase")
     assert stands(failed, statuses=stand({}))[SUPABASE_READ] is UNREADABLE
     for status in ("live", "failing", "refused_now_writes"):  # no card yet: only the connection says so
@@ -129,7 +129,11 @@ def test_a_source_that_breaks_makes_the_others_unsure_never_not_set_up() -> None
         ({"gmail": "live"}, False, READY),
         ({"outlook": "failing"}, True, UNREADABLE),
         ({"github": "live"}, False, NOT_SET_UP),
-        ({"gmail": "disconnected"}, True, READY),  # its stored emails are still here to read
+        ({"gmail": "disconnected"}, True, SourceState.KEPT),  # its stored emails are still here to read
+        ({"gmail": "live", "outlook": "failing"}, True, PARTLY),
+        ({"gmail": "refused_now_writes", "outlook": "live"}, False, PARTLY),
+        ({"gmail": "live", "outlook": "disconnected"}, True, READY),  # the owner took that one away
+        ({"gmail": "failing", "outlook": "refused_now_writes"}, True, UNREADABLE),
         (None, False, UNCHECKED),
         (None, True, READY),
     ],
@@ -210,6 +214,7 @@ def test_the_starter_cards_say_what_each_job_needs() -> None:
         "code-reviewer": {GITHUB_READ},
         "cost-watcher": {SUPABASE_READ, FOLDER_SEARCH},
         "developer": {GITHUB_READ},
+        "research-competitors": {"web.search"},
         "revenue-tracker": {REVENUE_READ},
         "support-triage": {EMAIL_READ},
     }
@@ -289,9 +294,12 @@ def test_the_reviewer_reads_the_same_facts_outside_the_fence() -> None:
     parts = reviewed_parts(CHAIN, [finding()], SOME)
     task, facts, result = parts
     assert facts.text.startswith("## What this project can supply")
-    for line in facts.text.splitlines():
-        if line.startswith("- "):
-            assert line in SOME.for_agent()  # word for word what the agent was told
+    supply, record = facts.text.split("\n\n")
+    lines = [line for line in supply.splitlines() if line.startswith("- ")]
+    assert len(lines) == 3
+    for line in lines:
+        assert line in SOME.for_agent()  # word for word what the agent was told
+    assert record.startswith("## What its tools did in this run")
     assert "<chain_result" not in facts.text
     assert "<chain_result" in result.text
     assert "Find three open-source status pages." in task.text
