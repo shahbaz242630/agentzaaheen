@@ -72,36 +72,41 @@ HEALTHCHECKS_READ = "healthchecks.read"
 CERTS_READ = "certs.read"
 DOMAINS_READ = "domains.read"
 TARGETS_READ = "targets.read"
+NO_ARGS = "Args: {} (always this project's own newest read, with its time)."
 MONITORING_TOOLS: Mapping[str, ToolSpec] = {
     UPTIME_READ: ToolSpec(
         name=UPTIME_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The uptime watch's newest check of one project: status codes and timings only.",
+        description="This project's public addresses: which are up or down now, with status codes and "
+        f"timings. {NO_ARGS}",
     ),
     HEALTHCHECKS_READ: ToolSpec(
         name=HEALTHCHECKS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest Healthchecks read: each check's short name, status and last ping only.",
+        description="This project's scheduled jobs and heartbeats (Healthchecks): each check's status and "
+        f"last ping. {NO_ARGS}",
     ),
     CERTS_READ: ToolSpec(
         name=CERTS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest certificate read: each host's end date and whether it is valid.",
+        description="This project's security certificates: each site's end date and whether it is valid. "
+        f"{NO_ARGS}",
     ),
     DOMAINS_READ: ToolSpec(
         name=DOMAINS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="The newest domain read: each of our domains' end date, from the public registry.",
+        description=f"This project's domain names: each one's end date in the public registry. {NO_ARGS}",
     ),
     TARGETS_READ: ToolSpec(
         name=TARGETS_READ,
         level=ToolLevel.READ,
         output_data_class=DataClass.INTERNAL,
-        description="One project's standing against its uptime target: shares and counts worked out by code.",
+        description="This project's uptime target: how much it was up, and how much error budget is left. "
+        f"{NO_ARGS}",
     ),
 }
 # Each kind of end date: its bookmark and how old a read may be before it is "not read".
@@ -270,6 +275,18 @@ class DatesWatch:
     names: Mapping[str, tuple[str, ...]]
 
 
+@dataclass(frozen=True)
+class Watched:
+    """What the watches hold for one project now: what is listed for it, and the newest read of each."""
+
+    listed: bool  # it has addresses on the uptime list
+    uptime: UptimeReport | None
+    slugs: tuple[str, ...]  # its Healthchecks checks on the list
+    heartbeats: HeartbeatReport | None  # the whole account's read: only ``slugs`` are this project's
+    dates: Mapping[ExpiryKind, Dated]
+    target: Targeted | None
+
+
 class LaptopMonitoring:
     """Wakes every workspace's Monitoring agents each ``every_s`` seconds, inside the server's event loop."""
 
@@ -343,6 +360,20 @@ class LaptopMonitoring:
             report = await runner.run(workspace.workspace_id, agent.agent_id, work)
             started += int(report.started)
         return started
+
+    def watched(self, project: str) -> Watched:
+        """What is held for ``project`` now, for its agents' tools: nothing is read for this."""
+        return Watched(
+            listed=project in self._listed,
+            uptime=self._latest().get(project),
+            slugs=self._checks.get(project, ()),
+            heartbeats=None if self._heartbeats is None else self._heartbeats.latest,
+            dates={
+                d.reader.kind: Dated(d.reader.kind, d.reader.latest, d.names.get(project, ()))
+                for d in self._dates
+            },
+            target=self._target_of(project),
+        )
 
     def _target_of(self, project: str) -> Targeted | None:
         if self._targets is None:

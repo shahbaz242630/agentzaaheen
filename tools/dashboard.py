@@ -305,6 +305,7 @@ from tools.dashboard_uptime import (
     uptime_list,
     uptime_portfolio,
 )
+from tools.dashboard_watch_reads import HeldOf, WatchReads
 from tools.dashboard_web import web_runs, web_tools
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
@@ -1070,6 +1071,29 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None
     )
+    monitoring = _monitoring(
+        switches,
+        directory=directory,
+        watchers=watchers,
+        uptime=uptime,
+        checks=checks,
+        reader=lambda: (
+            healthchecks_reader(env, ns.healthchecks_key_env, clock=clock, transport=transport)
+            if "healthchecks" not in off
+            else None
+        ),
+        dates=lambda: _dates_watches(uptime, domains, off=off, clock=clock, transport=transport),
+        clock=clock,
+        targets=(
+            TargetStandings(slo, slo.reader, clock=clock)
+            if slo is not None and slo.reader is not None and AVAILABILITY_CONNECTOR not in off
+            else None
+        ),
+    )
+    # ... and an asked Monitoring agent its project's newest health reads: the watches' and the page's.
+    watch_reads = WatchReads(
+        None if monitoring is None else monitoring.watched, _held_by(chosen), directory.by_id, clock
+    )
     asking = _asking(
         routes.chat,
         switches,
@@ -1078,6 +1102,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         workspace_tools=_workspace_tools(
             connector_reads.tools_for,
             payment_reads.tools_for,
+            watch_reads.tools_for,
             *(() if findings_reads is None else (findings_reads.tools_for,)),
             *(() if folder_passages is None else (folder_passages.tools_for,)),
             # email.read (ADR-045 E3), only while customer data may go to the chat's host
@@ -1162,25 +1187,6 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None
     )
     publish_looks = PublishLooks(publishing.publishing, directory) if publishing is not None else None
-    monitoring = _monitoring(
-        switches,
-        directory=directory,
-        watchers=watchers,
-        uptime=uptime,
-        checks=checks,
-        reader=lambda: (
-            healthchecks_reader(env, ns.healthchecks_key_env, clock=clock, transport=transport)
-            if "healthchecks" not in off
-            else None
-        ),
-        dates=lambda: _dates_watches(uptime, domains, off=off, clock=clock, transport=transport),
-        clock=clock,
-        targets=(
-            TargetStandings(slo, slo.reader, clock=clock)
-            if slo is not None and slo.reader is not None and AVAILABILITY_CONNECTOR not in off
-            else None
-        ),
-    )
     # Every chat kept 12 months (F19): old ones removed at start, then daily.
     sweep = ChatSweep(switches.forget_old_chats, directory) if switches is not None else None
     # Approved custom MCP servers re-checked at start, then hourly: changed tools switch one off (ADR-041).
@@ -2139,6 +2145,11 @@ def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
         **FINDINGS_TOOLS,
         **EMAIL_TOOLS,
     }
+
+
+def _held_by(portfolio: Portfolio) -> HeldOf:
+    """The health reads of services connected on the Customize page (none without the live board)."""
+    return portfolio.held if isinstance(portfolio, LivePortfolio) else lambda _project, _connector: None
 
 
 def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:

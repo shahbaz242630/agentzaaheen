@@ -639,6 +639,17 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Only real numbers are handed to agents; it was told the connector is not connected, never "
         "given the sample numbers.",
     ),
+    "watch_tool_read": LogEvent(
+        "info",
+        what="An agent read {project}'s newest health reads with {tool}.",
+        why="Its role's job card names {tool}; it answers from what the watches already hold for this "
+        "project only, with the time of the read, and calls an old read stale.",
+    ),
+    "watch_tool_not_set_up": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project}, but nothing is set up there for it to read.",
+        why="It was told that nothing is watched, which is never the same as fine.",
+    ),
     "connector_tool_bad_args": LogEvent(
         "info",
         what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
@@ -718,6 +729,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="An agent's call to {tool} was refused ({reason}).",
         why="The gate (or the door before it) found a rule the call breaks; the same is in the audit log.",
+    ),
+    "agent_tools_cannot_run": LogEvent(
+        "warning",
+        what="The {role} agent's run {run_id} was not offered {tools}: nothing here can answer them.",
+        why="Its job card names them, but this installation has no way to run them for this project now, so "
+        "the model is never shown a tool that can only be refused. The finding says they were not checked.",
+        next="If the project should have them, connect the service behind them on the Customize page; if it "
+        "is connected, read the log just before this line for a source that failed.",
+    ),
+    "agent_note_changed": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} wrote a message-board note that was not posted as written: "
+        "{reason}.",
+        why="The note is a side matter: a fault in it never costs the run its answer, and it is never posted "
+        "to other readers than it may reach.",
     ),
     "tool_call_proposed": LogEvent(
         "info",

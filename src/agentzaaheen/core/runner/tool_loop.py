@@ -120,7 +120,15 @@ line, a short note for the other agents and the Board. Words before the note
 say where it goes (slice 2a): ``help:``, ``team:`` (its department),
 ``board:`` (heads only) or the project channel by default; ``reply 3:``
 answers message [3] in its thread; ``request:`` when it asks for something.
-The runner checks it again (checkpoint 4) before it is kept.
+The runner checks it again (checkpoint 4) before it is kept. The note is a side
+matter, so a faulty one never sends a good answer back (30 Dec 2026: a finished
+review was lost because its note named a channel the role may not post in): a
+channel the role has no seat in becomes the project channel, where every role may
+post, and any other fault leaves the note out (:data:`NOTE_FAULTS`). A note is
+never moved to a channel it did not name except that default, and never cut (a cut
+could hide half a key from the leak check). One fault is still sent back: a run
+shown customer words that names ``board`` (``loop.board_customer_side``); if its
+last try still does, the note is left out and the answer kept.
 
 The prompt says today's date (UTC) and shows the agent's own newest findings
 in its project, fenced as untrusted, so it can say what changed since
@@ -168,7 +176,9 @@ from agentzaaheen.core.sdk import (
     ToolLevel,
     ToolSpec,
     Trust,
+    get_logger,
     max_data_class,
+    say,
 )
 from agentzaaheen.core.sdk.day_cover import DayCover, covers_in, notes_for
 from agentzaaheen.core.store import (
@@ -407,6 +417,28 @@ class Call:
     args: dict[str, object]
 
 
+# What was wrong with an answer's board note, and what code did about it: words for the log.
+NOTE_MOVED = "loop.board_channel"
+NOTE_CUSTOMER_SIDE = "loop.board_customer_side"
+NOTE_FAULTS: Mapping[str, str] = {
+    NOTE_MOVED: "it named a channel its role may not post in, so it went to the project channel",
+    NOTE_CUSTOMER_SIDE: "it was meant for the board channel but may hold customer words, so it was left out",
+    "loop.long_board": "it was too long, so it was left out",
+    "loop.board_reply": "it answered a message the run was not shown, so it was left out",
+    "loop.board_reply_channel": "it answered a message in one channel but named another, so it was left out",
+    "loop.board_closed": "it answered a conversation that is closed, so it was left out",
+    "loop.many_boards": "the answer held more than one note, so only the first was used",
+}
+
+
+@dataclass(frozen=True)
+class Note:
+    """An answer's board note as code read it: what to post (or nothing), and what was wrong with it."""
+
+    draft: MessageDraft | None = None
+    fault: str = ""
+
+
 @dataclass(frozen=True)
 class Answer:
     """The model's final answer: ``sources`` only the cited ones, ``[n]`` in ``body`` the n-th of them.
@@ -421,6 +453,7 @@ class Answer:
     sources: tuple[str, ...]
     body: str
     board: MessageDraft | None = None  # its one message for the project's channel, if any
+    board_fault: str = ""  # why that message was moved to the project channel or left out (NOTE_FAULTS)
     notes: tuple[str, ...] = ()
     kind: FindingKind = FindingKind.INFO
     severity: Severity = Severity.P3
@@ -656,8 +689,11 @@ class StepShape:
         page_first: bool = False,
         prices: SourcePrices | None = None,
         price_asked: bool = False,
+        cannot_run: Sequence[str] = (),
     ) -> None:
+        """``cannot_run``: its card's tools with nothing behind them in this run; asked for, it is told so."""
         self._tools = tools
+        self._cannot_run = frozenset(cannot_run)
         self._seen = seen
         self._calls_left = calls_left
         # A research run that opened no page yet: its first answer goes back once while calls are left.
@@ -708,6 +744,14 @@ class StepShape:
         coded = _CODE_CALL.match(tool or body) if tool not in self._tools else None
         if coded is not None and coded.group(1) in self._tools:
             tool, raw_args = coded.group(1), coded.group(2) or coded.group(3) or raw_args
+        if tool in self._cannot_run:
+            left = ", ".join(sorted(self._tools))
+            raise ShapeRefusal(
+                "loop.unknown_tool",
+                f"{tool} cannot be used in this run. "
+                + (f"Use one of these: {left}, or give" if left else "Give")
+                + f" the answer, and say that {tool} could not be checked.",
+            )
         if tool not in self._tools:
             allowed = ", ".join(sorted(self._tools)) or "none"
             example = next(iter(sorted(self._tools)), "tool.name")
@@ -736,13 +780,17 @@ class StepShape:
                 "loop.many_findings",
                 f"write at most {MAX_ANSWERS} findings, with a line of --- between two of them.",
             )
-        if sum(1 for part in parts if _BOARD.search(part)) > 1:
-            raise ShapeRefusal("loop.many_boards", "write at most one board: line in the whole answer.")
         self._wrong = []
         many = len(parts) > 1
         found = [self._one(part, n if many else 0) for n, part in enumerate(parts, start=1)]
-        board = next((a.board for a in found if a.board is not None), None)
-        whole = replace(found[0], board=board, more=tuple(replace(a, board=None) for a in found[1:]))
+        posts = [a.board for a in found if a.board is not None]
+        fault = next((a.board_fault for a in found if a.board_fault), "")
+        whole = replace(
+            found[0],
+            board=posts[0] if posts else None,
+            board_fault="loop.many_boards" if len(posts) > 1 else fault,
+            more=tuple(replace(a, board=None, board_fault="") for a in found[1:]),
+        )
         if self._wrong and not self.asked_for_source:
             self.asked_for_source = True
             self._kept = whole
@@ -784,7 +832,7 @@ class StepShape:
                 f"{self._links_shown()}",
             )
         posted = _BOARD.search(body)
-        board = self._message(posted.group(1)) if posted else None
+        note = self._message(posted.group(1)) if posted else Note()
         kind, severity, declined = _KIND.search(body), _SEVERITY.search(body), _DECLINED.search(body)
         lines = (title, found, posted, kind, severity, declined)
         cut = {m.span() for m in lines if m is not None}
@@ -831,7 +879,10 @@ class StepShape:
         rated_kind, rated_severity, rated = rating(
             kind.group(1) if kind else "", severity.group(1) if severity else "", cited=bool(kept)
         )
-        return Answer(title.group(1).strip(), kept, body, board, (*notes, *rated), rated_kind, rated_severity)
+        return Answer(
+            title.group(1).strip(), kept, body, note.draft, note.fault, (*notes, *rated), rated_kind,
+            rated_severity,
+        )  # fmt: skip
 
     def _links(self) -> list[str]:
         """The links the run's tools answered with, each once, in the order shown."""
@@ -860,11 +911,11 @@ class StepShape:
                 "loop.empty", "after 'declined:' say in words why the task is not yours and who should do it."
             )
         posted = _BOARD.search(body)
-        board = self._message(posted.group(1)) if posted else None
+        note = self._message(posted.group(1)) if posted else Note()
         title = f"Declined: {reason}"
         if len(title) > 120:  # the finding's title limit
             title = title[:119].rstrip() + "…"
-        return Answer(title, (), reason, board, (DECLINED_NOTE,), declined=True)
+        return Answer(title, (), reason, note.draft, note.fault, (DECLINED_NOTE,), declined=True)
 
     def _page_opened_first(self) -> None:
         """Send a research run's first answer back once when it opened no page and calls are left."""
@@ -877,10 +928,13 @@ class StepShape:
             "(a search excerpt is a lead, not proof), then answer from what the pages say.",
         )
 
-    def _message(self, line: str) -> MessageDraft | None:
-        """The ``board:`` line as a message; ``None`` for "none" or nothing."""
+    def _message(self, line: str) -> Note:
+        """The ``board:`` line as a message, or none, with what was wrong with it: never a reason to refuse.
+
+        Only customer words meant for the board channel are still sent back (:meth:`_customer_side`).
+        """
         text = line.strip()
-        asks, channel, number = False, None, None
+        asks, word_said, number = False, None, None
         while (word := _PREFIX.match(text)) is not None:
             said = word.group(1).lower()
             if said == "request":
@@ -888,52 +942,60 @@ class StepShape:
             elif word.group(2) is not None:
                 number = int(word.group(2))
             else:
-                channel = self._channel(said)
+                word_said = said
             text = text[word.end() :].strip()
         if text.lower() in {"", "none"}:
-            return None
-        if len(text) > MAX_MESSAGE_CHARS:
-            raise ShapeRefusal(
-                "loop.long_board",
-                f"keep the board message under {MAX_MESSAGE_CHARS} characters, on one line.",
-            )
+            return Note()
         kind = BoardKind.REQUEST if asks else BoardKind.DISCUSSION
+        channel, fault = self._channel(word_said)
+        if channel is not None and len(text) > MAX_MESSAGE_CHARS:
+            channel, fault = None, "loop.long_board"  # never cut: half a key could pass the leak check
+        if channel is None:
+            return Note(fault=fault)
         if number is None:
-            return MessageDraft(kind=kind, body=text, channel=channel or BoardChannel.PROJECT)
-        shown = self._answering(number)
-        if channel is not None and channel is not shown.channel:
-            raise ShapeRefusal(
-                "loop.board_reply_channel",
-                "an answer stays in its message's channel: leave out the channel word.",
-            )
-        return MessageDraft(kind=kind, body=text, channel=shown.channel, reply_to=shown.id)
+            return Note(MessageDraft(kind=kind, body=text, channel=channel), fault)
+        shown = self._answering(number, None if word_said is None else channel)
+        if isinstance(shown, str):
+            return Note(fault=shown)
+        return Note(MessageDraft(kind=kind, body=text, channel=shown.channel, reply_to=shown.id), fault)
 
-    def _channel(self, word: str) -> BoardChannel:
+    def _answering(self, number: int, channel: BoardChannel | None) -> BoardMessage | str:
+        """The message a note answers, or why the note is left out.
+
+        An answer posted without its message, or moved to that message's channel, could reach other
+        readers than it was written for. ``channel``: the one it named, if any.
+        """
+        if not 1 <= number <= len(self._shown):
+            return "loop.board_reply"
+        shown = self._shown[number - 1]
+        if shown.thread_closed:
+            return "loop.board_closed"
+        return shown if channel in {None, shown.channel} else "loop.board_reply_channel"
+
+    def _channel(self, word: str | None) -> tuple[BoardChannel | None, str]:
+        """Where a note goes and what was wrong with the word it used; no channel: it is left out.
+
+        A channel the role has no seat in becomes the project channel: the default every role may post in,
+        inside its own project only.
+        """
+        if word is None:
+            return BoardChannel.PROJECT, ""
         channel = self._seat.team if word == "team" else _CHANNEL_WORDS[word]
-        if channel is None or not self._seat.may_post(channel):
-            raise ShapeRefusal("loop.board_channel", f"you may post only with: {_channel_words(self._seat)}.")
         if channel is BoardChannel.BOARD and self._tainted:
+            return None, self._customer_side()
+        if channel is None or not self._seat.may_post(channel):
+            return BoardChannel.PROJECT, NOTE_MOVED
+        return channel, ""
+
+    def _customer_side(self) -> str:
+        """Customer words meant for the board channel: sent back, and on the last try left out."""
+        if self._tries <= MAX_RETRIES:
             raise ShapeRefusal(
-                "loop.board_customer_side",
+                NOTE_CUSTOMER_SIDE,
                 "you were shown customer conversations, so your note cannot go to the board channel: "
                 "use project or help.",
             )
-        return channel
-
-    def _answering(self, number: int) -> BoardMessage:
-        if not 1 <= number <= len(self._shown):
-            raise ShapeRefusal(
-                "loop.board_reply",
-                "answer a message by its number in brackets from your message board, or leave out 'reply'.",
-            )
-        shown = self._shown[number - 1]
-        if shown.thread_closed:
-            raise ShapeRefusal(
-                "loop.board_closed",
-                f"message [{number}]'s conversation is closed (10 messages or 24 hours): leave out 'reply "
-                f"{number}:' to start a new note, or write 'board: none'.",
-            )
-        return shown
+        return NOTE_CUSTOMER_SIDE
 
 
 def _channel_words(seat: BoardSeat) -> str:
@@ -1316,6 +1378,7 @@ class ToolLoopWork:
                 page_first=research and not opened and not asked_for_page,
                 prices=prices,
                 price_asked=price_asked,
+                cannot_run=ticket.door.cannot_run,
             )
             try:
                 step = await _asked(ticket.model, talk, shape)
@@ -1441,6 +1504,9 @@ class ToolLoopWork:
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
+        if step.board_fault:
+            say(get_logger("agentzaaheen.runner"), "agent_note_changed", role=self.role_id,
+                run_id=str(ticket.run_id), reason=NOTE_FAULTS[step.board_fault])  # fmt: skip
         answers = step.findings
         if (
             researches(tools) and not opened and not step.declined
@@ -1476,6 +1542,9 @@ class ToolLoopWork:
                 else a
                 for a in answers
             )
+            if ticket.door is not None and ticket.door.cannot_run:
+                gone = f"It could not use {', '.join(ticket.door.cannot_run)} in this run: not checked."
+                answers = (replace(answers[0], notes=(*answers[0].notes, gone)), *answers[1:])
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)

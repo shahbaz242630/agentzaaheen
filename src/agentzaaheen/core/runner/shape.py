@@ -106,7 +106,7 @@ REFUSAL_WORDS: Mapping[str, str] = {
     "loop.wrong_source": "it gave a price the number of a source that does not show it",
     "loop.no_page_opened": "it answered before opening any page it found",
     "loop.many_findings": "it wrote more findings than one answer may hold",
-    "loop.many_boards": "it wrote more than one board note in one answer",
+    "loop.board_customer_side": "its note for the board channel could hold customer words",
 }
 
 

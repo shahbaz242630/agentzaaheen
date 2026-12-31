@@ -381,6 +381,10 @@ class Runner:
             else None
         )
         door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
+        # Said for a model agent only: a code agent never asks the door, it is given its data.
+        if door.cannot_run and callable(getattr(work, "with_tools", None)):
+            say(self._log, "agent_tools_cannot_run", role=who.role_id, run_id=str(run_id),
+                tools=", ".join(door.cannot_run))  # fmt: skip
         lessons = await self._lessons(scope, who, run_id, now) if advised else ()
         before = await self._before(scope, who) if advised else ()
         past = self._past(scope, who, before)

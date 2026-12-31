@@ -170,8 +170,22 @@ class ToolDoor:
 
     @property
     def tools(self) -> tuple[ToolSpec, ...]:
-        """The tools this run may ask for (only its own, by name)."""
-        return tuple(self._specs[name] for name in sorted(self._specs))
+        """The tools a model is offered: this run's own, by name, less those that cannot run.
+
+        A read with no function behind it can only be refused (30 Dec 2026: Monitoring's scheduled run was
+        offered five). A draft or act tool never runs, it becomes a proposal, so it is always offered.
+        """
+        gone = set(self.cannot_run)
+        return tuple(self._specs[name] for name in sorted(self._specs) if name not in gone)
+
+    @property
+    def cannot_run(self) -> tuple[str, ...]:
+        """This run's own read tools with no function behind them here, by name."""
+        return tuple(
+            name
+            for name, spec in sorted(self._specs.items())
+            if spec.level is ToolLevel.READ and name not in self._runs
+        )
 
     async def use(self, tool: str, args: Mapping[str, object], *, target: Target | None = None) -> ToolAnswer:
         """Ask for one tool call. Refused, run, or turned into a proposal: never raises."""

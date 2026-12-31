@@ -36,6 +36,7 @@ from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.backend import backend_card
 from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import code_card
+from agentzaaheen.core.api.held import HeldRead
 from agentzaaheen.core.api.revenue import revenue_card
 from agentzaaheen.core.api.revenue_read import revenue_read_card
 from agentzaaheen.core.api.revenue_totals import revenue_totals_card
@@ -78,6 +79,7 @@ NO_DATA = "No data yet"
 LIVE_SUMMARY = "Live data from a connected service"
 HOME_CURRENCY = "USD"  # labels an MRR of zero when a connector names no currency
 PERIOD = "This month"
+FIRST_READ = timedelta(hours=1)  # a connection that has never read: its schedule comes with its first read
 _MAX_ENTRY = 160
 _HEARTBEAT_LABELS = ("Checks up", "Checks down", "Checks late")
 
@@ -270,6 +272,8 @@ class LivePortfolio:
         self._cards: Mapping[tuple[str, str], _Slot] = MappingProxyType({})
         # Uptime's failed checks in a row per address, by (project, connector): one miss is not urgent.
         self._misses: dict[tuple[str, str], Mapping[str, int]] = {}
+        # Each health read itself, by (project, connector), for agents' tools and the watches.
+        self._held: dict[tuple[str, str], HeldRead] = {}
 
     # ---- changing what is shown (each change swaps the whole mapping under the lock)
 
@@ -306,6 +310,10 @@ class LivePortfolio:
             with self._lock:
                 misses = count_misses(self._misses.get((project_id, connector), {}), batch)
                 self._misses[(project_id, connector)] = misses
+        with self._lock:
+            self._held.pop((project_id, connector), None)
+            if isinstance(batch, UptimeReport | HeartbeatReport | BackendHealth):
+                self._held[(project_id, connector)] = HeldRead(schedule, batch)
 
         def maker(one: CardRecipe) -> CardMaker:
             def make() -> Card:  # built on every request, so its freshness is judged when shown
@@ -327,6 +335,8 @@ class LivePortfolio:
         card_id = connector if offer is None else offer.card_id
         card = failed_card(name, card_id, name, code)
         with self._lock:
+            held = self._held.get((project_id, connector), HeldRead(FIRST_READ))
+            self._held[(project_id, connector)] = held.failed(code, self._clock())
             if any(key[0] == project_id and s.connector == connector for key, s in self._cards.items()):
                 return
             out = {**self._cards, (project_id, card_id): _Slot(connector, lambda: card)}
@@ -336,7 +346,16 @@ class LivePortfolio:
         """Stop showing ``connector`` on ``project_id``: its "Not connected" card comes back."""
         with self._lock:
             self._misses.pop((project_id, connector), None)
+            self._held.pop((project_id, connector), None)
             self._cards = MappingProxyType(_without(self._cards, project_id, connector))
+
+    def held(self, project_id: str, connector: str) -> HeldRead | None:
+        """``connector``'s newest health read on ``project_id``; ``None``: it is not connected there.
+
+        A connector of another kind (revenue, email) only ever shows its failures here, never its data.
+        """
+        with self._lock:
+            return self._held.get((project_id, connector))
 
     def set_offers(self, offers: Iterable[Offer]) -> None:
         """Replace the services that can be connected (a connector was added or removed)."""
