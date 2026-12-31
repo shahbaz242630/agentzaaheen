@@ -197,6 +197,9 @@ DOORS = {
     # The agent exam: the demo project named on the command line, only once the demo seed's own audit entry
     # says it made it; a real one is refused.
     "tools/agent_exam_run.py",
+    # The project scorecard: the projects named on the command line, looked up in the tenant's own list, one
+    # at a time; each is only read, behind its own wall and over a connection that cannot write.
+    "tools/project_scorecard.py",
 }
 
 

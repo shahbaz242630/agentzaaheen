@@ -155,6 +155,7 @@ from agentzaaheen.core.store.registry_switches import (
 )
 from agentzaaheen.core.store.revenue import MAX_ROWS, RevenueRows, SyncState
 from agentzaaheen.core.store.run_starts import RUN_INTERRUPTED, MissedRun, RunCalls, RunStart, RunStarts
+from agentzaaheen.core.store.scorecard import JobTask, JobTasks
 from agentzaaheen.core.store.scout import INTERRUPTED, ScoutRun, ScoutRuns
 from agentzaaheen.core.store.sealed import (
     Access,
@@ -292,6 +293,8 @@ __all__ = [
     "InviteRow",
     "InviteRows",
     "ItemKind",
+    "JobTask",
+    "JobTasks",
     "Joiner",
     "Kept",
     "KeptTurn",
