@@ -3,7 +3,7 @@
 A source stale for more than 2x its schedule turns grey (unknown); stale for
 more than 6x also raises a P2. A source that has never synced is unknown too.
 
-A source read many times an hour is given more: three reads in a row may be missed
+A source read every few minutes is given more: three reads in a row may be missed
 (:data:`STALE_AFTER_QUICK`). At 2x, one slow and one failed read turned a card read
 every 5 minutes grey, though its numbers were ten minutes old.
 """
@@ -15,7 +15,7 @@ from enum import StrEnum
 
 STALE_AFTER = 2
 ALERT_AFTER = 6
-QUICK = timedelta(hours=1)  # a schedule under this is a quick one
+QUICK = timedelta(minutes=10)  # a schedule under this is a quick one
 STALE_AFTER_QUICK = 5  # three missed reads, and room for the fourth to finish
 
 

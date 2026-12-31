@@ -472,6 +472,7 @@ class Hosted:
 
     def __init__(self, **states: ProjectState) -> None:
         self.states = states
+        self.read_at = NOW
 
     def __call__(self, project: str) -> tuple[tuple[BackendVendor, BackendLook], ...]:
         if project not in self.states:
@@ -481,7 +482,7 @@ class Hosted:
             project_ref="refrefref",
             state=self.states[project],
             services=(),
-            fetched_at=NOW,
+            fetched_at=self.read_at,
         )
         return ((VENDOR, BackendLook(timedelta(minutes=5), health)),)
 
@@ -497,8 +498,10 @@ def test_a_paused_backend_is_written_once_also_after_a_restart_and_its_end_once(
             started = []
             for state in (
                 ProjectState.HEALTHY, ProjectState.PAUSED, ProjectState.PAUSED, ProjectState.HEALTHY,
+                ProjectState.HEALTHY,  # healthy again is only told after two reads
             ):  # fmt: skip
                 hosted.states["eva"] = state
+                hosted.read_at += timedelta(seconds=1)
                 # A new job each time: what it knows comes from the bookmark, as after a restart. No uptime
                 # list on this machine: only the project with something to compare is woken.
                 rounds = Rounds(db, library, listed=frozenset(), backends=hosted, uptime=False)
@@ -511,4 +514,4 @@ def test_a_paused_backend_is_written_once_also_after_a_restart_and_its_end_once(
         ("Eva: the Otherbase backend is healthy again", "P3"),
     ]
     assert zaaheen == []
-    assert started == [1, 1, 1, 1]
+    assert started == [1, 1, 1, 1, 1]

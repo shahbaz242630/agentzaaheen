@@ -18,6 +18,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.held import HeldRead
 from agentzaaheen.core.api.live import LivePortfolio
 from agentzaaheen.core.api.sample import SamplePortfolio
 from agentzaaheen.core.api.summary import briefing
@@ -491,6 +492,7 @@ def test_a_backend_connected_on_the_page_is_watched_the_same(tmp_path: Path) -> 
 # ---- the rules, and Monitoring's words, for any vendor
 
 
+SURE = {ProjectState.PAUSED, ProjectState.FAILED, ProjectState.REMOVED}
 OTHER = BackendVendor("otherbase", "Otherbase", "press Start in its console")
 
 
@@ -632,6 +634,52 @@ def test_one_trouble_that_turns_into_another_says_what_it_was_before() -> None:
     found, _ = note(BackendLook(FIVE, health(ProjectState.PAUSED)), seen)
     assert found is not None
     assert "Since when: first read so at 30 Dec 09:00 UTC; before that it was unhealthy." in found.body
+
+
+@pytest.mark.parametrize(
+    ("now", "broken", "happened", "to_do"),
+    [
+        (
+            ProjectState.FAILED,
+            (),
+            "the project failed to start, restore or pause.",
+            "open the",
+        ),
+        (ProjectState.REMOVED, (), "Otherbase says the project has been removed.", "ask its support"),
+        (ProjectState.HEALTHY, ("auth",), "says these services are unhealthy: auth.", "open the project"),
+        (ProjectState.UNKNOWN, (), "says the project is in a state we do not know.", "open the project"),
+    ],
+)
+def test_each_trouble_says_what_happened_and_what_the_owner_can_do(
+    now: ProjectState, broken: tuple[str, ...], happened: str, to_do: str
+) -> None:
+    _, mark = note(BackendLook(FIVE, health(now, START - FIVE, broken=broken)), None)
+    found, _ = note(BackendLook(FIVE, health(now, broken=broken)), mark if now not in SURE else None)
+    assert found is not None
+    assert happened in found.body
+    assert to_do in found.body.partition("What to do:")[2]
+    assert "does not show which parts of the product feel it" in found.body
+
+
+def test_reads_that_stopped_with_no_error_point_to_the_log() -> None:
+    old = health(ProjectState.HEALTHY, START - timedelta(hours=8))
+    seen = Mark(Stand.FINE, fine_at=old.fetched_at, maybe=Stand.UNREAD, maybe_at=START - timedelta(hours=1))
+    found, _ = note(BackendLook(FIVE, old), seen.text())
+    assert found is not None
+    assert "What to do: Check the dashboard's log." in found.body
+
+
+def test_a_newer_state_shows_on_the_last_full_read_and_a_pause_drops_what_it_no_longer_has() -> None:
+    full = HeldRead(FIVE).good(health(ProjectState.HEALTHY, broken=["auth"]))
+    later = START + timedelta(minutes=1)
+    unhealthy = full.saw(state(ProjectState.UNHEALTHY, later)).backend
+    assert unhealthy is not None
+    assert (unhealthy.state, unhealthy.fetched_at) == (ProjectState.UNHEALTHY, later)
+    assert len(unhealthy.services) == 2
+    paused = full.saw(state(ProjectState.PAUSED, later)).backend
+    assert paused is not None
+    assert (paused.state, paused.services) == (ProjectState.PAUSED, ())
+    assert HeldRead(FIVE).saw(state(ProjectState.PAUSED, later)).backend is None
 
 
 def test_an_unread_backend_is_a_risk_said_as_unknown() -> None:

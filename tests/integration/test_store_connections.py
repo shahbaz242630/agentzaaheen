@@ -10,6 +10,7 @@ the facts each step promises; deleting a workspace for good removes its rows.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -27,6 +28,7 @@ from agentzaaheen.core.store import (
     WorkspaceLifecycle,
 )
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tools.dashboard_connector_changes import connections_in_use
 
 TENANT = UUID("00000000-0000-4000-8000-0000000021a1")
 OTHER_TENANT = UUID("00000000-0000-4000-8000-0000000021a2")
@@ -279,6 +281,23 @@ def test_a_query_with_no_filter_sees_only_its_own_workspace(test_db: ScratchDb) 
         )
 
     assert run(body()) == (2, 0, 0)
+
+
+def test_the_workspaces_that_use_each_connector_are_read_for_this_tenant_only(test_db: ScratchDb) -> None:
+    async def body() -> Mapping[str, frozenset[UUID]]:
+        async with open_db(test_db.app_url) as db:
+
+            async def database() -> Database:
+                return db
+
+            assert await connections_in_use(database, TENANT)() == {}
+            await _connect(db)
+            await _connect(db, "github")
+            await _connect(db, workspace=OTHER_WORKSPACE)
+            await _connect(db, tenant=OTHER_TENANT)
+            return await connections_in_use(database, TENANT)()
+
+    assert run(body()) == {"stripe": {PROJECT, OTHER_WORKSPACE}, "github": {PROJECT}}
 
 
 def test_live_connections_cover_every_active_workspace_of_this_tenant_only(test_db: ScratchDb) -> None:
