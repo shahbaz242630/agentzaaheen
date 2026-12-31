@@ -1,7 +1,7 @@
 import { CircleCheck, Fingerprint, Plug, SquareX } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-import { ApiError, api, type ConnectionStatus, type ProjectSetupIn, type RoleChoice, type SetupOut, type Weekday } from "../api";
+import { ApiError, api, type BriefClaim, type ConnectionStatus, type ProjectSetupIn, type RoleChoice, type SetupOut, type Weekday } from "../api";
 import { centsFrom } from "../format";
 import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
@@ -128,6 +128,8 @@ interface Props {
   name: string;
   // The scout's draft: used until a person approved one.
   brief: string;
+  // What the draft's sentences were read from, and which of them need a person's eye.
+  claims?: readonly BriefClaim[];
   documents: readonly string[];
   // The agents ticked above that the project does not have yet.
   agents: readonly PickedAgent[];
@@ -167,7 +169,56 @@ export function ProjectSetup(props: Props) {
   return <SetupForm {...props} setup={setup} />;
 }
 
-function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApproved, setup }: Props & { setup: SetupOut }) {
+const PART: Record<BriefClaim["part"], string> = {
+  what: "What it is",
+  problem: "Why people need it",
+  who: "Who it is for",
+  does: "What it does",
+  planned: "Coming",
+};
+
+// Where the draft's sentences come from: the ones to check are always in view, the rest one click away. A quote
+// shows that the words are in the repository, not that the sentence follows from them: that is for the reader.
+function ClaimSources({ claims }: { claims: readonly BriefClaim[] }) {
+  const doubtful = claims.filter((claim) => claim.check !== "");
+  const others = claims.filter((claim) => claim.check === "");
+  return (
+    <div className="mt-2 flex flex-col gap-2 text-xs text-muted">
+      {doubtful.length > 0 && (
+        <div>
+          <p className="font-medium text-ink">Check these before you approve</p>
+          <ClaimList claims={doubtful} label="Sentences to check" />
+        </div>
+      )}
+      {others.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">Where the other sentences come from ({others.length})</summary>
+          <ClaimList claims={others} label="Sentences and their sources" />
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ClaimList({ claims, label }: { claims: readonly BriefClaim[]; label: string }) {
+  return (
+    <ul aria-label={label} className="mt-1 flex flex-col gap-1.5">
+      {claims.map((claim, at) => (
+        <li key={`${claim.part}-${String(at)}`} className="break-words">
+          <span className="text-ink">
+            {PART[claim.part]}: {claim.text}
+          </span>
+          {claim.check !== "" && <span className="block text-warn">Check this: {claim.check}</span>}
+          <span className="block">
+            “{claim.quote}” <span className="break-all">({claim.file})</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SetupForm({ slug, name, brief, claims = [], documents, agents, capMinor, busy, onApproved, setup }: Props & { setup: SetupOut }) {
   const ids = useId();
   const approved = setup.approved;
   const found = [...new Set([...(approved?.documents ?? []), ...documents])];
@@ -287,6 +338,7 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
             Use the scout's new draft
           </button>
         )}
+        {claims.length > 0 && <ClaimSources claims={claims} />}
       </div>
 
       {found.length > 0 && (

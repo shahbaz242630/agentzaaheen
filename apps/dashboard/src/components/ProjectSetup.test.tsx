@@ -298,3 +298,28 @@ describe("the services a project uses", () => {
     expect(screen.queryByText("Paddle")).not.toBeInTheDocument();
   });
 });
+
+describe("where the draft's sentences come from", () => {
+  const claim = (text: string, check = "") => ({ part: "does" as const, text, file: "README.md", quote: `words on ${text}`, check });
+
+  it("shows the ones to check at once, with why and the quote, and the rest behind one click", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show({ claims: [claim("Plans meals"), claim("Holds 40 recipes", "no text of the project holds 40")] });
+    const doubtful = within(await screen.findByRole("list", { name: "Sentences to check" }));
+    expect(doubtful.getAllByRole("listitem")).toHaveLength(1);
+    expect(doubtful.getByText("What it does: Holds 40 recipes")).toBeVisible();
+    expect(doubtful.getByText("Check this: no text of the project holds 40")).toBeVisible();
+    expect(doubtful.getByText(/words on Holds 40 recipes/)).toHaveTextContent("(README.md)");
+    expect(screen.getByText("What it does: Plans meals")).not.toBeVisible();
+    await userEvent.click(screen.getByText("Where the other sentences come from (1)"));
+    expect(screen.getByText("What it does: Plans meals")).toBeVisible();
+  });
+
+  it("shows nothing for advice saved before claims had sources", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show();
+    await screen.findByLabelText("Project brief");
+    expect(screen.queryByText(/Where the other sentences/)).toBeNull();
+    expect(screen.queryByText(/Check these/)).toBeNull();
+  });
+});

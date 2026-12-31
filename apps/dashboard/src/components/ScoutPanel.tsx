@@ -464,6 +464,7 @@ function Advice({ report, finishedAt, roles, given, busy, canAsk, onAsk, slug, n
         slug={slug}
         name={name}
         brief={report.brief}
+        claims={report.claims ?? []}
         documents={report.documents}
         agents={wanted}
         capMinor={capMinor}
