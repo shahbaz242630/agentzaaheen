@@ -71,6 +71,7 @@ class DatabaseSettings(BaseModel):
     max_size: int = Field(default=10, ge=1, le=50)
     connect_timeout_s: float = Field(default=10.0, gt=0, le=60)
     command_timeout_s: float = Field(default=10.0, gt=0, le=300)
+    read_only: bool = False  # Postgres itself refuses every write on these connections (a tool that reports)
 
 
 def json_dumps(value: object) -> str:
@@ -132,6 +133,9 @@ class Database:
     @classmethod
     async def open(cls, settings: DatabaseSettings) -> Database:
         """Connect. Raises ``StoreError(UNAVAILABLE)`` if the database cannot be reached."""
+        session = {"application_name": "agentzaaheen", "timezone": "UTC"}
+        if settings.read_only:
+            session["default_transaction_read_only"] = "on"
         async with _translated():
             pool = await asyncpg.create_pool(
                 dsn=settings.dsn.get_secret_value(),
@@ -140,7 +144,7 @@ class Database:
                 timeout=settings.connect_timeout_s,
                 command_timeout=settings.command_timeout_s,
                 init=_init_connection,
-                server_settings={"application_name": "agentzaaheen", "timezone": "UTC"},
+                server_settings=session,
             )
         return cls(pool)
 
