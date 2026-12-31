@@ -1,4 +1,4 @@
-"""Whether a sentence speaks of a planned thing by its whole name, whatever the product."""
+"""Whether a text may speak of a planned thing: found on purpose too often rather than too seldom."""
 
 from __future__ import annotations
 
@@ -6,78 +6,80 @@ import time
 
 import pytest
 
-from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
-
-
-def said(name: str, text: str) -> str:
-    return PlannedName(name).said_in(text)
+from agentzaaheen.core.llm_gateway.scout_planned import PlannedThing, says_to_come
 
 
 @pytest.mark.parametrize(
     ("name", "text"),
     [
-        ("Guest Follow-up", "It handles bookings, guest follow-ups, and can eventually manage calls."),
-        ("Guest Follow-up", "Automates bookings, guest followup and more."),
-        ("Guest Follow-up", "No more hassle: guest follow-ups are sent for you."),
-        ("Guest Follow-up", "Without effort, guest follow-ups run at night."),
-        ("Phone Reception", "It automates tasks like booking and phone reception."),
-        ("Shared Lists", "Keep a SHARED LIST with your family; more is coming soon."),
-        ("Shared Lists", "It now has shared lists. Voice will come later."),
-        ("Shared Lists", "It will remind you with shared lists."),  # "will" is said of things that work
-        ("Tours & Tickets", "Sells tours and tickets."),
+        ("Guest Follow-up", "It handles bookings, guest follow-ups and more."),
+        ("Guest Follow-up", "Automates bookings and guest followup."),
+        ("Guest Follow-up", "It follows up your guests while you sleep."),
+        ("Tours & Tickets", "Sells tickets for tours."),
         ("Party Boxes", "Pack a party box."),
-        ("Calendar", "Calendars: every date in one place"),
-        ("音声メモ機能", "家族のための音声メモ機能を提供します。"),
+        ("Online booking", "Books appointments online."),
+        ("Calendar", "It reads your calendar."),  # one word is enough
+        ("Kalender", "Mit Kalenderansicht für die Familie."),
+        ("カレンダー", "支出をカレンダーで毎日確認できます。"),
+        ("语音通话", "目前不支持语音通话。"),
+        ("달력", "달력으로 지출을 확인합니다."),
+        ("ปฏิทิน", "ปฏิทินสำหรับครอบครัว"),
     ],
 )
-def test_the_whole_name_said_as_working(name: str, text: str) -> None:
-    assert said(name, text) == "works"
+def test_the_name_in_any_order_ending_or_script(name: str, text: str) -> None:
+    assert PlannedThing(name).named_in(text)
+    assert PlannedThing(name).overlaps(text)
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("line", "text"),
     [
-        "Shared lists are coming soon.",
-        "It does not offer shared lists.",
-        "It doesn't have shared lists yet.",
-        "Homes without shared lists buy twice.",
-        "It has basic shared lists.",
+        ("Phone desk | Calls answered, messages taken.", "It can answer calls"),
+        ("Bank sync | Your bank statements arrive every night.", "Import bank statements from a file."),
+        ("Mahnungen | Mahnungen zu Rechnungen per E-Mail senden.", "Rechnungen per Mail senden."),
+        ("記録 | 毎日の支出を音声で記録します。", "家族の支出を音声で記録します。"),
     ],
 )
-def test_a_name_beside_a_not_or_a_soon_is_only_hedged(text: str) -> None:
-    assert said("Shared lists", text) == "hedged"
+def test_two_telling_words_of_the_description(line: str, text: str) -> None:
+    thing = PlannedThing(line.split(" | ", maxsplit=1)[0], line)
+    assert not thing.named_in(text) or "記" in line
+    assert thing.overlaps(text)
 
 
 @pytest.mark.parametrize(
-    "text", ["It follows up your guests while you sleep.", "Following up with guests is done for you."]
-)
-def test_the_words_in_another_order_are_only_a_maybe(text: str) -> None:
-    assert said("Guest Follow-up", text) == "maybe"
-
-
-@pytest.mark.parametrize(
-    ("name", "text"),
+    ("line", "text"),
     [
-        ("Calendar", "It reads your calendar."),  # a common word: it may be another thing, that works
-        ("Advanced reports", "It makes reports."),  # the basic one is live
-        ("Mobile app: offline maps", "Trip is a mobile app for walkers."),  # the area is not what is planned
-        ("Shared lists", "Lists of shared flats."),
-        ("Shared lists", "It is shared, lists everything."),
+        ("Phone desk | Calls answered, messages taken.", "Takes orders at every table."),
+        ("Recurring invoices | Every month by themselves.", "Chases unpaid invoices."),  # one shared word
+        ("Mobile app: offline maps", "Trip is a mobile app for walkers."),
+        ("Shared lists", ""),
         ("", "Anything."),
     ],
 )
-def test_another_thing_is_not_it(name: str, text: str) -> None:
-    assert said(name, text) == "no"
+def test_plainly_another_thing(line: str, text: str) -> None:
+    assert not PlannedThing(line.split(" | ", maxsplit=1)[0], line).overlaps(text)
 
 
-def test_names_that_differ_only_in_spelling_have_one_key() -> None:
-    assert PlannedName("The Guest Follow-ups").key == PlannedName("guest followup").key
-    assert PlannedName("Movies").key == PlannedName("movie").key
+def test_words_that_are_ordinary_in_the_project_do_not_count() -> None:
+    thing = PlannedThing("Team walls", "Team walls | Share garden plans with a club.")
+    assert thing.overlaps("Draw garden plans.")
+    assert not thing.overlaps("Draw garden plans.", ordinary={"garden"})
 
 
-@pytest.mark.parametrize("piece", ["a ", "a a a ", "soon ", ", ", "shared ", "'", "a'", ".", "not a "])
+@pytest.mark.parametrize(
+    "text", ["Maps are coming.", "Not yet ready.", "The app is on its way.", "Maps soon."]
+)
+def test_a_claim_that_says_it_is_not_there(text: str) -> None:
+    assert says_to_come(text)
+
+
+def test_ordinary_claims_do_not_say_so() -> None:
+    assert not any(map(says_to_come, ("Shows upcoming visits.", "Plans meals.", "Reminds you later.")))
+
+
+@pytest.mark.parametrize("piece", ["a ", "shared ", "'", "a'", ".", "字", "ก", "ing ", "calls calls "])
 def test_hostile_text_is_read_in_a_short_time(piece: str) -> None:
     began = time.perf_counter()
     for name in ("shared lists", "a a a a", piece * 40):
-        said(name, (piece * 3000)[:3000])
+        PlannedThing(name, (piece * 5000)[:5000]).overlaps((piece * 3000)[:3000])
     assert time.perf_counter() - began < 5

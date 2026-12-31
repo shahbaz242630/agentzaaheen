@@ -77,3 +77,16 @@ def test_hostile_documents_are_read_in_a_short_time(piece: str) -> None:
     began = time.perf_counter()
     read_document((piece * 20_000)[:20_000])
     assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize("piece", ["<!--", "<!-- ", "<!-- --", "<!-- a\n", "-->", "<!---->"])
+def test_comments_never_closed_are_read_in_a_short_time(piece: str) -> None:
+    text = (piece * 100_000)[:200_000]
+    began = time.perf_counter()
+    without_markup(text[:20_000])
+    read_document(text)
+    assert time.perf_counter() - began < 5
+
+
+def test_a_comment_goes_and_one_never_closed_stays() -> None:
+    assert without_markup("Plans <!-- a note --> walks <!-- and more") == "Plans walks <!-- and more"

@@ -28,8 +28,8 @@ from functools import cached_property
 from itertools import accumulate
 from pathlib import PurePosixPath
 
-from agentzaaheen.core.llm_gateway.scout_planned import UNSPACED, PlannedName, pieces
-from agentzaaheen.core.llm_gateway.scout_text import plain_text
+from agentzaaheen.core.llm_gateway.scout_planned import UNSPACED, PlannedThing, telling
+from agentzaaheen.core.llm_gateway.scout_text import plain_text, visible
 from agentzaaheen.core.sdk import RepoBundle, RepoFile, RepoProfile, contains_secret
 from agentzaaheen.core.sdk.doc_status import Block, Status, is_plan_document, read_document, without_markup
 from agentzaaheen.core.sdk.docs import is_doc
@@ -38,13 +38,12 @@ from agentzaaheen.core.sdk.repo_profile import PROVIDERS
 from agentzaaheen.core.sdk.site_status import BETWEEN, MARK
 from agentzaaheen.core.sdk.site_words import is_site_file, planned_names
 
-BOTH = " lists it as working, "  # in the words for two documents that disagree
 MAX_NAMES = 40  # planned things looked at: more would keep the dashboard waiting
 MAX_NAME = 80  # characters of one, as it is shown
 _A_LINE = 4  # words of a line that says something
 _MUCH = 8  # such lines from which a product has more than two things to tell
 _ORDINARY = 2  # lines on what works that may hold a telling word; with more it is an ordinary one
-_SHARED = 2  # telling words that make a claim and a planned line speak of one thing
+_SHARED = 2  # telling words that make two lines say the same
 _MAX_PLACES = 100  # places of one quote looked at
 _THIN_WORDS, _THIN_LETTERS, _THIN_UNSPACED = 3, 12, 6  # a quote with less says very little
 
@@ -79,7 +78,6 @@ class Place:
     path: str
     line: str
     status: Status
-    listed: bool  # a list item of a document that is there today
     doubt: str = ""
     plan: bool = False  # in a document that says what should be built
 
@@ -88,26 +86,20 @@ class Place:
 class Planned:
     """A thing code itself found to be planned.
 
-    ``marked``: the website marks the item itself, so that wins over any headline or document.
-    ``live_in``: for a document's plan only, another list of a document in which it works.
+    ``live_in``: for a document's plan only, another list of a document in which it works. The website's
+    own mark on an item is sure, so nothing disagrees with it.
     """
 
-    name: PlannedName
+    thing: PlannedThing
     shown: str  # shortened, without addresses
     path: str
     line: str
     live_in: str = ""
-    marked: bool = False
-
-    @cached_property
-    def telling(self) -> frozenset[str]:
-        """The telling words of its whole line: its name and what the page says of it."""
-        return frozenset().union(*pieces(self.line))
 
     @property
     def conflict(self) -> str:
         """The two sources that disagree, in plain words; empty when none does."""
-        return f"{self.live_in}{BOTH}{self.path} as planned" if self.live_in else ""
+        return f"{self.live_in} lists it as working, {self.path} as planned" if self.live_in else ""
 
 
 @dataclass(frozen=True)
@@ -168,7 +160,7 @@ class Sources:
 
         The same: one line on what works, elsewhere, holds most of the claim's telling words.
         """
-        words = frozenset().union(*pieces(claim))
+        words = telling(claim)
         return place.plan and not any(
             len(words & said) >= _SHARED and 2 * len(words & said) >= len(words)
             for text in self._texts if not text.plan
@@ -213,35 +205,17 @@ class Sources:
                 return rule.name
         return None
 
-    def described(self, text: str, quote: str, place: Place) -> tuple[Planned, bool] | None:
-        """The planned thing whose *description* the text tells in other words, if any, and how sure that is.
-
-        "It answers calls" may be read from a headline, while the planned "Phone desk" is described as
-        "Calls answered, messages taken". A clause must share two telling words with the planned line;
-        words that several lines on what works hold are ordinary and do not count. It is sure when most of
-        the clause is that, no other line on what works holds those words (the same headline said twice
-        does not count), and both stand in one file, whose own marks say what works; never when the quote
-        is a listed thing of its own.
-        """
-        said = _form(quote)
-        others = Counter(w for form, words in self._live_lines if said not in form for w in words)
-        found: tuple[Planned, bool] | None = None
-        for words in pieces(text):
-            telling = {w for w in words if others[w] <= _ORDINARY}
-            for planned in self.planned:
-                shared = telling & planned.telling
-                if len(shared) >= _SHARED and planned.line != place.line:
-                    alone = sum(others[w] == 0 for w in shared) >= _SHARED and 2 * len(shared) > len(words)
-                    if alone and planned.path == place.path and not place.listed:
-                        return planned, True
-                    found = found or (planned, False)
-        return found
+    @cached_property
+    def ordinary(self) -> frozenset[str]:
+        """Telling words that several lines on what works hold: two texts that share one share little."""
+        held = Counter(w for t in self._texts for said in _telling_lines(t) for w in said)
+        return frozenset(w for w, lines in held.items() if lines > _ORDINARY)
 
     def _read_planned(self, bundle: RepoBundle) -> tuple[tuple[Planned, ...], int]:
         """What code found to be planned, each once, and how many more there are than are looked at."""
-        itself = PlannedName(bundle.repo.rpartition("/")[2]).key  # the project is no feature of itself
+        itself = PlannedThing(bundle.repo.rpartition("/")[2]).key  # the project is no feature of itself
         live = {  # only for another document's plan: the website's own mark on an item is sure
-            PlannedName(b.item).key: t.path
+            PlannedThing(b.item).key: t.path
             for t in self._texts if t.document
             for b in t.blocks if b.item and b.status is Status.LIVE
         }  # fmt: skip
@@ -249,28 +223,17 @@ class Sources:
         for text in self._texts:
             for block in text.blocks:
                 if block.status is Status.PLANNED and block.item:
-                    name = PlannedName(block.item)
-                    if name.key and name.key != itself and name.key not in found:
+                    thing = PlannedThing(block.item, block.text)
+                    if thing.key and thing.key != itself and thing.key not in found:
+                        live_in = live.get(thing.key, "") if text.document else ""
                         shown = safe_name(block.item)
-                        marked = not text.document
-                        live_in = "" if marked else live.get(name.key, "")
-                        found[name.key] = Planned(name, shown, text.path, block.text, live_in, marked)
+                        found[thing.key] = Planned(thing, shown, text.path, block.text, live_in)
         shown_ones = [p for p in found.values() if p.shown and not contains_secret(p.line)]
         return tuple(shown_ones[:MAX_NAMES]), len(found) - min(len(shown_ones), MAX_NAMES)
 
     def _holds(self, name: str) -> bool:
         parts = [p for p in re.split(r"[-.]", name.casefold()) if p]
         return all(p in _COMMON or p in self._words or p.removesuffix("s") in self._words for p in parts)
-
-    @cached_property
-    def _live_lines(self) -> list[tuple[str, frozenset[str]]]:
-        """The lines on what works, each with its telling words."""
-        return [
-            (form, frozenset().union(*pieces(block.text)))
-            for text in self._texts
-            for block, form in zip(text.blocks, text.forms, strict=True)
-            if block.status is not Status.PLANNED
-        ]
 
     @cached_property
     def _words(self) -> frozenset[str]:
@@ -343,7 +306,7 @@ def _read(f: RepoFile) -> _Text:
 
 
 def _telling_lines(text: _Text) -> list[frozenset[str]]:
-    return [frozenset().union(*pieces(b.text)) for b in text.blocks if b.status is Status.LIVE]
+    return [telling(b.text) for b in text.blocks if b.status is Status.LIVE]
 
 
 def _site_block(line: str) -> Block:
@@ -353,7 +316,7 @@ def _site_block(line: str) -> Block:
 
 def _form(text: str) -> str:
     """The words to compare: no markup and no mark, small letters, plain quote signs and dashes."""
-    words = without_markup(text).translate(_SAME).casefold()
+    words = visible(without_markup(text)).translate(_SAME).casefold()
     return " ".join(words.replace(MARK.strip(), " ").split())
 
 
@@ -391,8 +354,7 @@ def _place(text: _Text, wanted: str, at: int, end: int) -> Place:
         doubt = "that sentence compares it with something else"
     elif _is_thin(wanted) and wanted not in {form, _form(block.item), *form.split(BETWEEN)}:
         doubt = "its quote is very short"
-    listed = text.document and bool(block.item) and status is Status.LIVE
-    return Place(text.path, block.text, status, listed, doubt, text.plan)
+    return Place(text.path, block.text, status, doubt, text.plan)
 
 
 def _is_thin(wanted: str) -> bool:
@@ -432,4 +394,4 @@ def _of_another(before: str) -> bool:
     return clause[0] in {"which", "that", "who"} or _COMPARES.search(" ".join(clause)) is not None
 
 
-__all__ = ["BOTH", "Place", "Planned", "Sources", "product_files", "safe_name", "suggested_services"]
+__all__ = ["Place", "Planned", "Sources", "product_files", "safe_name", "suggested_services"]

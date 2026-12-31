@@ -181,7 +181,7 @@ def test_many_planned_things_are_capped_counted_and_quick() -> None:
     began = time.perf_counter()
     for n in range(40):
         for planned in sources.planned:
-            planned.name.said_in(f"{n} " + "watch the builds and write " * 9)
+            planned.thing.overlaps(f"{n} " + "watch the builds and write " * 9)
     assert time.perf_counter() - began < 1
 
 

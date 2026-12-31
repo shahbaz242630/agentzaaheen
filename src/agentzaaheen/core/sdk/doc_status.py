@@ -46,7 +46,6 @@ class Block:
     item: str = ""
 
 
-_COMMENT = re.compile(r"<!--(?:(?!-->).){0,2000}-->", re.DOTALL)
 _IMAGE = re.compile(r"!\[[^\[\]\n]{0,300}\](?:\([^()\n]{0,500}\)|\[[^\[\]\n]{0,100}\])")
 _LINK = re.compile(r"\[([^\[\]\n]{0,300})\](?:\([^()\n]{0,500}\)|\[[^\[\]\n]{0,100}\])")
 _FOOTNOTE = re.compile(r"\[\^[^\[\]\n]{1,40}\]:?")
@@ -99,9 +98,19 @@ def is_plan_document(name: str, title: str) -> bool:
 
 def without_markup(text: str) -> str:
     """The words a reader sees: no images, tags, link targets, footnotes, entities or emphasis signs."""
-    text = _LINK.sub(r"\1", _IMAGE.sub(" ", _FOOTNOTE.sub("", _COMMENT.sub(" ", text))))
+    text = _LINK.sub(r"\1", _IMAGE.sub(" ", _FOOTNOTE.sub("", _without_comments(text))))
     text = _LINK.sub(r"\1", text)  # a badge is an image inside a link
     return " ".join(html.unescape(_SIGNS.sub("", _TAG.sub("", text))).split())
+
+
+def _without_comments(text: str) -> str:
+    """The text without ``<!-- ... -->``; one that is never closed stays. Each end is looked for once."""
+    kept: list[str] = []
+    at = 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        kept += [text[at:start], " "]
+        at = end + 3
+    return "".join(kept) + text[at:]
 
 
 def said_status(words: str) -> Status | None:
@@ -117,7 +126,7 @@ def said_status(words: str) -> Status | None:
 
 def read_document(text: str) -> list[Block]:
     """The document's blocks in reading order."""
-    return _Reader().read(_COMMENT.sub(" ", text).splitlines())
+    return _Reader().read(_without_comments(text).splitlines())
 
 
 class _Reader:

@@ -1,164 +1,128 @@
-"""Whether a sentence speaks of a planned thing by its name.
+"""Whether a text may speak of a planned thing.
 
 A project plans "Guest Follow-up"; the model writes "it handles invoices, guest
 follow-ups and more". Agents that read that would promise it to customers.
-:meth:`PlannedName.said_in` compares the words of the *whole* name; case,
-plurals, hyphens and "followup" for "follow-up" make no difference. It says
+:meth:`PlannedThing.overlaps` finds such a text, on purpose too often rather
+than too seldom: an overlap removes nothing. It only puts the claim among the
+things that are "not clear if they work yet", for the owner to settle. A text
+overlaps when it holds
 
-- **works** when the name stands there and nothing beside it says that it is
-  still to come, or is not there;
-- **hedged** when something does;
-- **maybe** when only the words are there, in another order ("follows up your
-  guests");
-- **no** otherwise. A name of one word ("Calendar") is too little to go by: it
-  counts only when it is the whole text, or stands alone before a colon.
+- every telling word of the thing's name, in any order ("follows up your
+  guests"); for a name of one word that one word is enough;
+- or two telling words of the thing's whole line, its description included:
+  "answers calls", where the planned "Phone desk" says "Calls answered,
+  messages taken".
 
-"Works" is what a claim is taken out for, so it needs the name itself; the others
-only mark it for a person. The few English words here can only turn "works"
-into "hedged". Texts and names are short, and every loop is bounded by them.
+Words are compared by their beginnings and small letters, never by meaning, so
+this needs no list of languages. In scripts that put no space between words the
+name itself, or a run of characters of the line, is looked for.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection
 from functools import lru_cache
-from itertools import takewhile
-from typing import Literal
-
-Said = Literal["works", "hedged", "maybe", "no"]
 
 # Chinese, Japanese, Thai, Lao, Khmer and Burmese put no space between words.
 UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
-_TOKEN = re.compile(r"\w+(?:['\u2019]\w+)*|&|[,;:()\u2013\u2014\u3001\u3002]|[.!?]+(?=\s|$)")
-_WORD = re.compile(r"\w")
-_ARTICLES = frozenset({"a", "an", "the"})
-_LEAST_ANY_ORDER = 3  # words a name needs to be looked for in another order
-_EXTRA_WORDS = 2  # that may stand between them ("follows up all your guests")
-_LEAST_UNSPACED = 4  # characters of a name in a script without spaces
-_LEAST_LETTERS = 3  # of a telling word
+# With Korean, whose words carry their endings: a name is looked for inside them too.
+_JOINED = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]+"
+)
+_TOKEN = re.compile(r"[^\W_]+")
+_LEAST_NAME = 2  # characters of a name in such a script
+_RUN = 6  # characters of a line in such a script that a text must hold in a row
+_LEAST_LETTERS = 4  # of a telling word of a description
+_INSIDE = 5  # letters a word needs to be found inside a longer one ("Kalender", "Kalenderansicht")
+_WRITTEN_AS_ONE = 8  # letters of a name of several words, looked for without its spaces
+_SHARED = 2  # telling words of a description
 _SAY_LITTLE = frozenset(
-    {"the", "and", "you", "your", "for", "from", "with", "its", "are", "can", "all", "any", "each", "every",
-     "that", "this", "what", "when", "who", "how", "has", "have", "will", "not", "one", "into", "their",
-     "they", "them", "our", "out", "own", "other", "more", "even", "while", "planned"}
+    {"a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "it", "is", "are", "be", "as", "we",
+     "you", "your", "for", "from", "with", "its", "can", "all", "any", "each", "every", "that", "this",
+     "what", "when", "while", "who", "how", "has", "have", "will", "not", "into", "their", "they", "them",
+     "our", "own", "other", "more", "even", "than", "then", "there", "here", "where", "which", "coming",
+     "soon", "planned", "later"}
 )  # fmt: skip
-_COLONS = frozenset({":", "\u2013", "\u2014"})
-_ENDS_PIECE = frozenset({"and", "or", "but", "with", "while"})
-_TO_COME = frozenset(
-    {"soon", "coming", "later", "planned", "upcoming", "roadmap", "eventually", "future", "yet",
-     "not", "no", "without", "cannot", "basic", "simple", "limited"}
-)  # fmt: skip
+# Words that say "not there yet": enough to doubt a claim, never to decide.
+_TO_COME = re.compile(
+    r"\b(?:not yet|yet to|soon|eventually|in the future|on (?:its|the) way|coming later|(?:is|are) coming"
+    r"|(?:is|are) (?:only )?planned|will be (?:added|available|released))\b",
+    re.IGNORECASE,
+)
 
 
-class PlannedName:
-    """A planned thing's name, read once and compared with many texts."""
+class PlannedThing:
+    """A planned thing's name and the line that tells of it, read once and compared with many texts."""
 
-    def __init__(self, name: str) -> None:
-        tokens = [t for t in _tokens(name) if _WORD.match(t)]
-        while tokens and tokens[0] in _ARTICLES:
-            tokens.pop(0)
+    def __init__(self, name: str, line: str = "") -> None:
+        words = [_root(t) for t in _tokens(name)]
         self.name = name
-        self.words = tuple(_singular(t) for t in tokens)
-        self.key = "".join(self.words)  # the same for names that differ only in spelling
-        self._roots = Counter(_root(t) for t in tokens)
-        self._unspaced = len(UNSPACED.findall(self.key)) >= _LEAST_UNSPACED
+        self.line = line
+        self.key = "".join(w for w in words if w not in _SAY_LITTLE) or "".join(words)
+        self._name = frozenset(w for w in words if w not in _SAY_LITTLE) or frozenset(words)
+        self._line = telling(line)
+        self._joined = "".join(_JOINED.findall(name))
+        self._runs = _runs(line)
 
-    def said_in(self, text: str) -> Said:
-        """Whether the text speaks of the thing."""
-        tokens = _tokens(text)
-        if not self.key:
-            return "no"
-        if self._unspaced and self.key in "".join(map(_singular, tokens)):
-            return "works"
-        if len(self.words) == 1:
-            head = [_singular(t) for t in takewhile(lambda t: t not in _COLONS, tokens) if _WORD.match(t)]
-            return "works" if head == list(self.words) else "no"
-        spans = self._spans(tokens)
-        if any(not _to_come(tokens, at, end) for at, end in spans):
-            return "works"
-        if spans:
-            return "hedged"
-        return "maybe" if self.words_in(tokens) else "no"
+    def named_in(self, text: str) -> bool:
+        """Whether the text holds every telling word of the name."""
+        if len(self._joined) >= _LEAST_NAME and self._joined in "".join(_JOINED.findall(text)):
+            return True
+        said = [_root(t) for t in _tokens(text)]
+        if len(self._name) > 1 and len(self.key) >= _WRITTEN_AS_ONE and self.key in "".join(said):
+            return True  # "followup" for "follow-up"
+        words = set(said)
+        return bool(self._name) and all(any(_alike(n, w) for w in words) for n in self._name)
 
-    def words_in(self, tokens: Sequence[str] | str) -> bool:
-        """Whether all its words stand near each other in one clause, in any order (three words or more)."""
-        if isinstance(tokens, str):
-            tokens = _tokens(tokens)
-        if len(self.words) < _LEAST_ANY_ORDER:
-            return False
-        roots = [_root(t) if _WORD.match(t) else "" for t in tokens]
-        if self._roots - Counter(roots):
-            return False
-        size = self._roots.total() + _EXTRA_WORDS
-        for at, root in enumerate(roots):
-            if root in self._roots:
-                near = roots[at : at + size]
-                clause = near[: near.index("")] if "" in near else near
-                if not self._roots - Counter(clause):
-                    return True
-        return False
-
-    def _spans(self, tokens: Sequence[str]) -> list[tuple[int, int]]:
-        """Where the name stands: first and one past the last token."""
-        found: list[tuple[int, int]] = []
-        for at in range(len(tokens)):
-            said = ""
-            for end in range(at, len(tokens)):
-                said += _singular(tokens[end]) if _WORD.match(tokens[end]) else "\0"
-                if said == self.key:
-                    found.append((at, end + 1))
-                if not self.key.startswith(said):
-                    break
-        return found
+    def overlaps(self, text: str, ordinary: Collection[str] = ()) -> bool:
+        """Whether the text may speak of the thing. ``ordinary``: words that say nothing in this project."""
+        if self.named_in(text) or not self._runs.isdisjoint(_runs(text)):
+            return True
+        words = [w for w in telling(text) if w not in ordinary]
+        return sum(any(_alike(w, of) for of in self._line) for w in words) >= _SHARED
 
 
-@lru_cache(maxsize=256)  # one text is compared with every planned name
+def says_to_come(text: str) -> bool:
+    """Whether the text itself says that something is not there yet (in English; elsewhere never)."""
+    return _TO_COME.search(text) is not None
+
+
+def telling(text: str) -> frozenset[str]:
+    """The words of a text that say something, by their roots."""
+    words = (t for t in _tokens(text) if len(t) >= _LEAST_LETTERS and t not in _SAY_LITTLE)
+    return frozenset(_root(t) for t in words)
+
+
+@lru_cache(maxsize=256)  # one text is compared with every planned thing
 def _tokens(text: str) -> tuple[str, ...]:
-    said = re.sub(r"['\u2019]s\b", "", text.casefold())
-    return tuple("and" if t == "&" else t for t in _TOKEN.findall(said))
+    return tuple(_TOKEN.findall(re.sub(r"['\u2019]s\b", "", text.casefold())))
 
 
-def pieces(text: str) -> list[frozenset[str]]:
-    """The telling words of each clause, in their plain form ("answers your calls": answer, call)."""
-    found: list[set[str]] = [set()]
-    for token in _tokens(text):
-        if _ends_piece(token):
-            found.append(set())
-        elif len(token) >= _LEAST_LETTERS and token not in _SAY_LITTLE:
-            found[-1].add(_root(token))
-    return [frozenset(p) for p in found if p]
-
-
-def _singular(word: str) -> str:
-    """A word without its plural ending. Rough, but the same for both sides of a comparison."""
-    if len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
-        word = word[:-1]
-    if word.endswith("ie"):
-        return word[:-2] + "y"
-    return word[:-1] if word.endswith(("xe", "che", "she", "sse")) else word
+@lru_cache(maxsize=256)
+def _runs(text: str) -> frozenset[str]:
+    return frozenset(
+        run[at : at + _RUN] for run in _JOINED.findall(text) for at in range(len(run) - _RUN + 1)
+    )
 
 
 def _root(word: str) -> str:
-    """The singular without "-ing" or "-ed"."""
-    word = _singular(word)
+    """A word without a plural, "-ing" or "-ed". Rough, but the same for both sides of a comparison."""
+    if len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    if word.endswith("ie"):
+        word = word[:-2] + "y"
     for ending in ("ing", "ed"):
-        if word.endswith(ending) and len(word) - len(ending) >= 4:
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
             return word[: -len(ending)]
-    return word
+    return word[:-1] if len(word) > 3 and word.endswith("e") else word
 
 
-def _to_come(tokens: Sequence[str], at: int, end: int) -> bool:
-    """Whether the words right around the name, up to the next comma or "and", say it is not there yet."""
-    while at > 0 and not _ends_piece(tokens[at - 1]):
-        at -= 1
-    while end < len(tokens) and not _ends_piece(tokens[end]):
-        end += 1
-    return any(t in _TO_COME or t.endswith(("n't", "n\u2019t")) for t in tokens[at:end])
+def _alike(one: str, other: str) -> bool:
+    if one == other:
+        return True
+    short, long = sorted((one, other), key=len)
+    return len(short) >= _INSIDE and short in long
 
 
-def _ends_piece(token: str) -> bool:
-    return token in _ENDS_PIECE or not _WORD.match(token)
-
-
-__all__ = ["UNSPACED", "PlannedName", "Said", "pieces"]
+__all__ = ["UNSPACED", "PlannedThing", "says_to_come", "telling"]

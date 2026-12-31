@@ -32,8 +32,8 @@ It also writes the project's **brief** (what it is, who it is for, what it
 does, and apart from that what is only planned), which its agents will read
 once a person has approved the setup: until then it is a draft from untrusted
 files. A small model tells a different story on every run, so **each claim
-comes with the words it was read from**, and code leaves out a claim whose
-words are not there or that goes against what code knows
+comes with the words it was read from**. Code leaves out a claim whose words
+are not there, and sets apart one that may be about a planned thing
 (:mod:`~agentzaaheen.core.llm_gateway.scout_brief`). The report's ``claims``
 keep the quotes. The summary is the brief's own first part, not a second
 telling. Which documents tell about the product is code's own choice
@@ -66,16 +66,17 @@ from agentzaaheen.core.llm_gateway.scout_brief import (
     MAX_BRIEF,
     MAX_CLAIM,
     MAX_CLAIMS,
+    MAX_LINES,
     MAX_QUOTE,
     BriefClaim,
     CheckedBrief,
     Fault,
     Part,
     check_brief,
-    filled,
+    merged,
     tell,
 )
-from agentzaaheen.core.llm_gateway.scout_planned import PlannedName
+from agentzaaheen.core.llm_gateway.scout_planned import PlannedThing
 from agentzaaheen.core.llm_gateway.scout_sources import Sources, product_files, suggested_services
 from agentzaaheen.core.llm_gateway.scout_text import plain_text
 from agentzaaheen.core.sdk import (
@@ -278,6 +279,10 @@ class ScoutReport(_Shape):
     brief: str = Field(default="", max_length=MAX_BRIEF)
     # What each claim in the brief was read from; empty in advice saved before January 2027.
     claims: tuple[BriefClaim, ...] = Field(default=(), max_length=MAX_ALL_CLAIMS)
+    # Apart from the brief's text, for they hold the repository's words: what is planned, and what is not
+    # clear to work yet. Before January 2027 the planned things stood in the text.
+    planned: tuple[str, ...] = Field(default=(), max_length=MAX_LINES)
+    unclear: tuple[str, ...] = Field(default=(), max_length=MAX_LINES)
     documents: tuple[str, ...] = Field(default=(), max_length=MAX_DOCUMENTS)  # picked by code
 
 
@@ -422,6 +427,7 @@ class ReadAnswer:
     role_notes: tuple[str, ...]  # the report's notes that are about its roles
     brief: CheckedBrief
     profile: RepoProfile | None
+    sources: Sources
 
     @property
     def worth(self) -> tuple[bool, int, int]:
@@ -438,8 +444,10 @@ class ReadAnswer:
         if len(other.report.roles) > len(self.report.roles):
             role_notes = other.role_notes
             change |= {"roles": other.report.roles, "not_reviewed": other.report.not_reviewed}
-        brief = filled(self.brief, other.brief, self.profile)
-        change |= {"brief": brief.text, "claims": brief.claims, "notes": (*role_notes, *brief.notes)}
+        brief = merged(self.brief, other.brief, self.sources, self.profile)
+        change |= {"brief": brief.text, "claims": brief.claims}
+        change |= {"planned": brief.planned, "unclear": brief.unclear}
+        change |= {"notes": (*role_notes, *brief.notes)}
         change |= {"summary": plain_text(brief.said("what"), MAX_SUMMARY)}
         return self.report.model_copy(update=change)
 
@@ -462,7 +470,8 @@ def read_answer(
     sources = Sources(bundle, profile)
     brief = check_brief(data.get("brief"), sources, profile)
     signs = {s.name: s.files for s in work_signs(bundle.paths, profile)}
-    advice, role_notes = _advice(given, roles, signs, lambda r: _against_facts(r, brief.planned, sources))
+    things = [p.thing for p in sources.planned]
+    advice, role_notes = _advice(given, roles, signs, lambda r: _against_facts(r, things, sources))
     report = ScoutReport(
         summary=plain_text(brief.said("what"), MAX_SUMMARY),
         roles=advice,
@@ -470,11 +479,13 @@ def read_answer(
         suggested_providers=_providers(data.get("extra_providers"), bundle, profile),
         notes=(*role_notes, *brief.notes),
         brief=brief.text,
+        planned=brief.planned,
+        unclear=brief.unclear,
         claims=brief.claims,
         documents=pick_documents(bundle.paths),
     )
     again = None if sources.empty else tell(brief.faults)
-    return ReadAnswer(report, brief.faults, again, role_notes, brief, profile)
+    return ReadAnswer(report, brief.faults, again, role_notes, brief, profile, sources)
 
 
 def _advice(
@@ -515,11 +526,9 @@ def _advice(
     return ordered, _notes(ordered, unknown, broken, rewritten)
 
 
-def _against_facts(reason: str, planned: Sequence[PlannedName], sources: Sources) -> bool:
+def _against_facts(reason: str, planned: Sequence[PlannedThing], sources: Sources) -> bool:
     """Whether a role's reason says that a planned thing works, or names a service code did not find."""
-    return sources.service_not_found(reason) is not None or any(
-        name.said_in(reason) == "works" for name in planned
-    )
+    return sources.service_not_found(reason) is not None or any(thing.named_in(reason) for thing in planned)
 
 
 def _own_reason(sign: object, role: RoleBrief, signs: Mapping[str, tuple[str, ...]]) -> str:
