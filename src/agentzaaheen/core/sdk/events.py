@@ -973,7 +973,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The Board reviewer's answer on try {attempt} was not a review: {reason} ({chars} characters).",
         why="Only the exact JSON shape counts, so nothing is guessed from an answer; one that is only too "
         "long is shortened instead.",
-        next="It is asked once more. If it repeats with 'cut_off', the reviewer's output cap is too small.",
+        next="It is asked once more, then a person decides. If it repeats with 'cut_off', the reviewer's "
+        "output cap is too small; with 'contradicts', its verdict did not follow from its own points.",
+    ),
+    "board_later_round_judged": LogEvent(
+        "info",
+        what="The Board looked at a changed result (round {attempt}): of its earlier points {settled} are "
+        "settled and {open} still open; {serious} new serious point(s), {minor} small remark(s).",
+        why="In a later round the Board checks its own earlier points first. A new point counts only when it "
+        "is serious; a small remark never sends a result back.",
+        next="Nothing to do; the next lines say what the Board decided.",
     ),
     "board_review_without_brief": LogEvent(
         "info",

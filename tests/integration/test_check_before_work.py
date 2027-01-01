@@ -43,6 +43,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
 )
 from agentzaaheen.core.store.board_settings import BoardChange, BoardSettings, BoardSettingsRows
+from tests.fixtures.later_rounds import in_round
 from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
@@ -153,7 +154,7 @@ class Claude:
         texts = [p.text for p in parts]
         self.names = [t for t in texts if t.startswith("## The project's name")]
         self.shown.append([t for t in texts if t not in self.names])
-        return ReviewReply(self.answers.pop(0), MODEL, 2_000)
+        return ReviewReply(in_round(self.answers.pop(0), parts), MODEL, 2_000)
 
     async def write(self, _system: str, _parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
         raise AssertionError("the Board never had to finish it")

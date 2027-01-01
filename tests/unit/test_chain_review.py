@@ -45,6 +45,7 @@ from agentzaaheen.core.store import (
     TaskState,
     WorkspaceRow,
 )
+from tests.fixtures.later_rounds import in_round
 from tests.unit.test_log_door_lines import lines
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -142,7 +143,8 @@ class Claude:
         self.asked.append((system, list(parts)))
         if self.refuse is not None:
             raise ReviewRefused(self.refuse)
-        return ReviewReply(self.answers.pop(0), "claude-sonnet-5-5", 1_500, declined=self.declined)
+        said = in_round(self.answers.pop(0), parts)
+        return ReviewReply(said, "claude-sonnet-5-5", 1_500, declined=self.declined)
 
 
 def reviewer(data: Data, claude: Claude | None, *, rules: dict[str, str] | None = PACK) -> BoardReviewer:
