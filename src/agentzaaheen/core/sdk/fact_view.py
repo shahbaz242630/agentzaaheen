@@ -12,10 +12,12 @@
 
 **Roles that work on the open web** (:data:`WEB_TOOLS` on the card, and no row of its own) get
 :func:`public_view` instead: a few fixed sentences, with no number of the business, no service, no file
-and no word anyone wrote. A run given it has read nothing internal, so it can keep its web tools.
+and no word anyone wrote. A run given it has read nothing internal, so it can keep its web tools. An agent a
+person gave a custom server's tool gets it too (``gives_out``), whatever its role: that tool carries words out
+as well. Only the card's own row says otherwise, and then those tools are closed.
 
-**Rule for whoever connects this:** a run that is given any view that is not public
-(:attr:`SheetView.public`) must have its web tools closed, whatever its job card says. The card chooses
+**The rule for a run** (``core.runner.today_facts``): one that is given any view that is not public
+(:attr:`SheetView.public`) has its web tools closed, whatever its job card says. The card chooses
 the view; it never chooses to keep the web open beside internal facts and people's words.
 
 **How much.** :data:`ROLE_BYTES` is a hard cap in UTF-8 bytes, everything counted. The local model has
@@ -138,12 +140,15 @@ def sections_for(role_id: str, *, tools: Collection[str] = (), card: str = "") -
     return _ordered(found) if found else DEFAULT_SECTIONS
 
 
-def is_public(role_id: str, *, tools: Collection[str] = (), card: str = "") -> bool:
-    """Whether the role is given the public-safe view: its card says so, or it works on the open web."""
+def is_public(role_id: str, *, tools: Collection[str] = (), card: str = "", gives_out: bool = False) -> bool:
+    """Whether the role is given the public-safe view: its card says so, or it works on the open web.
+
+    ``gives_out``: a person gave this agent a tool that carries words out (a custom server's).
+    """
     asked = _asked(role_id, card, quiet=True)
     if asked is not None:
         return _PUBLIC in asked
-    return role_id not in ROLE_SECTIONS and bool(WEB_TOOLS & set(tools))
+    return gives_out or (role_id not in ROLE_SECTIONS and bool(WEB_TOOLS & set(tools)))
 
 
 def _asked(role_id: str, card: str, *, quiet: bool = False) -> frozenset[str] | None:
@@ -210,11 +215,17 @@ def view(
     return _render(sheet, wanted, kept, now, left_out=len(facts) - len(kept)) if kept else shown
 
 
-def role_view(
-    sheet: FactSheet, role_id: str, *, tools: Collection[str], card: str, now: datetime
+def role_view(  # noqa: PLR0913  # the sheet, whose view, by what, and when
+    sheet: FactSheet,
+    role_id: str,
+    *,
+    tools: Collection[str],
+    card: str,
+    now: datetime,
+    gives_out: bool = False,
 ) -> SheetView:
     """What the agent of one role is given with its task."""
-    if is_public(role_id, tools=tools, card=card):
+    if is_public(role_id, tools=tools, card=card, gives_out=gives_out):
         return public_view(sheet)
     return view(sheet, sections_for(role_id, tools=tools, card=card), now=now)
 

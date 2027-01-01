@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -36,7 +36,7 @@ from tests.fixtures.fact_projects import (
     World,
     down,
 )
-from tools.dashboard_fact_sheets import LaptopFactSheets, services_of
+from tools.dashboard_fact_sheets import LaptopFactSheets, SheetDesk, services_of
 from tools.dashboard_github_keys import GitHubKeys
 from tools.fact_sheet_code import Before, CodeRead
 
@@ -478,3 +478,17 @@ def test_the_services_come_from_the_connectors_own_manifests() -> None:
     assert (found["paddle"].card, found["paddle"].more) == ("paddle", ("clients",))
     assert found["gmail"].card is None  # signed in to: it fills no card
     assert "availability" not in found  # not something a project connects
+
+
+def test_the_desk_hands_out_nothing_until_the_job_is_there() -> None:
+    async def body() -> None:
+        desk, world = SheetDesk(), World()
+        assert await desk.for_run(GARDEN) is None
+        desk.open(None)  # an install that makes none
+        assert await desk.on(GARDEN, UUID(int=1)) is None
+        desk.open(world.job(Kept()))
+        made = await desk.for_run(GARDEN, asked=True)
+        assert made is not None
+        assert await desk.on(GARDEN, made.id) == made
+
+    asyncio.run(body())

@@ -53,6 +53,7 @@ from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
     Action,
     ActionLevel,
+    DataClass,
     SourceError,
     ToolLevel,
     ToolSpec,
@@ -155,6 +156,10 @@ class ToolDoor:
         self._project = project
         self._specs = {name: specs[name] for name in agent.tools if name in specs}
         self._runs = {name: run for name, run in runs.items() if name in self._specs}
+        # A run that starts with internal facts and people's words may send nothing out, from its first call
+        # on: the gate refuses these, and the model is not even offered them.
+        inside = state.trust is Trust.UNTRUSTED and state.data_class is not DataClass.PUBLIC
+        self._closed = tuple(name for name, s in sorted(self._specs.items()) if inside and s.outbound)
         self._checks = checks
         self._names = names
         self._clock = clock
@@ -179,8 +184,13 @@ class ToolDoor:
         A read with no function behind it can only be refused (30 Dec 2026: Monitoring's scheduled run was
         offered five). A draft or act tool never runs, it becomes a proposal, so it is always offered.
         """
-        gone = set(self.cannot_run)
+        gone = {*self.cannot_run, *self._closed}
         return tuple(self._specs[name] for name in sorted(self._specs) if name not in gone)
+
+    @property
+    def closed(self) -> tuple[str, ...]:
+        """This run's own tools that carry words out, closed from its start by what it was given."""
+        return self._closed
 
     @property
     def cannot_run(self) -> tuple[str, ...]:
@@ -188,7 +198,7 @@ class ToolDoor:
         return tuple(
             name
             for name, spec in sorted(self._specs.items())
-            if spec.level is ToolLevel.READ and name not in self._runs
+            if spec.level is ToolLevel.READ and name not in self._runs and name not in self._closed
         )
 
     async def use(self, tool: str, args: Mapping[str, object], *, target: Target | None = None) -> ToolAnswer:

@@ -30,7 +30,7 @@ from agentzaaheen.core.llm_gateway.board_review import REVIEWER, GatedReviewMode
 from agentzaaheen.core.net import ClaudeClient
 from agentzaaheen.core.registry.roles import load_roles
 from agentzaaheen.core.runner.board_decide import BoardDecider
-from agentzaaheen.core.runner.chain_review import BOARD_REVIEWER, BoardReviewer, ReviewAsker
+from agentzaaheen.core.runner.chain_review import BOARD_REVIEWER, BoardReviewer, ReviewAsker, SheetReader
 from agentzaaheen.core.store import ModelCalls
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools.dashboard_board import LaptopBoardData
@@ -81,11 +81,13 @@ def board_reviewer(
     *,
     clock: Callable[[], datetime],
     transport: httpx.AsyncBaseTransport | None = None,
+    sheets: SheetReader | None = None,
 ) -> BoardReviewer:
     """The Board reviewer of finished chain runs, on the laptop database and the tenant's Claude key.
 
     The Board then accepts a ``ready`` result itself where the project's owner switched it on (ADR-051).
+    ``sheets``: where the fact sheet an agent was given is read.
     """
     model = LaptopReviewModel(switches, clock=clock, transport=transport)
     board = BoardDecider(LaptopBoardData(switches), clock=clock)
-    return BoardReviewer(switches, model, rules=reviewer_rules(), clock=clock, board=board)
+    return BoardReviewer(switches, model, rules=reviewer_rules(), clock=clock, board=board, sheets=sheets)

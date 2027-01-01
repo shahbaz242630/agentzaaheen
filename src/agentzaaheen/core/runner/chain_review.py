@@ -78,8 +78,10 @@ from agentzaaheen.core.policy.data_sources import RunRecord, SourceFacts
 from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook, FixStep, rules_hash
 from agentzaaheen.core.runner.board_fix import FixAsker, OwnVersion, persons_matter, read_outside
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
+from agentzaaheen.core.runner.today_facts import BOARD_HEADING, board_part
 from agentzaaheen.core.runner.tool_loop import NOTHING_READ, PLACE_RULE
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
+from agentzaaheen.core.sdk.fact_sheet import FactSheet
 from agentzaaheen.core.store import (
     AgentChain,
     AgentRun,
@@ -540,6 +542,8 @@ class ReviewData(Protocol):
 
 _BRIEF_REFUSED = frozenset({ReviewSkip.CUSTOMER_DATA, ReviewSkip.SECRET})
 ModelSource = Callable[[], Awaitable[ReviewAsker | None]]  # ``None``: no Claude key saved right now
+# One fact sheet of a workspace by its id; ``None``: it is not there or cannot be read. It never raises.
+SheetReader = Callable[[WorkspaceRow, UUID], Awaitable[FactSheet | None]]
 
 
 @dataclass(frozen=True)
@@ -553,7 +557,7 @@ class _Asked:
 class BoardReviewer:
     """Reviews a chain run's result once, keeps the note, audits it; the chain posts it on the board."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # the data, the model, its rules, the clock, the Board and the sheets
         self,
         data: ReviewData,
         model: ModelSource,
@@ -561,8 +565,10 @@ class BoardReviewer:
         rules: Mapping[str, str] | None,
         clock: Callable[[], datetime],
         board: BoardDecider | None = None,
+        sheets: SheetReader | None = None,
     ) -> None:
         self._data = data
+        self._sheets = sheets  # the fact sheet an agent was given; none: this install has no sheets
         self._board = board  # the Board's own decision after the note (ADR-051); none: a person decides
         self._model = model  # read at each review: a key saved a moment ago counts at once
         self._rules = None if rules is None else rules_text(rules)
@@ -600,6 +606,7 @@ class BoardReviewer:
         customer_side = tainted or run_id is None
         before = None if self._board is None else await self._board.before(workspace)
         parts = reviewed_parts(chain, findings, sources, brief, workspace.name)
+        parts = await self._with_facts(workspace, task, parts)
         asked = await self._asked(chain, findings, parts, customer_side=customer_side, sources=sources)
         review = ChainReview(
             uuid4(),
@@ -624,6 +631,19 @@ class BoardReviewer:
             return review
         look = BoardLook(workspace, review, findings, customer_side, rules_hash(self._rules), fix)
         return await self._decided(self._board, look, before)
+
+    async def _with_facts(
+        self, workspace: WorkspaceRow, task: AgentTask | None, parts: list[PromptPart]
+    ) -> list[PromptPart]:
+        """``parts`` with the very fact sheet the task's agent was given, before the result itself."""
+        if self._sheets is None:
+            return parts
+        sheet = None
+        if task is not None and task.sheet_id is not None:
+            sheet = await self._sheets(workspace, task.sheet_id)
+        began = self._clock() if task is None or task.started_at is None else task.started_at
+        public = task is not None and task.sheet_public is not False
+        return [*parts[:-1], board_part(sheet, began=began, public=public), parts[-1]]
 
     async def _decided(self, board: BoardDecider, look: BoardLook, before: BoardCode | None) -> ChainReview:
         try:
@@ -651,6 +671,8 @@ class BoardReviewer:
         before = BoardCode.OFF if self._board is None else await self._board.before(workspace, kind)
         chain = done.as_chain(self._clock())
         parts = reviewed_parts(chain, findings, done.sources, done.brief, workspace.name)
+        this = next((t for t in tries if t.task_id == done.task_id), None)
+        parts = await self._with_facts(workspace, this, parts)
         asked = (
             await self._asked(chain, findings, parts, customer_side=customer_side, sources=done.sources)
             if before is None
@@ -738,13 +760,13 @@ class BoardReviewer:
     async def _sent(
         self, asker: ReviewAsker, rules: str, parts: list[PromptPart], *, again: bool
     ) -> tuple[ReviewReply, list[PromptPart]]:
-        """The model's answer, and the parts it got: less the lists, the brief, then the name, if refused.
+        """The model's answer, and the parts it got: if refused, less the facts, lists, brief, then the name.
 
-        A list, a brief or a name that is also a customer's must not cost every result of its project the
-        review. Nothing was sent then, and the gate looks at the rest as strictly.
+        A fact's words, a list, a brief or a name that is also a customer's must not cost every result of its
+        project the review. Nothing was sent then, and the gate looks at the rest as strictly.
         """
         more = [PromptPart(RETRY_WORDS, DataClass.INTERNAL)] if again else []
-        for head in (_LISTS_HEAD, _BRIEF_HEAD, _NAME_HEAD):
+        for head in (BOARD_HEADING, _LISTS_HEAD, _BRIEF_HEAD, _NAME_HEAD):
             rest = [p for p in parts if not p.text.startswith(head)]
             if len(rest) == len(parts):
                 continue

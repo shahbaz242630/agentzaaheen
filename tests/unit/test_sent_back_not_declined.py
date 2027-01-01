@@ -65,7 +65,7 @@ def run(
     model = Scripted(replies)
     ticket = SimpleNamespace(
         model=CheckedModel(model, role="code-reviewer", run_id="r"), door=CodeDoor(), pack={}, board=(),
-        seat=SYSTEM_SEAT, lessons=(), past=(), started_at=datetime(2026, 12, 31, tzinfo=UTC),
+        seat=SYSTEM_SEAT, lessons=(), past=(), facts=None, started_at=datetime(2026, 12, 31, tzinfo=UTC),
         run_id=UUID(int=1),
     )  # fmt: skip
     work = ToolLoopWork("code-reviewer", "Review it.", handed=handed, only_new=scheduled, sources=facts)

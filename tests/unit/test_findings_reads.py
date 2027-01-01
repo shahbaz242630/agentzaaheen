@@ -22,6 +22,7 @@ from agentzaaheen.core.api.findings_reads import (
     findings_text,
 )
 from agentzaaheen.core.policy import RunTools
+from agentzaaheen.core.runner.tool_loop import team_about
 from agentzaaheen.core.sdk import DataClass, SourceError, SourceErrorCode, ToolLevel, Trust
 from agentzaaheen.core.store import StoreError, StoreErrorCode, TeamFinding, WorkspaceRow
 
@@ -166,7 +167,7 @@ def test_the_answer_says_what_was_asked_and_how_many_are_shown() -> None:
     many = [_finding(n) for n in range(MAX_SHOWN + 1)]
     text = findings_text(many, since=since, days=7, role="analytics")
     assert text.startswith("This project's the analytics role's findings since")
-    assert f"{MAX_SHOWN} shown; only the newest {MAX_SHOWN} are shown:" in text
+    assert f"{MAX_SHOWN} shown; only the newest {MAX_SHOWN} are shown. Each was true at its time" in text
     assert "the last 7 days" in text
     assert f"Signups rose {MAX_SHOWN}" not in text
 
@@ -207,3 +208,11 @@ def test_a_finding_says_what_it_rests_on_and_the_newest_of_a_role_says_more() ->
     assert "rests on: nothing (" in said
     assert said.count("Second line.") == 1  # only the newest one's body goes past its first line
     assert "2 more not shown to you, because they may hold customer details" in said
+
+
+def test_each_finding_says_how_old_it_is_and_the_run_still_recognises_its_line() -> None:
+    now = NOW + timedelta(hours=26)
+    text = findings_text([_finding()], since=now - timedelta(days=7), days=7, role=None)
+    assert "- 2026-12-21 09:00 UTC (26 hours ago) | analytics |" in text
+    assert "never as today's news" in text
+    assert team_about("How did signups go?", text) == ("2026-12-21 09:00 UTC by analytics",)

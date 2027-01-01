@@ -95,8 +95,10 @@ from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts
 from agentzaaheen.core.runner.chain_review import agent_schedule_actor, nobody_waits
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
+from agentzaaheen.core.runner.today_facts import Collected
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
+from agentzaaheen.core.sdk.fact_sheet import FactSheet
 from agentzaaheen.core.store import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
@@ -115,6 +117,9 @@ from tools.dashboard_turns import Turns
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
 _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
 _ADDRESS = re.compile(r"https://\w")  # a page the task or the brief gives
+# After a start the first sheet waits some minutes for the connected services. Longer than this, no task waits
+# for it, and one a person waits for much shorter.
+FACTS_WAIT_S, FACTS_WAIT_PERSON_S = 420.0, 45.0
 UNSAID = "unsaid"  # behind the code of a task whose note on what to connect was not kept
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
@@ -129,6 +134,18 @@ class AskVerdict(StrEnum):
     UNKNOWN_ROLE = "ask.unknown_role"
     BUSY = "ask.busy"  # this agent already has MAX_WAITING tasks waiting
     EMPTY = "ask.empty"
+
+
+class Sheets(Protocol):
+    """Where a project's fact sheet is handed out (``LaptopFactSheets`` in real use)."""
+
+    async def for_run(self, workspace: WorkspaceRow, *, asked: bool = False) -> FactSheet | None:
+        """The sheet an agent works from now. ``asked``: a person gave the task."""
+        ...
+
+    async def on(self, workspace: WorkspaceRow, sheet_id: UUID) -> FactSheet | None:
+        """Exactly the sheet an agent was given before."""
+        ...
 
 
 class AgentSwitchboard(Protocol):
@@ -181,7 +198,9 @@ class LaptopAsk:
         product: ProductName | None = None,
         agent_reviewer: AgentResultReviewer | None = None,
         turns: Turns | None = None,
+        sheets: Sheets | None = None,
     ) -> None:
+        self._sheets = sheets  # each project's fact sheet (1 Jan 2027); none: agents hear nothing of sheets
         self._turns = turns or Turns()  # for tasks nobody waits for, across all projects
         self._product = product  # what the agent is told it is part of (white label); none: "this team"
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
@@ -442,6 +461,24 @@ class LaptopAsk:
             say(self._log, "agent_sources_unread", workspace=workspace.slug, code=code.lower()[:60])
             return None
 
+    async def _facts(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> Collected | None:
+        """The fact sheet the task is worked with; ``Collected(None)``: there is none, and it is told so.
+
+        The same piece of work (a chain's run, a result sent back) keeps its first sheet. Whatever fails here,
+        or takes longer than :data:`FACTS_WAIT_S`, the task is worked without.
+        """
+        if self._sheets is None:
+            return None
+        try:
+            person, before = await tasks.work_sheet(task.task_id)
+            async with asyncio.timeout(FACTS_WAIT_PERSON_S if person else FACTS_WAIT_S):
+                if before is not None:
+                    return Collected(await self._sheets.on(workspace, before))
+                return Collected(await self._sheets.for_run(workspace, asked=person))
+        except Exception as exc:  # noqa: BLE001  # facts help a task: they never stop one
+            say(self._log, "fact_sheet_late", workspace=workspace.slug, kind=type(exc).__name__)
+            return Collected(None)
+
     async def _not_connected(  # noqa: PLR0913  # the task, whose, what it lacks, and where it is said
         self,
         workspace: WorkspaceRow,
@@ -506,6 +543,7 @@ class LaptopAsk:
             handed = None if self.chains is None else await self.chains.handed(workspace, task)
             if self.results is not None and task.again is not None:  # done again: the points to fix
                 handed = await self.results.handed(workspace, task)
+            collected = await self._facts(workspace, tasks, task)
             product = await self._product_name(workspace)
             work = ToolLoopWork(
                 role_id,
@@ -516,6 +554,7 @@ class LaptopAsk:
                 only_new=nobody_waits(task),
                 project=workspace.name,
                 sources=facts,
+                facts=collected,
             )
             opened = await self._note(
                 workspace, board, task, WorkStep.STARTED, started_text(name, task.task), answers=None
@@ -568,7 +607,7 @@ class LaptopAsk:
             tainted,
             code=None if finished else code,
             declined=declined,
-            sources=facts,
+            sources=None if facts is None else facts.without(report.closed),
             brief=brief,
         )
         await self._chain_after(ended, workspace, answers=report.findings)

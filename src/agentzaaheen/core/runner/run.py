@@ -97,6 +97,7 @@ from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.recent_work import PAST_RUNS, PastFinding, past_findings
 from agentzaaheen.core.runner.repeats import only_new
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
+from agentzaaheen.core.runner.today_facts import Collected, FactsGiven
 from agentzaaheen.core.runner.work_posts import WorkBoard
 from agentzaaheen.core.sdk import (
     Action,
@@ -113,9 +114,11 @@ from agentzaaheen.core.sdk import (
     max_data_class,
     say,
 )
+from agentzaaheen.core.sdk.fact_view import role_view
 from agentzaaheen.core.store import (
     AgentRows,
     AgentRun,
+    AgentTasks,
     Board,
     BoardChannel,
     BoardMessage,
@@ -193,6 +196,7 @@ class RunReport:
     customer_side: bool = False
     # The agent declined the task as outside its job card, and its finding saying so was kept.
     declined: bool = False
+    closed: tuple[str, ...] = ()  # its tools that were closed for the whole run by the facts it was given
 
     @property
     def started(self) -> bool:
@@ -426,7 +430,8 @@ class Runner:
             if self._model is not None
             else None
         )
-        door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
+        door, facts = await self._door(who, work, card=pack.get("ROLE.md", ""), workspace_id=workspace_id,
+                                       run_id=run_id, now=now, ceiling=ceiling)  # fmt: skip
         # Said for a model agent only: a code agent never asks the door, it is given its data.
         if door.cannot_run and callable(getattr(work, "with_tools", None)):
             say(self._log, "agent_tools_cannot_run", role=who.role_id, run_id=str(run_id),
@@ -451,6 +456,7 @@ class Runner:
             seat=seat,
             lessons=lessons,
             past=past,
+            facts=facts,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
@@ -468,15 +474,17 @@ class Runner:
         who: _Who,
         work: AgentWork,
         *,
+        card: str,
         workspace_id: UUID,
         run_id: UUID,
         now: datetime,
         ceiling: ToolLevel,
-    ) -> ToolDoor:
+    ) -> tuple[ToolDoor, FactsGiven | None]:
         """The run's one door to its tools, as the gate sees it: this agent, its tools, its permission.
 
         Its tools are its own (the code's), the workspace's (its Our server folders, F18 3b) and the
-        custom MCP tools the Chairman gave it, as many as fit.
+        custom MCP tools the Chairman gave it, as many as fit. With it, the facts the run is given: internal
+        ones close every tool that carries words out, as an answer of ``github.read`` does, from the start.
         """
         agent = str(who.agent_id)  # the id a pause switch names
         found = await self._workspace_found(workspace_id)
@@ -484,8 +492,14 @@ class Runner:
         given = await self._given(
             who, work, workspace_id=workspace_id, run_id=run_id, ceiling=ceiling, taken=len(ours.specs)
         )
+        gives_out = any(spec.outbound for spec in given.specs.values())
         given = RunTools({**ours.specs, **given.specs}, {**ours.runs, **given.runs}, given.targets)
-        return ToolDoor(
+        facts = await self._facts(
+            who, work, card, gives_out=gives_out, workspace_id=workspace_id, run_id=run_id, now=now
+        )
+        inside = facts is not None and facts.inside
+        untrusted = inside or getattr(work, "untrusted_input", False) is True
+        door = ToolDoor(
             self._db,
             self._tenant,
             state=RunState(
@@ -494,7 +508,8 @@ class Runner:
                 project_id=workspace_id,
                 started_at=now,
                 # A step done again from a reviewer's notes starts untrusted, before any tool (ADR-051).
-                trust=Trust.UNTRUSTED if getattr(work, "untrusted_input", False) is True else Trust.TRUSTED,
+                trust=Trust.UNTRUSTED if untrusted else Trust.TRUSTED,
+                data_class=DataClass.INTERNAL if inside else DataClass.PUBLIC,
             ),
             agent=AgentPolicy(
                 agent=agent, tools=work.tools | frozenset(given.specs), ceiling=ceiling, budget=work.budget
@@ -510,6 +525,44 @@ class Runner:
             # How the workspace builds the proposals of our own draft tools this run holds (email.draft).
             drafters={n: d for n, d in found.drafters.items() if n in work.tools and n in self._tools},
         )
+        return door, facts
+
+    async def _facts(  # noqa: PLR0913  # who, what, by which card, and for which run
+        self,
+        who: _Who,
+        work: AgentWork,
+        card: str,
+        *,
+        gives_out: bool,  # a person gave it a tool that carries words out
+        workspace_id: UUID,
+        run_id: UUID,
+        now: datetime,
+    ) -> FactsGiven | None:
+        """Its role's part of the fact sheet, once the task (whose id the run shares) keeps which sheet it is.
+
+        A sheet that is not kept is not given: the Board could not check against it. ``None``: a job that
+        was not asked about sheets at all (a built-in one).
+        """
+        collected = getattr(work, "facts", None)
+        if not isinstance(collected, Collected):
+            return None
+        sheet, code = collected.sheet, "sheet.none"
+        if sheet is not None:
+            view = role_view(
+                sheet, who.role_id, tools=tools_of(card), card=card, now=now, gives_out=gives_out
+            )
+            given = FactsGiven(view)
+            tasks = AgentTasks(self._db.scoped(self._tenant, workspace_id))
+            try:
+                kept = await tasks.give_sheet(run_id, sheet.id, public=not given.inside)
+            except StoreError as exc:
+                kept, code = False, exc.code.value
+            if kept:
+                say(self._log, "facts_given", role=who.role_id, run_id=str(run_id), chars=len(view.text),
+                    count=view.left_out, outcome="internal" if given.inside else "public")  # fmt: skip
+                return given
+        say(self._log, "facts_not_given", role=who.role_id, run_id=str(run_id), code=code)
+        return FactsGiven(None)
 
     async def _granted(self, workspace_id: UUID, agent_id: UUID) -> frozenset[str]:
         """The tools that need a person's yes this agent was given; none if they cannot be read."""
@@ -789,6 +842,7 @@ class Runner:
             len(refused),
             customer_side=_tainted(seen) or data_class is DataClass.CUSTOMER_PII,
             declined=outcome is RunOutcome.OK and result is not None and result.declined,
+            closed=door.closed,
         )
 
     async def _lessons(self, scope: Scoped, who: _Who, run_id: UUID, now: datetime) -> tuple[LessonLine, ...]:

@@ -14,6 +14,9 @@ step done again after the Board sent the result back (0075, ADR-051 slice 2).
 
 A task an agent's own schedule gave may be done again too (0079): :class:`Again` names the first task and the
 round, one task per round and two at most.
+
+A task keeps the fact sheet its agent was given (0083): the Board reads the same one, and the same piece of
+work done again is given it again (:meth:`AgentTasks.work_sheet`).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from uuid import UUID
 
 import asyncpg
 
-from agentzaaheen.core.store.db import Connection, Scoped, require_aware
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
 
 MAX_TASKS = 20  # an agent's newest tasks shown on its page
 MAX_UNSEEN = 50  # notifications listed at most per workspace
@@ -94,10 +97,13 @@ class AgentTask:
     seen_at: datetime | None = None
     chain: ChainLink | None = None  # the chain run it is a step of (ADR-049 slice b), if any
     again: Again | None = None  # a scheduled task the Board sent back, done again (0079)
+    sheet_id: UUID | None = None  # the fact sheet its agent was given (0083); none: it had none
+    sheet_public: bool | None = None  # only the public-safe part of it: the agent kept its web tools
 
 
 _COLUMNS = """task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome,
-    code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round, again_of, again_round"""
+    code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round, again_of, again_round, sheet_id,
+    sheet_public"""
 _ADD = """
 INSERT INTO agentzaaheen.agent_tasks
     (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state, chain_id, chain_run,
@@ -134,6 +140,21 @@ _END = """
 UPDATE agentzaaheen.agent_tasks SET state = $4, finished_at = $5, run_id = $6, outcome = $7, code = $8
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state IN ('queued', 'running')
 """
+_GIVE_SHEET = """
+UPDATE agentzaaheen.agent_tasks SET sheet_id = $4, sheet_public = $5
+WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state = 'running' AND sheet_id IS NULL
+RETURNING task_id
+"""
+# The first sheet given for the same piece of work: its chain's run, or the scheduled task it does again.
+_WORK_SHEET = f"""
+SELECT {_WHY} = 0 AS person, (
+    SELECT s.sheet_id FROM agentzaaheen.agent_tasks AS s
+    WHERE s.tenant_id = t.tenant_id AND s.project_id = t.project_id AND s.sheet_id IS NOT NULL
+        AND (s.chain_run = t.chain_run OR s.task_id = t.again_of OR s.again_of = t.again_of)
+    ORDER BY s.started_at, s.task_id LIMIT 1
+) AS sheet_id
+FROM agentzaaheen.agent_tasks AS t WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.task_id = $3
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _INTERRUPT = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'failed', finished_at = $3, code = $4
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'running'
@@ -387,6 +408,17 @@ class AgentTasks:
         require_aware(now)
         async with self._scope.write("an agent task ended") as conn:
             await conn.execute(_END, *self._key, task_id, state.value, now, run_id, outcome, code)
+
+    async def give_sheet(self, task_id: UUID, sheet_id: UUID, *, public: bool) -> bool:
+        """Keep which fact sheet the running task's agent is given, once. ``False``: it was not kept."""
+        async with self._scope.write("a task's fact sheet") as conn:
+            return written(await conn.fetchval(_GIVE_SHEET, *self._key, task_id, sheet_id, public))
+
+    async def work_sheet(self, task_id: UUID) -> tuple[bool, UUID | None]:
+        """Whether a person waits for the task, and the sheet its piece of work was given before, if any."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_WORK_SHEET, *self._key, task_id)
+        return (False, None) if row is None else (row["person"], row["sheet_id"])
 
     async def interrupt(self, now: datetime) -> list[AgentTask]:
         """Mark every running task failed (the dashboard stopped while it ran); those tasks, as they ended."""

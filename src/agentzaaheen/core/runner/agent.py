@@ -36,6 +36,7 @@ from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.lesson_advice import LessonLine
 from agentzaaheen.core.runner.recent_work import PastFinding
 from agentzaaheen.core.runner.shape import CheckedModel
+from agentzaaheen.core.runner.today_facts import FactsGiven
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
 from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardChannel, BoardKind, BoardMessage
 
@@ -82,6 +83,8 @@ class RunTicket:
     lessons: tuple[LessonLine, ...]
     # Its own newest findings in its project (agent quality, 21 Dec): a model's words, never instructions.
     past: tuple[PastFinding, ...]
+    # Its part of its project's fact sheet (1 Jan 2027); none: the run has nothing to do with sheets.
+    facts: FactsGiven | None
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -107,6 +110,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     seat: BoardSeat = SYSTEM_SEAT,
     lessons: tuple[LessonLine, ...] = (),
     past: tuple[PastFinding, ...] = (),
+    facts: FactsGiven | None = None,
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -126,6 +130,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         seat,
         lessons,
         past,
+        facts,
         _RUNNER,
     )
 
