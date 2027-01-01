@@ -978,8 +978,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_later_round_judged": LogEvent(
         "info",
-        what="The Board looked at a changed result (round {attempt}): of its earlier points {settled} are "
-        "settled and {open} still open; {serious} new serious point(s), {minor} small remark(s).",
+        what="The Board looked at a changed result (round {attempt}): of its earlier points "
+        "{points_settled} are settled and {points_open} still open; {points_serious} new serious point(s), "
+        "{points_minor} small remark(s).",
         why="In a later round the Board checks its own earlier points first. A new point counts only when it "
         "is serious; a small remark never sends a result back.",
         next="Nothing to do; the next lines say what the Board decided.",

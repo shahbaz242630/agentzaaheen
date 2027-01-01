@@ -408,7 +408,8 @@ def test_a_version_before_that_is_gone_still_leaves_every_point() -> None:
 def test_the_log_counts_and_never_repeats_words(capsys: pytest.CaptureFixture[str]) -> None:
     played(Claude(ROUND_1, later([OK, OK], ("minor", "Shorten the title."))))
     (line,) = lines(capsys, "board_later_round_judged")
-    assert [line[k] for k in ("attempt", "settled", "open", "serious", "minor")] == [2, 2, 0, 0, 1]
+    counts = [line[f"points_{k}"] for k in ("settled", "open", "serious", "minor")]
+    assert (line["attempt"], counts) == (2, [2, 0, 0, 1])
     assert "Shorten" not in str(line)
     assert WORDS not in str(line)
     assert SPACE.slug not in str(line)

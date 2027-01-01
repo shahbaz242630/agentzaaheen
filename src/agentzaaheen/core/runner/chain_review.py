@@ -261,7 +261,8 @@ def read_later(text: str, earlier: Earlier) -> Review | ShapeFault | RoundFault:
     if isinstance(later, RoundFault):
         return later
     say(get_logger("agentzaaheen.chains"), "board_later_round_judged", attempt=earlier.round,
-        settled=later.settled, open=later.open, serious=later.serious, minor=later.minor)  # fmt: skip
+        points_settled=later.settled, points_open=later.open, points_serious=later.serious,
+        points_minor=later.minor)  # fmt: skip
     review = _shaped(later.verdict.value, later.summary, list(later.points))
     return review if isinstance(review, ShapeFault) else _with_outside(review, found)
 
