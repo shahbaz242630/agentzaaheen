@@ -89,7 +89,7 @@ from agentzaaheen.core.runner.board_rounds import (
 )
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
 from agentzaaheen.core.runner.today_facts import BOARD_HEADING, BoardFacts, board_facts
-from agentzaaheen.core.runner.tool_loop import NOTHING_READ, PLACE_RULE
+from agentzaaheen.core.runner.tool_loop import PLACE_RULE, USED_NONE
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
 from agentzaaheen.core.sdk.fact_sheet import FactSheet
 from agentzaaheen.core.store import (
@@ -346,7 +346,7 @@ def shortened(text: str, most: int) -> str:
 
 RESEARCH_TOOLS = frozenset({"tool:web.search", "tool:web.read"})  # the evidence a web-research run leaves
 NO_SOURCE_POINT = "It cites no web source although it used web research tools: check its claims before use."
-UNREAD_POINT = "It used none of its tools, so nothing in it was checked: read them, then answer."
+UNREAD_POINT = "It used none of its tools in this run: read them, then answer from what they say."
 OUTSIDE_POINT = "It may state a fact from outside the project without a link: link each one, or take it out."
 RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
 
@@ -374,7 +374,7 @@ def capped(
         if review.outside is not OutsideFacts.UNLINKED:
             return review
         point = OUTSIDE_POINT
-    elif any(f"({NOTHING_READ})" in f.body for f in findings):  # code's own note: it had tools and used none
+    elif any(f"({USED_NONE}" in f.body for f in findings):  # code's own note: it had tools and used none
         point = UNREAD_POINT
     elif read & RESEARCH_TOOLS and not (none and brief):
         point = NO_SOURCE_POINT

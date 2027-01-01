@@ -276,10 +276,9 @@ NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on sear
 NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite were not opened."
 MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
-NOTHING_READ = "It used none of its tools in this run, so nothing it says was checked."
-GIVEN_ONLY = (
-    "It used none of its tools in this run: all it had of the project were the facts code collected on {day}."
-)
+USED_NONE = "It used none of its tools in this run"  # both notes start so: the Board's own rule looks for it
+NOTHING_READ = f"{USED_NONE}, so nothing it says was checked."
+GIVEN_ONLY = USED_NONE + ": besides what it was told, it had only the facts code collected on {day}."
 CANNOT_READ = (
     "Not one of its tools has anything to answer from in this project, so nothing it says was checked."
 )
@@ -1749,9 +1748,10 @@ class ToolLoopWork:
             )
         if not answer.sources and not answer.declined:  # a declined task claims nothing
             given = facts_day(ticket.facts)
-            if tools or not given:
-                rests = f"what {', '.join(tools)} answered in this run" if tools else "no source"
-                notes.append(f"This answer rests on {rests}.")
+            rests = f"what {', '.join(tools)} answered in this run" if tools else "no source"
+            if given and not tools:
+                rests = f"no tool's answer, only on the facts code collected on {given}"
+            notes.append(f"This answer rests on {rests}.")
         if notes:
             said = "\n\n" + "\n".join(f"({note})" for note in notes)
             body = body[: MAX_BODY - len(said)] + said  # the notes are never the part cut

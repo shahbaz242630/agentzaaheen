@@ -293,10 +293,9 @@ def _render(
     for section in sections:
         # A number stands beside its earlier value, so the day it was read is said too: a small model told the
         # earlier day as today's (1 Jan 2027).
-        read_on = (
-            f", read {sheet.made_at.date().isoformat()}" if section is Section.NUMBERS and not as_of else ""
-        )
-        lines.append(f"{TITLES[section]}{read_on}{as_of}:")
+        # The sheet's own day is the one the earlier days count from, by the owner's clock.
+        now_is = f", collected {sheet.day.isoformat()}" if section is Section.NUMBERS and not as_of else ""
+        lines.append(f"{TITLES[section]}{now_is}{as_of}:")
         mine = [fact for fact in sheet.of(section) if fact.id in chosen]
         lines += [_line(fact, sheet, now, people) for fact in mine]
         missing = len(sheet.of(section)) - len(mine)

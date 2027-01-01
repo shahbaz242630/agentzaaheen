@@ -45,12 +45,11 @@ from tests.integration.test_check_before_work import (
     Claude,
     Nights,
     Project,
-    findings,
     nights,
 )
 from tests.integration.test_dashboard_ask import ME, WORKSPACE
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
-from tests.integration.test_tool_loop import ScriptedModel
+from tests.integration.test_tool_loop import ScriptedModel, findings
 from tests.unit.test_connector_reads import github_card
 from tests.unit.test_fact_sections import FINE, count, live, sheet
 from tests.unit.test_fact_sections import card as fact_card
@@ -401,6 +400,7 @@ def test_an_answer_from_the_facts_alone_says_so_and_not_that_nothing_was_checked
         assert GIVEN_ONLY.format(day=day) in found["body"]
         assert NOTHING_READ not in found["body"]
         assert "rests on no source" not in found["body"]
+        assert f"only on the facts code collected on {day}" in found["body"]
 
     rig(test_db, library, use)
 
