@@ -197,6 +197,7 @@ from agentzaaheen.core.store import (
 
 if TYPE_CHECKING:
     from agentzaaheen.core.runner.agent import RunTicket
+    from agentzaaheen.core.runner.door import ToolAnswer
 
 MAX_CALLS = 6
 MAX_TOOL_EVIDENCE = MAX_CALLS  # the tools a finding names as what it read (each at most once)
@@ -1361,6 +1362,14 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     return [{"role": "system", "content": system}, {"role": "user", "content": task[:MAX_TASK_CHARS]}]
 
 
+def _refused(said: ToolAnswer, *, calls_left: bool) -> str:
+    """What the model is told of a refused call: how to put a wrong request right, else to leave it."""
+    if not said.advice:
+        return f"The call was refused ({said.reason}). Do not try it again."
+    then = "Put it right and call the tool again." if calls_left else "No tool calls are left."
+    return f"The call was not made, because the request was wrong ({said.reason}). {said.advice} {then}"
+
+
 def _kept_or_failed(kept: Answer | None) -> Answer:
     """What a run ends with that declined its own task twice: the answer it gave before, or a failure."""
     if kept is None:
@@ -1506,9 +1515,7 @@ class ToolLoopWork:
                 if step.tool == FINDINGS_READ:
                     about += [a for a in team_about(self.task, said.text) if a not in about]
                 self._priced(step, said.text, opened, prices)
-            reply = (
-                said.text if said.allowed else f"The call was refused ({said.reason}). Do not try it again."
-            )
+            reply = said.text if said.allowed else _refused(said, calls_left=len(called) < MAX_CALLS)
             wrote = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": wrote}, {"role": "user", "content": reply}]
 

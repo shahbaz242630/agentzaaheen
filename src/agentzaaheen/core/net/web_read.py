@@ -78,7 +78,10 @@ def check_page_url(url: str) -> str:
     """The cleaned address (no fragment), or ``NetError(BLOCKED)`` saying why in plain words."""
     if len(url) > MAX_URL:
         raise NetError(NetErrorCode.BLOCKED, "the address is too long")
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:  # e.g. an open bracket in the host name
+        raise NetError(NetErrorCode.BLOCKED, "the address is not written correctly") from None
     if parts.scheme != "https":
         raise NetError(NetErrorCode.BLOCKED, "only https addresses are allowed")
     if parts.username is not None or parts.password is not None:
@@ -329,7 +332,7 @@ def _refuse(status: int) -> None:
     if status == 200:  # only a plain OK carries a page
         return
     if status in {401, 403}:
-        raise NetError(NetErrorCode.AUTH, "the page needs a login", status=status)
+        raise NetError(NetErrorCode.PAGE_CLOSED, "the site does not let us read that page", status=status)
     if status == 429:
         raise NetError(NetErrorCode.RATE_LIMITED, "the site is busy", status=status)
     if status >= 500:  # the site's own errors

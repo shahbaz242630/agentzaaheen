@@ -54,6 +54,7 @@ from agentzaaheen.core.sdk import (
     Trust,
     contains_secret,
     get_logger,
+    one_text,
     say,
 )
 from agentzaaheen.core.store import FolderRow, StoreError, WorkspaceRow
@@ -257,13 +258,7 @@ class FolderPassages:
             return RunTools(stands={FOLDER_SEARCH: state})
 
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
-            words = args.get("q")
-            if (
-                not isinstance(words, str)
-                or not 1 <= len(words.strip()) <= MAX_QUERY_CHARS
-                or set(args) != {"q"}
-            ):
-                raise SourceError(SourceErrorCode.REFUSED, "give only q: the words to look for")
+            words = one_text(args, "q", limit=MAX_QUERY_CHARS, example='{"q": "the words to look for"}')
             try:
                 found = await self.search(workspace, words, why=AGENT_WHY)
             except Exception as exc:  # the door expects a SourceError: anything else would end the run

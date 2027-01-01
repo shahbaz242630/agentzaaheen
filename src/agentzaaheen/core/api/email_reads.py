@@ -40,11 +40,13 @@ from agentzaaheen.core.policy.email_drafts import (
 )
 from agentzaaheen.core.sdk import (
     DataClass,
+    RequestRule,
     SourceError,
     SourceErrorCode,
     ToolLevel,
     ToolSpec,
     Trust,
+    WrongRequestError,
     get_logger,
     say,
 )
@@ -81,16 +83,32 @@ _CLASS_WORDS = {
 }
 
 
+_TAKES = f'Send {{}} for the newest {DEFAULT_LIMIT}, or only limit, 1 to {MAX_LIMIT}, like {{"limit": 5}}.'
+
+
 def limit_of(args: Mapping[str, object]) -> int:
     """How many emails the call asks for; anything but ``{}`` or ``{"limit": 1..10}`` is refused."""
     if not args:
         return DEFAULT_LIMIT
     limit = args.get("limit")
     if set(args) != {"limit"} or isinstance(limit, bool) or not isinstance(limit, int):
-        raise SourceError(SourceErrorCode.REFUSED, 'give {} or only {"limit": 1 to 10}')
+        raise _wrong(args)
     if not 1 <= limit <= MAX_LIMIT:
-        raise SourceError(SourceErrorCode.REFUSED, "limit is 1 to 10")
+        raise WrongRequestError(
+            RequestRule.OUT_OF_RANGE, f"limit is out of range. {_TAKES}", sent=1, limit=MAX_LIMIT
+        )
     return limit
+
+
+def _wrong(args: Mapping[str, object]) -> WrongRequestError:
+    """What is wrong with arguments that are not one whole-number ``limit``."""
+    if "limit" not in args:
+        rule, why = RequestRule.WRONG_NAME, "The argument must be called limit."
+    elif len(args) > 1:
+        rule, why = RequestRule.EXTRA, f"You sent {len(args)} arguments; this tool takes at most one."
+    else:
+        rule, why = RequestRule.WRONG_TYPE, "limit must be a whole number."
+    return WrongRequestError(rule, f"{why} {_TAKES}", sent=len(args), limit=MAX_LIMIT)
 
 
 def email_text(email: StoredEmail) -> str:

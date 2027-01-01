@@ -219,6 +219,7 @@ from agentzaaheen.core.sdk.uptime import (
     judge,
 )
 from agentzaaheen.core.sdk.usage import ModelUsage, UsageListener, usage_of, usage_to, used
+from agentzaaheen.core.sdk.wrong_request import RequestRule, WrongRequestError, one_text
 
 __all__ = [
     "ALLOWED_ATTRIBUTES",
@@ -316,6 +317,7 @@ __all__ = [
     "RepoHealth",
     "RepoProfile",
     "RepoSource",
+    "RequestRule",
     "RevenueBatch",
     "RevenueRead",
     "RevenueSource",
@@ -345,6 +347,7 @@ __all__ = [
     "UptimeReport",
     "UsageListener",
     "WriteRefusal",
+    "WrongRequestError",
     "card_recipes",
     "check_site",
     "clean_log",
@@ -381,6 +384,7 @@ __all__ = [
     "max_data_class",
     "minor_digits",
     "note",
+    "one_text",
     "owned_by",
     "owner_of",
     "pick_code",

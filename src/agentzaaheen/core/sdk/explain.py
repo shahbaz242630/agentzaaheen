@@ -38,6 +38,10 @@ _WAIT = (
     "If it keeps happening, check {vendor}'s status page."
 )
 _TELL_CLAUDE = "Report it to Claude with the code; it needs a code fix, not a retry."
+_AGENT_FIXES = (
+    "Nothing yet: the agent was told the rule and may try again. If one agent keeps doing it, "
+    "report it to Claude with the code."
+)
 _TELL_IF_REPEATS = "Report it to Claude with the code if it repeats."
 
 # code: (what, why, fix)
@@ -62,6 +66,57 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "{vendor} refused our API key.",
         "The key has expired, was revoked, or lacks read permission.",
         _NEW_KEY,
+    ),
+    "net.page_closed": (
+        "The web page did not let Agent Zaaheen read it.",
+        "The site wants a login or turns automatic readers away; no key of ours is involved.",
+        "Nothing to fix: the agent can use another page. Open it in a browser if you need what it says.",
+    ),
+    # ---- args: an agent's own tool call was wrong, so nothing was sent (the agent is told how to fix it)
+    "args.missing": (
+        "The tool call came without the argument the tool needs.",
+        "The agent left it out.",
+        _AGENT_FIXES,
+    ),
+    "args.wrong_name": (
+        "The tool call's argument had a name the tool does not know.",
+        "The agent used another name than the one in the tool's description.",
+        _AGENT_FIXES,
+    ),
+    "args.extra": (
+        "The tool call had more arguments than the tool takes.",
+        "The agent added an argument the tool's description does not name.",
+        _AGENT_FIXES,
+    ),
+    "args.wrong_type": (
+        "The tool call's argument was the wrong kind of value.",
+        "The agent sent, for example, a list where the tool takes one text.",
+        _AGENT_FIXES,
+    ),
+    "args.empty": (
+        "The tool call's argument was empty.",
+        "The agent sent no words, or only spaces.",
+        _AGENT_FIXES,
+    ),
+    "args.too_long": (
+        "The tool call's argument was longer than the tool allows.",
+        "The agent wrote too much; the text is never cut for it.",
+        _AGENT_FIXES,
+    ),
+    "args.bad_characters": (
+        "The tool call's argument held a line break or another control character.",
+        "The agent wrote it on more than one line, or copied a hidden character.",
+        _AGENT_FIXES,
+    ),
+    "args.bad_address": (
+        "The web address in the tool call is not one Agent Zaaheen may open.",
+        "It was not a plain public https address.",
+        _AGENT_FIXES,
+    ),
+    "args.out_of_range": (
+        "The number in the tool call was outside what the tool allows.",
+        "The agent asked for too many or too few.",
+        _AGENT_FIXES,
     ),
     "net.rate_limited": (
         "{vendor} asked us to slow down.",

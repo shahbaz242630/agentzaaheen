@@ -131,6 +131,8 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "how",
         # F18 slice 1b: a laptop folder's short id (8 hex characters we made; never its path or a file name)
         "folder",
+        # 1 Jan 2027: the most an agent's tool call may send (our own number, beside the size it sent)
+        "limit",
         # F15 web search: a search service's monthly allowance (a number we configure)
         "allowance",
         # 8 Dec 2026: a dashboard background job's own fixed name ("mailbox reader", "connector reader")

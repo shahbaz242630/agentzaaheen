@@ -749,6 +749,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="An agent's call to {tool} was refused ({reason}).",
         why="The gate (or the door before it) found a rule the call breaks; the same is in the audit log.",
     ),
+    "tool_call_wrong_request": LogEvent(
+        "info",
+        what="An agent's call to {tool} was not made, its request was wrong ({code}). Arguments sent: "
+        "{count}. Characters sent: {chars}. Most allowed: {limit}.",
+        explains="code",
+    ),
     "agent_tools_cannot_run": LogEvent(
         "warning",
         what="The {role} agent's run {run_id} was not offered {tools}: nothing here can answer them.",

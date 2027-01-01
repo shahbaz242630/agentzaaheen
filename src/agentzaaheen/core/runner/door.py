@@ -57,6 +57,7 @@ from agentzaaheen.core.sdk import (
     ToolLevel,
     ToolSpec,
     Trust,
+    WrongRequestError,
     get_logger,
     say,
 )
@@ -85,6 +86,8 @@ class ToolAnswer:
     # Its source did not answer, or not all of it: the outage's code, also beside an answer that says so. A
     # call that was refused, or failed for another reason, is only :data:`NO_OUTAGE`. None: it went well.
     failed: str | None = None
+    # When the call itself was wrong: what to put right, in our own words (never the model's or a source's).
+    advice: str = ""
 
 
 class DoorChecks:
@@ -228,6 +231,18 @@ class ToolDoor:
             return await self._said(spec.name, "door.no_runner")
         try:
             said = await run(call.args, call.target)
+        except WrongRequestError as exc:  # nothing was sent: the log gets the rule and sizes, never the words
+            say(
+                self._log,
+                "tool_call_wrong_request",
+                tool=spec.name,
+                code=exc.rule.value,
+                count=exc.sent,
+                chars=exc.chars,
+                limit=exc.limit,
+            )
+            reason = f"door.failed.{exc.rule.value}"
+            return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE, advice=exc.advice)
         except SourceError as exc:
             refused = await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
             return replace(refused, failed=call_code(spec.name, exc.reason_code))
