@@ -137,6 +137,11 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "allowance",
         # 8 Dec 2026: a dashboard background job's own fixed name ("mailbox reader", "connector reader")
         "job",
+        # ADR-051, the Board's later rounds: how many of its points are what (counts, never a point's words)
+        "points_settled",
+        "points_open",
+        "points_serious",
+        "points_minor",
     }
 )
 
