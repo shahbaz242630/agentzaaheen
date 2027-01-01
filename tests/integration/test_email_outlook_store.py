@@ -17,12 +17,14 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
+from agentzaaheen.core.api.fact_standing import Link
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
 from agentzaaheen.core.sdk.email import MailMessage
-from agentzaaheen.core.store import Connections, Database, SealedRow, SealedSecrets, SlotKey
+from agentzaaheen.core.store import Connections, Database, SealedRow, SealedSecrets, SlotKey, WorkspaceRow
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, start_in
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tools.dashboard_connections import connection_links
 
 TENANT = UUID("00000000-0000-4000-8000-0000000048a1")
 PROJECT = UUID("00000000-0000-4000-8000-0000000048b1")
@@ -56,16 +58,16 @@ def sealed(name: str, ciphertext: bytes = b"c" * 40) -> SealedRow:
     return SealedRow(slot, 1, "k1", b"w" * 60, ciphertext, NOW + timedelta(days=365), "read_only")
 
 
-async def _connect(db: Database) -> None:
+async def _connect(db: Database, at: datetime = NOW) -> None:
     here = db.scoped(TENANT, PROJECT)
 
     async def mailbox(conn: Connection) -> None:
-        await start_in(conn, here, "outlook", address="support@example.com", since=NOW, history_id=None)
+        await start_in(conn, here, "outlook", address="support@example.com", since=at, history_id=None)
 
     await Connections(here).connect_sealed(
         "outlook", key=sealed("oauth_reader"), more_keys=(sealed("oauth_client_secret"),),
         settings={"client_id": "0000aaaa-11bb-4cc2-8dd3-eeeeee444444", "tenant": "common"},
-        probe_codes=["oauth.scopes_exact"], probed_at=NOW, by=OWNER, at=NOW,
+        probe_codes=["oauth.scopes_exact"], probed_at=at, by=OWNER, at=at,
         audit=Ledger(db, TENANT).chained(draft("email.connected")), then=mailbox,
     )  # fmt: skip
 
@@ -103,6 +105,43 @@ def test_graph_ids_fit_and_the_delta_cursor_moves_like_a_history_id(test_db: Scr
             box = await Mailboxes(here).get("outlook")
             assert box is not None
             assert box.sync_cursor is None
+
+    run(body())
+
+
+def test_a_mailbox_that_was_stopped_and_connected_again_stands_as_its_polls_say(test_db: ScratchDb) -> None:
+    """Seen live on 31 Dec 2026: the old stop reason was taken for how the newest read ended."""
+
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _connect(db)
+            here = db.scoped(TENANT, PROJECT)
+
+            async def database() -> Database:
+                return db
+
+            async def link() -> Link:
+                where = WorkspaceRow(workspace_id=PROJECT, slug="shop", name="Shop")
+                return (await connection_links(database, TENANT)(where))["outlook"]
+
+            assert await link() == Link("live", None, None)  # connected, and not asked for mail yet
+            hour = timedelta(hours=1)
+            await Connections(here).change(
+                "outlook", "refused_now_writes", slots=(), by=OWNER, at=NOW + hour,
+                audit=Ledger(db, TENANT).chained(draft("email.scope_refused")),
+                read_code="email.scopes_widened",
+            )  # fmt: skip
+            assert (await link()).status == "refused_now_writes"
+            await _connect(db, NOW + 2 * hour)
+            stays = await Connections(here).get("outlook")
+            assert stays is not None
+            assert (stays.status, stays.last_read_code) == ("live", "email.scopes_widened")  # the old reason
+            assert await link() == Link("live", None, None)
+            polled = NOW + 3 * hour
+            await Mailboxes(here).polled("outlook", "email.read_ok", at=polled)
+            assert await link() == Link("live", polled, "email.read_ok")
+            await Mailboxes(here).refresh_refused("outlook", "email.refresh_refused", at=polled)
+            assert await link() == Link("live", polled, "email.refresh_refused")  # a real failure shows
 
     run(body())
 

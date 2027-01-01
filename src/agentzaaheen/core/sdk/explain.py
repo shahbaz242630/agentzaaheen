@@ -350,6 +350,32 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The model's own safety check stopped the answer.",
         "Ask again in other words.",
     ),
+    # ---- connections: how the last read of a connected service ended
+    "read.failed": (
+        "{vendor} could not be read.",
+        "The read failed for a reason it did not name.",
+        _TELL_IF_REPEATS,
+    ),
+    "read.crashed": (
+        "The reading of {vendor} crashed.",
+        "A bug in Agent Zaaheen's code, not an outage.",
+        _TELL_CLAUDE,
+    ),
+    "email.refresh_refused": (
+        "{vendor} refused to renew our access to the mailbox.",
+        "The sign-in may have ended or been withdrawn; it is tried a few times before reading stops.",
+        "Nothing yet. If it goes on, connect the mailbox again on the Connectors tab.",
+    ),
+    "email.reconnect_needed": (
+        "{vendor} no longer accepts our sign-in to the mailbox, so it is not read.",
+        "The sign-in ended, was withdrawn or allows too little.",
+        "Connect the mailbox again on the Connectors tab.",
+    ),
+    "email.scopes_widened": (
+        "{vendor} gave us more access to the mailbox than reading, so reading was stopped.",
+        "Agent Zaaheen reads mail with read-only access and deletes any wider access at once.",
+        "Take the extra permissions off the app at {vendor}, then connect the mailbox again.",
+    ),
     # ---- email: an approved reply to an email that came to a shared mailbox (ADR-SEC-020)
     "email.shared_mailbox_reply": (
         "The reply was not sent: the email came to a shared mailbox that cannot reply from here yet.",

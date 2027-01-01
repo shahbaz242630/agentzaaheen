@@ -86,6 +86,8 @@ CAUTIONS: Mapping[Section, str] = {
     'is gone does not prove that a feature is gone. Our rules see a planned mark ("Soon") only beside an '
     "item's name in changed page code: behind a condition, in other words, in a content file or a database, "
     "or far down a long file they miss it, so no line about one means nothing.",
+    Section.CONNECTED: '"Connected and was read" means only that Agent Zaaheen got an answer from it, never '
+    "that it is running or well.",
     Section.NUMBERS: "Never add up numbers of two sources or two currencies.",
 }
 MAX_AGE: Mapping[Section, timedelta] = {

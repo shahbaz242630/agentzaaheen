@@ -79,9 +79,18 @@ GROUNDS: dict[str, str] = {
     "{} {} well": "counts the sources that say nothing about their health",
     "does not say whether it is": "as above",
     "do not say whether they are": "as above",
-    "No connected source gives numbers, so there are none for this project. That is not zero.": LINKS,
+    "No source connected to {} gives numbers, so none can be read here. That is not zero, and it says "
+    "nothing about what the product itself uses.": LINKS,
     "That is not zero.": FRAME,
-    "Nothing is connected for {}, so nothing is known about it. That is not zero.": LINKS,
+    'No service of the kind "{}" ({}{}) {}': LINKS,
+    'No service of the kind "{}" {}': LINKS,
+    "is connected to {}, so nobody here can read one. That is not zero, and it says nothing about what the "
+    "product itself uses.": LINKS,
+    "Its own answer says that it is paused, so it is not running.": "the service's own newest answer",
+    "Its own answer says that something in it is not well.": "the service's own newest answer",
+    "Its own answer does not say that it is running.": "the service's own newest answer",
+    '"Connected and was read" means only that Agent Zaaheen got an answer from it, never that it is running '
+    "or well.": FRAME,
     "No list of customers' names is set up, {}. The owner can set it up on the Customize page.": (
         "the name check answered that there is no list (one that cannot be read is said to be so)"
     ),
