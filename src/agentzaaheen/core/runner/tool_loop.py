@@ -1515,9 +1515,10 @@ class ToolLoopWork:
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
             tries += 1
-            if not said.advice:  # a wrong request was never made: the tool was not used
+            made = not said.advice  # a wrong request was never made: no tool was used, and none failed
+            if made:
                 called.append(step.tool)
-            if said.failed is not None and failed.get(step.tool, NO_OUTAGE) == NO_OUTAGE:
+            if made and said.failed is not None and failed.get(step.tool, NO_OUTAGE) == NO_OUTAGE:
                 failed[step.tool] = said.failed
             if said.allowed and said.proposal_id is None and not said.nothing_read:
                 seen += "\n" + said.text

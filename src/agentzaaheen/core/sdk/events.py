@@ -752,7 +752,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "tool_calls_keep_going_wrong": LogEvent(
         "warning",
         what="An agent's run {run_id} has now made {count} wrong tool calls, the last to {tool}.",
-        why="Each time it was told the rule and a right example, and it still did not get it right.",
+        why="The arguments of {count} calls in this run broke a rule of their tool, so they were not made.",
         next="Read this run's tool_call_wrong_request lines for the rules it broke and report them to "
         "Claude: the tool's description or the agent's instructions may mislead it.",
     ),

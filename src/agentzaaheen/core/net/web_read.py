@@ -33,6 +33,7 @@ import httpx
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.public import (
     LOCAL_SUFFIXES,
+    METADATA_NAMES,
     Resolver,
     check_public,
     is_ip_literal,
@@ -53,7 +54,10 @@ MAX_TITLE = 200
 KINDS = frozenset({"text/html", "text/plain", "application/xhtml+xml"})
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # A host ending in a number is an IP number in another form ("127.1", "2130706433", "0x7f000001").
-_NUMBER_HOST = re.compile(r"(?:.*\.)?(?:\d+|0x[0-9a-f]*)")
+_NUMBER_HOST = re.compile(r"(?:[a-z0-9._-]*\.)?(?:\d+|0x[0-9a-f]*)")
+_NUMBERS = re.compile(r"(?:(?:\d+|0x[0-9a-f]*)(?:\.|$))+")  # nothing but numbers
+_NOT_IN_A_HOST = re.compile(r"[^a-z0-9.:_-]")  # (the colon is for an IPv6 number)
+_DOTS = ".\u3002\uff0e\uff61"  # the dot, and the three other dots an international name may be written with
 _SPACES = re.compile(r"[ \t\f\v]+")
 _BLANKS = re.compile(r"\n{3,}")
 _SKIPPED = frozenset({"script", "style", "noscript", "template", "svg", "iframe", "object", "head"})
@@ -87,6 +91,16 @@ class BadlyWrittenAddressError(NetError):
         super().__init__(NetErrorCode.BLOCKED, message)
 
 
+def _refuse_forbidden(host: str) -> None:
+    """Refuse an IP number or a local name, also one that would be there once its odd characters are out."""
+    bare = _NOT_IN_A_HOST.sub("", host).rstrip(".")
+    if is_ip_literal(host) or is_ip_literal(bare) or _NUMBER_HOST.fullmatch(host) or _NUMBERS.fullmatch(bare):
+        raise NetError(NetErrorCode.BLOCKED, "an address must be a name, not an IP number")
+    for name in (host, bare):
+        if name == "localhost" or name in METADATA_NAMES or name.endswith(LOCAL_SUFFIXES):
+            raise NetError(NetErrorCode.BLOCKED, "only public addresses are allowed")
+
+
 def check_page_url(url: str) -> str:
     """The cleaned address (no fragment), or ``NetError(BLOCKED)`` saying why in plain words.
 
@@ -101,13 +115,10 @@ def check_page_url(url: str) -> str:
     if parts.username is not None or parts.password is not None:
         raise NetError(NetErrorCode.BLOCKED, "an address may not carry a user or password")
     try:  # an international name in its ASCII form (also refuses empty or over-long labels)
-        host = (parts.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
+        host = (parts.hostname or "").rstrip(_DOTS).encode("idna").decode("ascii").lower().rstrip(".")
     except UnicodeError:
         raise BadlyWrittenAddressError("the address has an unusable host name") from None
-    if is_ip_literal(host) or _NUMBER_HOST.fullmatch(host):
-        raise NetError(NetErrorCode.BLOCKED, "an address must be a name, not an IP number")
-    if host == "localhost" or host.endswith(LOCAL_SUFFIXES):
-        raise NetError(NetErrorCode.BLOCKED, "only public addresses are allowed")
+    _refuse_forbidden(host)
     try:
         port = parts.port
     except ValueError:
@@ -116,6 +127,8 @@ def check_page_url(url: str) -> str:
         raise NetError(NetErrorCode.BLOCKED, "only the default https port is allowed")
     if parts.scheme != "https":
         raise BadlyWrittenAddressError("only https addresses are allowed")
+    if _NOT_IN_A_HOST.search(host):
+        raise BadlyWrittenAddressError("the host name has a space or another character no host name has")
     if not host or "." not in host:
         raise BadlyWrittenAddressError("the address needs a full public host name")
     path = parts.path or "/"
@@ -125,11 +138,12 @@ def check_page_url(url: str) -> str:
 
 
 def _named_host(url: str) -> str | None:
-    """The host an address names, for the log; ``None`` when it cannot be told."""
+    """The host an address names, for the log; ``None`` unless it is written as a host: never free text."""
     try:
-        return (urlsplit(url.strip()).hostname or "")[:253] or None  # the longest host name there is
+        host = urlsplit(url.strip()).hostname or ""
     except ValueError:
         return None
+    return host[:253] if host and not _NOT_IN_A_HOST.search(host) else None  # 253: the longest there is
 
 
 class _Text(HTMLParser):

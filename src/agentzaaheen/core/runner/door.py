@@ -49,6 +49,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.agent_mcp_tools import Drafter
 from agentzaaheen.core.policy.data_sources import NO_OUTAGE, NothingRead, PartlyRead, call_code
+from agentzaaheen.core.policy.email_drafts import DRAFT_TAKES, EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
@@ -67,7 +68,7 @@ from agentzaaheen.core.store import Database
 
 MAX_ARGUMENT_BYTES = 8 * 1024
 MAX_ANSWER_CHARS = 200_000  # an answer longer than this is cut before it enters the run
-WRONG_CALLS_WARNED = 3  # an agent this often wrong in one run is not learning from what it is told
+WRONG_CALLS_WARNED = 3  # this many wrong calls in one run are worth a warning
 MAX_PROPOSALS = 20  # per run: more than this is not working
 
 # Runs one read tool: (its arguments, its checked target) -> its answer as text. Fails as ``SourceError``.
@@ -151,6 +152,18 @@ class DoorChecks:
         """Only a kind with a known owner check, and only when it says yes."""
         owner = self._owners.get(target.kind)
         return owner is not None and owner(project_id, target) is True
+
+
+# What a tool takes whose target the agent names in an argument, by the target's kind.
+_TARGET_TAKES: Mapping[str, str] = {
+    EMAIL_THREAD: f"{THREAD_ARG} is missing or is not one text. {DRAFT_TAKES}"
+}
+
+
+def _no_target(spec: ToolSpec, args: Mapping[str, object]) -> WrongRequestError | None:
+    """How to name the target the call left out; ``None`` when it is not the agent that names it."""
+    takes = _TARGET_TAKES.get(spec.target_kind or "")
+    return None if takes is None else WrongRequestError(RequestRule.MISSING, takes, sent=len(args))
 
 
 def wrapped(source: str, text: str) -> str:
@@ -250,6 +263,8 @@ class ToolDoor:
             wrong = None
             if decision.reason is DenyReason.BAD_ARGS and spec is not None:
                 wrong = self._checks.wrong_request(spec, call.args)
+            elif decision.reason is DenyReason.MISSING_TARGET and spec is not None:
+                wrong = _no_target(spec, call.args)
             if wrong is not None:
                 return self._wrong(call.tool, wrong, reason)
             say(self._log, "tool_call_refused", tool=call.tool, reason=reason)

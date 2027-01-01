@@ -122,6 +122,15 @@ FORBIDDEN = (
     "http://localhost:3000/",
     "https://db.internal/",
     "http://printer.local/",
+    "https://127.0.0.1\u3002/",  # the dot of Chinese and Japanese text
+    "https://127\uff0e0\uff0e0\uff0e1/",
+    "https://localhost\u3002/",
+    "https://localhost\u3002\u3002/",
+    "https://db.internal\u3002/",
+    "https://127.0.0.1 /latest",  # a rule it breaks once put right
+    "https://local host/",
+    "https://metadata/latest",
+    "https://metadata.goog/",
     "https://user:pw@example.com/",
     "https://example.com:8443/",
     "http://example.com:8443/",
@@ -146,8 +155,28 @@ def test_an_address_that_breaks_a_safety_rule_is_refused_with_no_help_to_repair_
     (line,) = [x for x in (out.out + out.err).splitlines() if "web_read_failed" in x]
     said = json.loads(line)
     assert (said["level"], said["code"]) == ("warning", "net.blocked")
-    assert said["host"] == urlsplit(url).hostname
+    host = urlsplit(url).hostname or ""
+    assert said["host"] == (host if host.isascii() and " " not in host else None)
     assert "pw" not in line
+
+
+@pytest.mark.parametrize(
+    "url", ["https://ali hassan owes us 12.50/", "https://ali%20hassan.example/", "https://a,b.example/x"]
+)
+def test_free_text_as_a_host_is_badly_written_and_never_looked_up_or_logged(
+    url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def never(host: str) -> Sequence[str]:
+        raise AssertionError(host)
+
+    with pytest.raises(BadlyWrittenAddressError):
+        asyncio.run(read_page(url, resolver=never))
+    out = capsys.readouterr()
+    (line,) = [x for x in (out.out + out.err).splitlines() if "web_read_failed" in x]
+    assert json.loads(line)["host"] is None
+    assert "hassan" not in line
+    assert "a,b" not in line
+    assert wrong(WEB_READ, {"url": url}).rule is RequestRule.BAD_ADDRESS
 
 
 def test_an_address_that_is_not_https_says_so() -> None:

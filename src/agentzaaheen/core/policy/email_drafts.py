@@ -188,10 +188,10 @@ def check_args(args: Mapping[str, object], link_hosts: Collection[str] = ()) -> 
     chars = len(body) if isinstance(body, str) else None
     if problem == TOO_LONG:
         why = f"{why} You sent {chars} characters."
-    raise WrongRequestError(rule, f"{why} {_TAKES}", sent=len(args), chars=chars, limit=MAX_DRAFT_CHARS)
+    raise WrongRequestError(rule, f"{why} {DRAFT_TAKES}", sent=len(args), chars=chars, limit=MAX_DRAFT_CHARS)
 
 
-_TAKES = (
+DRAFT_TAKES = (
     f"Send only email and body, the body as plain text of 1 to {MAX_DRAFT_CHARS} characters, like "
     '{"email": "<the email id from email.read>", "body": "Hello, thank you for your message."}.'
 )
@@ -215,6 +215,7 @@ def _shape(args: Mapping[str, object]) -> tuple[RequestRule, str]:
 
 
 __all__ = [
+    "DRAFT_TAKES",
     "EMAIL_DRAFT",
     "EMAIL_DRAFT_SPEC",
     "EMAIL_DRAFT_TOOLS",
