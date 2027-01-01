@@ -75,7 +75,8 @@ def door(runs: Mapping[str, ToolRun]) -> ToolDoor:
     made_door = object.__new__(ToolDoor)
     made_door._runs = dict(runs)
     made_door._log = get_logger("test")
-    made_door._state = SimpleNamespace(after_result=lambda *_a, **_k: made_door._state)  # type: ignore[assignment]
+    made_door._wrong_calls = 0
+    made_door._state = SimpleNamespace(run_id="run-1", after_result=lambda *_a, **_k: made_door._state)  # type: ignore[assignment]
     return made_door
 
 

@@ -22,7 +22,7 @@ from agentzaaheen.core.api.findings_reads import (
     findings_text,
 )
 from agentzaaheen.core.policy import RunTools
-from agentzaaheen.core.sdk import DataClass, SourceError, SourceErrorCode, ToolLevel, Trust
+from agentzaaheen.core.sdk import DataClass, SourceError, SourceErrorCode, ToolLevel, Trust, WrongRequestError
 from agentzaaheen.core.store import StoreError, StoreErrorCode, TeamFinding, WorkspaceRow
 
 NOW = datetime(2026, 12, 21, 9, 0, tzinfo=UTC)
@@ -133,14 +133,15 @@ def test_it_takes_days_and_a_role(args: dict[str, object], wanted: tuple[int, st
         ({"role": "Analytics"}, "role must be"),
         ({"role": 3}, "role must be"),
         ({"role": "a" * 65}, "role must be"),
-        ({"project": "other"}, "unknown argument project"),
+        ({"project": "other"}, "1 argument(s) this tool does not know"),
     ],
 )
 def test_anything_else_is_refused_in_plain_words(args: dict[str, object], why: str) -> None:
-    said = asked(args)
-    assert isinstance(said, str)
-    assert said.startswith("Not read: ")
-    assert why in said
+    with pytest.raises(WrongRequestError) as caught:
+        asked(args)
+    assert caught.value.advice.startswith("Not read: ")
+    assert why in caught.value.advice
+    assert "findings.read takes" in caught.value.advice
 
 
 def test_a_finding_shows_when_who_what_and_its_first_line_without_source_numbers() -> None:
@@ -180,7 +181,8 @@ def test_a_run_reads_only_the_workspace_it_works_in(db: Db) -> None:
 
 
 def test_a_bad_call_opens_nothing(db: Db) -> None:
-    assert call(_tool(db), {"days": 99}).startswith("Not read:")
+    with pytest.raises(WrongRequestError, match="Not read:"):
+        call(_tool(db), {"days": 99})
     assert db.opened == []
 
 

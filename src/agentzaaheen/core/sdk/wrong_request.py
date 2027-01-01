@@ -13,7 +13,7 @@ Our own words and counts only: never a value, and never an argument name the mod
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from enum import StrEnum
 
 from agentzaaheen.core.sdk.revenue import SourceError, SourceErrorCode
@@ -30,6 +30,7 @@ class RequestRule(StrEnum):
     TOO_LONG = "args.too_long"
     BAD_CHARACTERS = "args.bad_characters"
     BAD_ADDRESS = "args.bad_address"
+    BAD_VALUE = "args.bad_value"
     OUT_OF_RANGE = "args.out_of_range"
 
 
@@ -45,6 +46,22 @@ class WrongRequestError(SourceError):
         self.sent = sent  # how many arguments came
         self.chars = chars  # how long the checked text was, when it was text
         self.limit = limit
+
+
+def only_known(args: Mapping[str, object], allowed: Collection[str], takes: str) -> None:
+    """Refuse arguments with a name not in ``allowed``; ``takes``: what the tool takes, for the agent.
+
+    The name itself is never said again: a made-up link for a name must not come back as the tool's words.
+    """
+    unknown = sum(1 for name in args if name not in allowed)
+    if not unknown:
+        return
+    extra = not allowed or unknown < len(args)
+    raise WrongRequestError(
+        RequestRule.EXTRA if extra else RequestRule.WRONG_NAME,
+        f"Not read: {unknown} argument(s) this tool does not know. {takes}",
+        sent=len(args),
+    )
 
 
 def one_text(args: Mapping[str, object], name: str, *, limit: int, example: str) -> str:
@@ -96,4 +113,4 @@ def one_text(args: Mapping[str, object], name: str, *, limit: int, example: str)
     return text
 
 
-__all__ = ["RequestRule", "WrongRequestError", "one_text"]
+__all__ = ["RequestRule", "WrongRequestError", "one_text", "only_known"]

@@ -669,12 +669,6 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "never that nothing is connected.",
         explains="code",
     ),
-    "connector_tool_bad_args": LogEvent(
-        "info",
-        what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
-        why="Tool arguments are checked strictly (whole numbers, plain paths, known keys only); the agent "
-        "was told in plain words what the tool takes, so it can ask again.",
-    ),
     "connector_tool_history": LogEvent(
         "info",
         what="An agent read {project}'s day-by-day numbers with {tool}: {count} daily summaries.",

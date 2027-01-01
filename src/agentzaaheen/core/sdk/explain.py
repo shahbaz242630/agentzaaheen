@@ -113,6 +113,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "It was not a plain public https address.",
         _AGENT_FIXES,
     ),
+    "args.bad_value": (
+        "The tool call's argument was not one of the values the tool takes.",
+        "The agent wrote a value of another form than the tool's description gives.",
+        _AGENT_FIXES,
+    ),
     "args.out_of_range": (
         "The number in the tool call was outside what the tool allows.",
         "The agent asked for too many or too few.",

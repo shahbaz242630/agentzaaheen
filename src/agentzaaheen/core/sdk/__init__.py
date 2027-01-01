@@ -219,7 +219,7 @@ from agentzaaheen.core.sdk.uptime import (
     judge,
 )
 from agentzaaheen.core.sdk.usage import ModelUsage, UsageListener, usage_of, usage_to, used
-from agentzaaheen.core.sdk.wrong_request import RequestRule, WrongRequestError, one_text
+from agentzaaheen.core.sdk.wrong_request import RequestRule, WrongRequestError, one_text, only_known
 
 __all__ = [
     "ALLOWED_ATTRIBUTES",
@@ -385,6 +385,7 @@ __all__ = [
     "minor_digits",
     "note",
     "one_text",
+    "only_known",
     "owned_by",
     "owner_of",
     "pick_code",

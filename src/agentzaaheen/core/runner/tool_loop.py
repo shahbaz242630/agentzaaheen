@@ -1449,7 +1449,8 @@ class ToolLoopWork:
             sources=self.sources,
         )
         seen = ""
-        called: list[str] = []  # every tool it called, also one that failed, was refused or only proposed
+        tries = 0  # every call it asked for, also a wrong one: at most MAX_CALLS
+        called: list[str] = []  # the tools it called, also one that failed, was refused or only proposed
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         failed: dict[str, str] = {}  # each tool with a call that failed: the outage's code if one was
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
@@ -1465,7 +1466,7 @@ class ToolLoopWork:
             shape = StepShape(
                 specs,
                 seen,
-                calls_left=MAX_CALLS - len(called),
+                calls_left=MAX_CALLS - tries,
                 board=ticket.board,
                 seat=ticket.seat,
                 handed_customer_side=self.customer_side_input,
@@ -1485,8 +1486,17 @@ class ToolLoopWork:
             if isinstance(step, Answer):
                 own = step.declined and self.untrusted_input  # sent back to it: never right to decline
                 more = (
-                    self._ask_more(step, specs, read, prices, asked, about=about, called=called)
-                    if own or len(called) < MAX_CALLS
+                    self._ask_more(
+                        step,
+                        specs,
+                        read,
+                        prices,
+                        asked,
+                        about=about,
+                        called=called,
+                        calls_left=tries < MAX_CALLS,
+                    )
+                    if own or tries < MAX_CALLS
                     else ""
                 )
                 step = _kept_or_failed(kept) if own and not more else step
@@ -1504,10 +1514,12 @@ class ToolLoopWork:
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
             said = await ticket.door.use(step.tool, args, target=target)
-            called.append(step.tool)
+            tries += 1
+            if not said.advice:  # a wrong request was never made: the tool was not used
+                called.append(step.tool)
             if said.failed is not None and failed.get(step.tool, NO_OUTAGE) == NO_OUTAGE:
                 failed[step.tool] = said.failed
-            if said.allowed and said.proposal_id is None:
+            if said.allowed and said.proposal_id is None and not said.nothing_read:
                 seen += "\n" + said.text
                 read.append(step.tool)
                 if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
@@ -1515,7 +1527,7 @@ class ToolLoopWork:
                 if step.tool == FINDINGS_READ:
                     about += [a for a in team_about(self.task, said.text) if a not in about]
                 self._priced(step, said.text, opened, prices)
-            reply = said.text if said.allowed else _refused(said, calls_left=len(called) < MAX_CALLS)
+            reply = said.text if said.allowed else _refused(said, calls_left=tries < MAX_CALLS)
             wrote = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": wrote}, {"role": "user", "content": reply}]
 
@@ -1538,10 +1550,11 @@ class ToolLoopWork:
         *,
         about: Sequence[str],
         called: Sequence[str],
+        calls_left: bool,
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
-            return self._decline_refused(step, tools, asked, calls_left=len(called) < MAX_CALLS)
+            return self._decline_refused(step, tools, asked, calls_left=calls_left)
         said = "\n".join(a.body for a in step.findings)
         idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)

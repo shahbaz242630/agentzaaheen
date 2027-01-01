@@ -352,6 +352,12 @@ class PartlyRead(str):
         return made
 
 
+class NothingRead(PartlyRead):
+    """An answer that only says, in the source's own words, that its call failed: never evidence."""
+
+    __slots__ = ()
+
+
 # What counts as an outage: the source itself did not answer, or not in time. A short, closed list: a call the
 # agent got wrong, an address it made up, or a custom server's own error is none, whatever it says.
 OUTAGES = frozenset(
@@ -465,6 +471,7 @@ __all__ = [
     "OWN_TOOLS",
     "RUN_MARKS",
     "TWO_FACTS",
+    "NothingRead",
     "PartlyRead",
     "RunRecord",
     "SourceFacts",

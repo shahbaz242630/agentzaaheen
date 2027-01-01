@@ -66,14 +66,18 @@ from agentzaaheen.core.sdk import (
     CodeFileRead,
     DataClass,
     PullRequestRead,
+    RequestRule,
     SourceError,
+    SourceErrorCode,
     ToolLevel,
     ToolSpec,
     Trust,
+    WrongRequestError,
     get_logger,
     is_plain_path,
     is_plain_ref,
     is_secret_path,
+    only_known,
     say,
 )
 from agentzaaheen.core.sdk.code_review import (
@@ -183,6 +187,7 @@ _TROUBLE: Mapping[str, SourceState] = {
     "unwell": SourceState.TROUBLED,
     "unsettled": SourceState.UNSETTLED,
 }
+PRIVATE_FILE = "github.private_file"  # a file that may hold keys or passwords is never read
 _NO_ANSWER = "source.unavailable"  # why a number is unknown when its own read got no answer
 
 
@@ -203,66 +208,72 @@ def not_connected(vendor: str, project: str) -> str:
     )
 
 
-def _refused(tool: str, why: str) -> str:
-    return f"Not read: {why}. {_CARDS[tool][3].strip()}"
+def _wrong(rule: RequestRule, why: str, args: Mapping[str, object], takes: str) -> WrongRequestError:
+    """A call that cannot be read as it is: why, and what the tool takes, for the agent to put it right."""
+    return WrongRequestError(rule, f"Not read: {why}. {takes}", sent=len(args))
 
 
-def _unknown_names(args: Mapping[str, object], allowed: set[str]) -> str | None:
-    unknown = sorted(str(k)[:40] for k in args if k not in allowed)
-    return f"unknown argument {', '.join(unknown[:3])}" if unknown else None
+def github_ask(args: Mapping[str, object]) -> int | tuple[str, str | None] | None:
+    """What a ``github.read`` call asks for: ``None`` (the card), a pull request, or a path and ref.
 
-
-def github_ask(args: Mapping[str, object]) -> int | tuple[str, str | None] | str | None:
-    """What a ``github.read`` call asks for: ``None`` (the card), a pull request, a path and ref, or why not.
-
-    A string is the plain-words reason the call is not read.
+    Raises ``WrongRequestError`` for a call that does not fit, and a plain ``SourceError`` for a file that
+    may hold secrets: nobody is told how to ask for that one.
     """
     if not args:
         return None
-    problem = _unknown_names(args, {"pr", "path", "ref"})
-    if problem is not None:
-        return _refused(GITHUB_READ, problem)
+    takes = _GITHUB_ARGS.strip()
+    only_known(args, {"pr", "path", "ref"}, takes)
     if "pr" in args:
-        return _pr_ask(args)
-    return _path_ask(args.get("path"), args.get("ref"))
+        return _pr_ask(args, takes)
+    return _path_ask(args, takes)
 
 
-def _pr_ask(args: Mapping[str, object]) -> int | str:
+def _pr_ask(args: Mapping[str, object], takes: str) -> int:
     number = args["pr"]
     if set(args) != {"pr"}:
-        return _refused(GITHUB_READ, "ask for a pull request or a file, not both")
-    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MAX_PR_NUMBER:
-        return _refused(GITHUB_READ, "pr must be a pull request's number, a whole number like 12")
+        raise _wrong(RequestRule.EXTRA, "ask for a pull request or a file, not both", args, takes)
+    if isinstance(number, bool) or not isinstance(number, int):
+        why = "pr must be a pull request's number, a whole number like 12"
+        raise _wrong(RequestRule.WRONG_TYPE, why, args, takes)
+    if not 1 <= number <= MAX_PR_NUMBER:
+        why = f"pr must be a pull request's number, from 1 to {MAX_PR_NUMBER}"
+        raise _wrong(RequestRule.OUT_OF_RANGE, why, args, takes)
     return number
 
 
-def _path_ask(path: object, ref: object) -> tuple[str, str | None] | str:
+def _path_ask(args: Mapping[str, object], takes: str) -> tuple[str, str | None]:
+    path, ref = args.get("path"), args.get("ref")
     if path is None:
-        return _refused(GITHUB_READ, "a ref needs a path")
+        raise _wrong(RequestRule.MISSING, "a ref needs a path", args, takes)
     if not isinstance(path, str) or len(path) > MAX_PATH_CHARS or not is_plain_path(path):
-        return _refused(GITHUB_READ, "path must be a file in the repository, like src/app.py, with no ..")
+        why = (
+            "path must be a file in the repository, like src/app.py, with no .. and at most "
+            f"{MAX_PATH_CHARS} characters"
+        )
+        raise _wrong(RequestRule.BAD_VALUE, why, args, takes)
     if is_secret_path(path):
-        return _refused(GITHUB_READ, "that file may hold secrets (keys, passwords), so it is never read")
+        raise SourceError(SourceErrorCode.REFUSED, "that file may hold secrets", detail_code=PRIVATE_FILE)
     if ref is not None and (not isinstance(ref, str) or not is_plain_ref(ref)):
-        return _refused(GITHUB_READ, "ref must be a branch, tag or commit name, like main")
+        raise _wrong(
+            RequestRule.BAD_VALUE, "ref must be a branch, tag or commit name, like main", args, takes
+        )
     return path, ref
 
 
-def history_days(tool: str, args: Mapping[str, object]) -> int | str | None:
-    """How many days a ``paddle.read`` or ``supabase.read`` call asks for; ``None``: the card; or why not."""
+def history_days(tool: str, args: Mapping[str, object]) -> int | None:
+    """How many days a ``paddle.read`` or ``supabase.read`` call asks for; ``None``: the card."""
+    return since_days(args, _CARDS[tool][3].strip())
+
+
+def since_days(args: Mapping[str, object], takes: str) -> int | None:
+    """The days of the one ``since`` we know; ``None``: no arguments. Else ``WrongRequestError``."""
     if not args:
         return None
-    problem = since_problem(args)
-    return SINCE[str(args["since"])] if problem is None else _refused(tool, problem)
-
-
-def since_problem(args: Mapping[str, object]) -> str | None:
-    """Why ``args`` is not exactly one ``since`` we know, in plain words; ``None``: it is."""
-    unknown = _unknown_names(args, {"since"})
-    if unknown is not None:
-        return unknown
-    since = args.get("since")
-    return None if isinstance(since, str) and since in SINCE else 'since must be "7d" or "30d"'
+    only_known(args, {"since"}, takes)
+    since = args["since"]
+    if not isinstance(since, str) or since not in SINCE:
+        raise _wrong(RequestRule.BAD_VALUE, 'since must be "7d" or "30d"', args, takes)
+    return SINCE[since]
 
 
 # Each check result in the agent's words, in the order the total names them.
@@ -617,18 +628,10 @@ class ConnectorReads:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
             if tool == GITHUB_READ:
                 asked = github_ask(args)
-                if isinstance(asked, str):
-                    return self._bad_args(tool, workspace, asked)
                 if asked is None:
                     return await self.overview(workspace)
                 return await self.code(workspace, asked)
             days = history_days(tool, args)
-            if isinstance(days, str):
-                return self._bad_args(tool, workspace, days)
             return self.answer(tool, workspace) if days is None else await self.history(tool, workspace, days)
 
         return run
-
-    def _bad_args(self, tool: str, workspace: WorkspaceRow, why: str) -> str:
-        say(self._log, "connector_tool_bad_args", tool=tool, project=workspace.slug)
-        return why

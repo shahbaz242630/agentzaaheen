@@ -199,6 +199,28 @@ def test_a_refused_call_is_said_back_to_the_model(test_db: ScratchDb, library: R
     assert "The call was refused (door.failed.mcp_call.customer_data)" in model.seen[1][-1]["content"]
 
 
+def test_a_custom_servers_error_is_shown_but_nothing_rests_on_it(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    made_up = "https://made-up.example/status"
+    model = ScriptedModel([SEARCH, answer(made_up, "All fine [1]."), answer("none", "All fine.")])
+
+    async def use(r: Rig) -> str:
+        agent = await agent_with_tools(r)
+        r.server.answer = Answer(f"Unknown argument {made_up}", is_error=True)
+        report = await runner(r, model).run(EVA, agent, ToolLoopWork("ops", "Look."))
+        assert report.code is None
+        async with r.db.scoped(TENANT, EVA).connection() as conn:
+            return str(await conn.fetchval("SELECT evidence::text || body FROM agentzaaheen.findings"))
+
+    kept = rig(test_db, library, use)
+    assert "The server says this call failed" in model.seen[1][-1]["content"]
+    assert len(model.seen) == 3  # the link from the error was no source, so the answer was sent back
+    assert made_up not in kept
+    assert "tool:mcp.example.search" not in kept
+    assert "rests on no source" in kept
+
+
 def test_after_the_last_call_only_an_answer_is_taken(test_db: ScratchDb, library: RoleLibrary) -> None:
     model = ScriptedModel([SEARCH] * (MAX_CALLS + 1) + [answer()])
 

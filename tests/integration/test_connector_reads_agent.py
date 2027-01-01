@@ -135,6 +135,38 @@ def test_a_role_whose_card_names_github_read_reads_its_own_projects_code_card(
     assert "tool:github.read" in str(finding["evidence"])
 
 
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_a_wrong_call_reads_nothing_so_no_claim_or_link_rests_on_it(
+    test_db: ScratchDb, library: RoleLibrary, scheduled: bool
+) -> None:
+    made_up = "https://made-up.example/status"
+    wrong = f'```tool\nname: github.read\nargs: {{"{made_up}": 1}}\n```'
+    claim = answer(made_up, "All operational [1].")
+    plain = answer("none", "All operational.")
+    # The made-up link is refused as a source; then the claim stands alone, with no source.
+    model = ScriptedModel([wrong, claim, plain, plain])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("developer", switched_on=True)
+        work = ToolLoopWork("developer", "How is the code?", only_new=scheduled)
+        report = await _runner(r, model, _connectors().tools_for).run(EVA, agent, work)
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    told = model.seen[1][-1]["content"]
+    assert "door.failed.args." in told
+    assert "call the tool again" in told
+    assert made_up not in told
+    assert len(model.seen) == (4 if scheduled else 3)  # the link was sent back
+    if scheduled:  # and a run on a schedule that used no tool is told to look first
+        assert "You have not used any tool in this run" in model.seen[3][-1]["content"]
+    assert "tool:github.read" not in str(finding["evidence"])
+    assert made_up not in str(finding["evidence"])
+    assert "It used none of its tools in this run" in finding["body"]
+    assert "rests on no source" in finding["body"]
+
+
 def test_a_tool_the_card_does_not_name_is_never_run_even_if_the_model_asks(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
