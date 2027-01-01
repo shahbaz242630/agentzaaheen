@@ -27,7 +27,7 @@ from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.board_decide import BoardDecider
 from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.chain_review import BoardReviewer
-from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.runner.tool_loop import NOTHING_READ, ToolLoopWork
 from agentzaaheen.core.runner.work_posts import NotePosted, NoteVerdict, WorkBoard, WorkNote, WorkStep
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import (
@@ -75,6 +75,7 @@ Know the numbers.
 """
 TOOLS = "revenue.read, supabase.read, github.read"
 OPEN_WRONG = '```tool\nname: web.read\nargs: {"address": "x"}\n```'
+OPEN_FORBIDDEN = '```tool\nname: web.read\nargs: {"url": "https://127.0.0.1/"}\n```'
 READ = "```tool\nname: {}\nargs: {{}}\n```"
 SAID = "```answer\ntitle: {}\nsources: none\n{}\n```"
 GAP = SAID.format(
@@ -536,7 +537,19 @@ def test_research_without_a_search_runs_when_the_task_or_the_brief_gives_an_addr
     rig(test_db, library, use)
 
 
-def test_a_call_the_gate_refused_is_on_the_record_and_is_no_outage(
+def test_a_refused_call_is_on_the_record_and_is_no_outage(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> None:
+        agent = await r.agent("scout", switched_on=True)
+        runner = await Laptop(r).runner(ScriptedModel([OPEN_FORBIDDEN, GAP]))
+        await runner.run(EVA, agent, ToolLoopWork("scout", "Look."))
+        (found,) = await findings(r)
+        assert "tool_no_outage:web.read" in str(found["evidence"])
+        assert "outage, for a time" not in found["body"]
+
+    rig(test_db, library, use)
+
+
+def test_a_wrongly_written_call_used_no_tool_and_none_failed(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     async def use(r: Rig) -> None:
@@ -544,7 +557,8 @@ def test_a_call_the_gate_refused_is_on_the_record_and_is_no_outage(
         runner = await Laptop(r).runner(ScriptedModel([OPEN_WRONG, GAP]))
         await runner.run(EVA, agent, ToolLoopWork("scout", "Look."))
         (found,) = await findings(r)
-        assert "tool_no_outage:web.read" in str(found["evidence"])
+        assert "web.read" not in str(found["evidence"])
+        assert NOTHING_READ in found["body"]
         assert "outage, for a time" not in found["body"]
 
     rig(test_db, library, use)
