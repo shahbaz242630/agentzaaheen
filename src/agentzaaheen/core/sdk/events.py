@@ -2360,6 +2360,38 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="An agent is about to work. A sheet that was handed out never changes, and all agents of one "
         "night are given the same one, so everyone works from the same facts.",
     ),
+    "facts_given": LogEvent(
+        "info",
+        what="Gave the {role} agent its part of the project's fact sheet: {chars} characters, {count} "
+        "facts left out for room ({outcome} part).",
+        why="Agents work from facts that code collected. An internal part closes every tool of the run that "
+        "could carry words out; a public part holds nothing internal, so web tools stay open.",
+    ),
+    "facts_not_given": LogEvent(
+        "warning",
+        what="The {role} agent worked without today's facts, and was told so.",
+        why="No sheet could be made or read in time, or the task could not keep which sheet it was.",
+        next="Nothing to do for one run. If it repeats, look for fact_sheet_failed or fact_sheet_crashed "
+        "before it.",
+    ),
+    "facts_past_unread": LogEvent(
+        "warning",
+        what="It could not be read whether the {role} agent's earlier tries had internal facts: {said}",
+        explains="code",
+        next="Nothing to do: its run was closed to the web to be safe. If it repeats, check the database.",
+    ),
+    "fact_sheet_waited": LogEvent(
+        "info",
+        what="A new fact sheet of the {workspace} project was not ready in time for an agent.",
+        why="It is being made, or the connected services are still read after a start. The agent is given "
+        "the last one, which says how old it is, or is told that there is none.",
+    ),
+    "fact_sheet_late": LogEvent(
+        "warning",
+        what="The fact sheet of the {workspace} project could not be handed to an agent's task ({kind}).",
+        why="It took too long, or something unexpected went wrong. The task goes on without it.",
+        next="If it repeats, look for fact_sheet_failed or fact_sheet_crashed before it.",
+    ),
     "fact_sheet_failed": LogEvent(
         "warning",
         what="The {workspace} project's fact sheet could not be made or read in full: {said}",

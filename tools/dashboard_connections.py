@@ -80,7 +80,7 @@ from agentzaaheen.core.api.connections import (
     control_maker,
 )
 from agentzaaheen.core.api.connector_reads import Statuses
-from agentzaaheen.core.api.fact_standing import Link
+from agentzaaheen.core.api.fact_standing import Link, link_of
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -149,6 +149,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
     WorkspaceRows,
 )
+from agentzaaheen.core.store.email import Mailboxes
 from agentzaaheen.core.vault import CredentialSlot, Keyring
 from tools.dashboard_email import EmailWiring, oauth_specs
 from tools.dashboard_github_keys import CONNECTOR as GITHUB
@@ -385,12 +386,23 @@ def connection_statuses(database: Callable[[], Awaitable[Database]], tenant: UUI
 def connection_links(
     database: Callable[[], Awaitable[Database]], tenant: UUID
 ) -> Callable[[WorkspaceRow], Awaitable[dict[str, Link]]]:
-    """Each connection of one workspace with how its last read ended, for its own fact sheet."""
+    """Each connection of one workspace with how its last read ended, for its own fact sheet.
+
+    A mailbox's reads are written down with the mailbox, every other service's with its connection.
+    """
 
     async def links(workspace: WorkspaceRow) -> dict[str, Link]:
         scope = (await database()).scoped(tenant, workspace.workspace_id)
-        rows = await Connections(scope).list_for_workspace()
-        return {row.connector: Link(row.status, row.last_read_at, row.last_read_code) for row in rows}
+        rows, polls = await Connections(scope).list_for_workspace(), await Mailboxes(scope).polls()
+        return {
+            row.connector: link_of(
+                row.status,
+                row.rotated_at or row.connected_at,
+                (row.last_read_at, row.last_read_code),
+                polls.get(row.connector, (None, None)),
+            )
+            for row in rows
+        }
 
     return links
 

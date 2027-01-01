@@ -9,13 +9,14 @@ from typing import Any
 import pytest
 
 from agentzaaheen.core.api.fact_builder import Gathered, make_sheet
-from agentzaaheen.core.api.fact_standing import Link, Service, standings
+from agentzaaheen.core.api.fact_standing import Link, Service, link_of, standings
 from agentzaaheen.core.api.live import Offer, not_connected_card
 from agentzaaheen.core.api.summary import DailySummary, SourceFact
 from agentzaaheen.core.api.views import Card, Count, Entry, Health, Metric, Money, NotKnown, Percent, Tone
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.sdk.code_review import OpenPull, OpenPulls
 from agentzaaheen.core.sdk.fact_sheet import MAX_FACTS, Fact, FactSheet, FactState, Section
+from agentzaaheen.core.sdk.fact_view import view
 from agentzaaheen.core.store import SummaryRow
 
 NOW = datetime(2026, 12, 31, 16, 0, tzinfo=UTC)
@@ -246,6 +247,70 @@ def test_nothing_connected_is_said_for_each_area_and_a_removed_connection_counts
     assert set(areas) == {"connected.area.revenue", "connected.area.backend", "connected.area.email"}
     assert {f.state for f in areas.values()} == {FactState.NOT_SET_UP}
     assert {s.state for s in standings(SERVICES, {}, (), NOW)} == {"none"}
+
+
+def test_a_reason_from_before_the_newest_connect_says_nothing_about_now() -> None:
+    """Seen live on 31 Dec: a mailbox stopped once, connected again and read every few minutes."""
+    hour = timedelta(hours=1)
+    stopped = (NOW - 3 * hour, "email.scopes_widened")
+    again = NOW - 2 * hour
+    assert link_of("live", again, stopped, (NOW, "email.read_ok")) == live(NOW, "email.read_ok")
+    assert link_of("live", again, stopped, (None, None)) == live(None, None)  # connected, not asked yet
+    assert link_of("live", again, stopped) == live(None, None)
+    assert link_of("live", again, (again, "net.auth")) == live(again, "net.auth")
+
+
+def test_a_mailbox_stands_as_its_own_polls_say() -> None:
+    began, never = NOW - timedelta(days=3), (None, None)
+    read = link_of("live", began, never, (NOW, "email.read_ok"))
+    assert (
+        fact(sheet((), {"mailman": read}), "connected.mailman").says == "Mailman is connected and was read."
+    )
+    failed = link_of("live", began, never, (NOW, "email.refresh_refused"))
+    refused = fact(sheet((), {"mailman": failed}), "connected.mailman")
+    assert (refused.state, refused.reason) == (FactState.UNKNOWN, "email.refresh_refused")
+    assert "refused to renew" in refused.says
+    silent = link_of("live", began, never, (NOW - timedelta(hours=9), "email.read_ok"))
+    assert fact(sheet((), {"mailman": silent}), "connected.mailman").reason == "freshness.stale"
+    # Stopped by the reader: its connection says why, at the time of the last poll or later.
+    over = link_of("failing", began, (NOW, "email.reconnect_needed"), (NOW, "email.refresh_refused"))
+    ended = fact(sheet((), {"mailman": over}), "connected.mailman")
+    assert ended.reason == "email.reconnect_needed"
+    assert "no longer accepts our sign-in" in ended.says
+
+
+def test_an_area_with_nothing_connected_says_nothing_about_the_product() -> None:
+    found = sheet((), {})
+    revenue = fact(found, "connected.area.revenue").says
+    assert revenue == (
+        'No service of the kind "Revenue" (ShopPay) is connected to Agent Zaaheen, so nobody here can read '
+        "one. That is not zero, and it says nothing about what the product itself uses."
+    )
+    assert "nothing about what the product itself uses" in fact(found, "numbers.none").says
+    long = [Service(f"s{n}", "N" * 40, "K" * 40) for n in range(5)]
+    wide = fact(sheet((), {}, services=long), f"connected.area.{'k' * 40}")
+    assert len(wide.says) <= 300
+    many = [Service(f"s{n}", f"S{n}", "Kind") for n in range(5)]
+    assert "(S0, S1, S2 and others)" in fact(sheet((), {}, services=many), "connected.area.kind").says
+
+
+@pytest.mark.parametrize(
+    ("trouble", "tone", "words"),
+    [
+        ("paused", Tone.ALERT, "it is paused, so it is not running"),
+        ("unwell", Tone.ALERT, "something in it is not well"),
+        ("unsettled", Tone.ALERT, "does not say that it is running"),
+        (None, Tone.WARN, "shows something that needs a look"),
+    ],
+)
+def test_connected_and_read_is_never_taken_for_running(trouble: str | None, tone: Tone, words: str) -> None:
+    wrong = card("basement", Entry(text="It said so", tone=tone), trouble=trouble)
+    one = fact(sheet([wrong], {"basement": live()}), "connected.basement")
+    assert one.says.startswith("Basement is connected and was read. Its own answer")
+    assert words in one.says
+    assert (one.state, one.weight) == (FactState.KNOWN, 0)
+    shown = view(sheet([card("basement", FINE)]), (Section.CONNECTED,), now=NOW).text
+    assert "never that it is running or well" in shown
 
 
 # ---- open work

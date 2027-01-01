@@ -30,6 +30,7 @@ from agentzaaheen.core.api.fact_standing import (
     real_cards,
     silent,
     slug,
+    tone_of,
     why_outdated,
     why_unread,
 )
@@ -73,7 +74,7 @@ def health_facts(
     unchecked = any(s.state == "unchecked" for s in found)
     each = [_card_health(card, now, holds_customer, old.get(card.id)) for card in real]
     # What each source says of itself; an old reading, or one with holes, says nothing about now.
-    said = [_tone(card) for card, fact in zip(real, each, strict=True) if fact.state is FactState.KNOWN]
+    said = [tone_of(card) for card, fact in zip(real, each, strict=True) if fact.state is FactState.KNOWN]
     alarms, looks, cleared, mute = (said.count(t) for t in (Tone.ALERT, Tone.WARN, Tone.OK, Tone.INFO))
     unread = len(unheard) + len(each) - len(said)
     quiet = f"{mute} {'does not say whether it is' if mute == 1 else 'do not say whether they are'} well"
@@ -86,7 +87,7 @@ def health_facts(
     read_at = min((f.read_at for f in each if f.state is FactState.KNOWN and f.read_at), default=None)
     if not total and not unchecked:
         state = FactState.NOT_SET_UP
-        says = "Nothing that shows this project's health is connected, so its health is not known."
+        says = f"Nothing that shows this project's health is connected to {OURS}, so its health is not known."
     elif unread or unchecked:
         state, reason = FactState.UNKNOWN, SheetReason.PARTLY_READ
         what = "whether more is connected could not be checked"
@@ -108,12 +109,6 @@ def health_facts(
     return (whole, *each)
 
 
-def _tone(card: Card) -> Tone:
-    """What the card says of itself by its lines: the worst of them; ``INFO``: nothing either way."""
-    tones = {entry.tone for entry in card.entries}
-    return next((tone for tone in (Tone.ALERT, Tone.WARN, Tone.OK) if tone in tones), Tone.INFO)
-
-
 def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer, old: Standing | None) -> Fact:
     name = f"health.{slug(card.id)}"
     if not card.freshness.usable:
@@ -125,7 +120,7 @@ def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer, old: 
     if old is not None:
         then = f"it showed {many(len(lines), 'thing that needs', 'things that need')} a look"
         if not lines:
-            fine = _tone(card) is Tone.OK
+            fine = tone_of(card) is Tone.OK
             then = "it said all was well" if fine else "it did not say whether it was well"
         says = (
             f"{card.title}: it could not be read. {why_outdated(old)} How it is now is not known; when last "
@@ -141,7 +136,7 @@ def _card_health(card: Card, now: datetime, holds_customer: HoldsCustomer, old: 
             f"{card.title}: {many(failed, 'number')} could not be read, so whether it is well is not known."
         )
         weight, state, reason = 0, FactState.UNKNOWN, SheetReason.PARTLY_READ
-    elif _tone(card) is Tone.OK:
+    elif tone_of(card) is Tone.OK:
         says = f"{card.title}: it was read, and it says all is well."
     else:
         says = f"{card.title}: it was read, and does not say whether it is well: look at its numbers."
@@ -217,7 +212,10 @@ def _no_numbers(found: Sequence[Standing]) -> Fact:
     if any(one.state == "unchecked" for one in found):
         says = "No numbers are known: what is connected could not be checked. That is not zero."
         return _note("numbers.none", says, SheetReason.NOT_CHECKED)
-    says = "No connected source gives numbers, so there are none for this project. That is not zero."
+    says = (
+        f"No source connected to {OURS} gives numbers, so none can be read here. That is not zero, and "
+        "it says nothing about what the product itself uses."
+    )
     return Fact(id="numbers.none", section=Section.NUMBERS, state=FactState.NOT_SET_UP, says=says,
                 source=OURS, weight=0)  # fmt: skip
 
@@ -343,7 +341,7 @@ def open_facts(
 def _open_pulls(pulls: OpenPulls | str | None, now: datetime, holds_customer: HoldsCustomer) -> list[Fact]:
     code = "GitHub"
     if pulls is None:
-        says = "No code is connected, so whether pull requests are open is not known."
+        says = f"No code is connected to {OURS}, so whether pull requests are open is not known."
         return [
             Fact(id="open.pulls", section=Section.OPEN, state=FactState.NOT_SET_UP, says=says, source=OURS)
         ]

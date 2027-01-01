@@ -225,6 +225,8 @@ def test_the_readers_ledger_sees_workspaces_settings_and_assignments(test_db: Sc
             return await StoreLedger(db.scoped(TENANT)).owner_book(HC)
 
     book = run(body())
-    assert book.workspaces == ((ACME, "acme", "Acme Tools"), (LAMP, "bright-lamp", "Bright Lamp"))
+    # In any order: it is that of creation, and a laptop's Docker clock can step back between the two.
+    assert set(book.workspaces) == {(ACME, "acme", "Acme Tools"), (LAMP, "bright-lamp", "Bright Lamp")}
+    assert len(book.workspaces) == 2
     assert book.settings == {ACME: {"tag": "writer"}}
     assert book.assigned == {KEY: LAMP}

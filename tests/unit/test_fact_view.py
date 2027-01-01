@@ -212,7 +212,7 @@ def test_the_size_is_a_hard_limit_and_what_is_not_known_goes_first() -> None:
     assert "more not shown here: there may be more to know." in seen.ours
     assert seen.ours.count("was merged") > 3
     assert seen.ours.count("is open") > 3  # by turns: one section never takes all the room
-    board = board_view(whole, now=NOW)
+    board = board_view(whole, ALL_SECTIONS, now=NOW)
     assert seen.size < board.size <= BOARD_BYTES
 
 

@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -36,7 +36,7 @@ from tests.fixtures.fact_projects import (
     World,
     down,
 )
-from tools.dashboard_fact_sheets import LaptopFactSheets, services_of
+from tools.dashboard_fact_sheets import LaptopFactSheets, SheetDesk, services_of
 from tools.dashboard_github_keys import GitHubKeys
 from tools.fact_sheet_code import Before, CodeRead
 
@@ -478,3 +478,49 @@ def test_the_services_come_from_the_connectors_own_manifests() -> None:
     assert (found["paddle"].card, found["paddle"].more) == ("paddle", ("clients",))
     assert found["gmail"].card is None  # signed in to: it fills no card
     assert "availability" not in found  # not something a project connects
+
+
+def test_the_desk_hands_out_nothing_until_the_job_is_there() -> None:
+    async def body() -> None:
+        desk, world = SheetDesk(), World()
+        assert await desk.for_run(GARDEN) is None
+        desk.open(None)  # an install that makes none
+        assert await desk.on(GARDEN, UUID(int=1)) is None
+        desk.open(world.job(Kept()))
+        made = await desk.for_run(GARDEN, asked=True)
+        assert made is not None
+        assert await desk.on(GARDEN, made.id) == made
+
+    asyncio.run(body())
+
+
+def test_nobody_waits_long_and_the_last_sheet_is_handed_out_with_its_age() -> None:
+    async def body() -> None:
+        world, kept = World(), Kept()
+        first = await world.job(kept).for_run(GARDEN)
+        assert first is not None
+        world.clock.later(hours=18)  # the next night: after a start the first reads take a while
+        job = world.job(kept, settle_s=60)
+        job._wait_s = job._wait_person_s = 0.01
+        for asked in (False, True):
+            assert await job.for_run(GARDEN, asked=asked) == first
+        night = await kept.last_night(GARDEN)
+        assert night is not None
+        assert night.night_at is not None
+        assert night.night_at < world.clock()  # an old one never becomes the new night's
+        world.clock.later(hours=9)
+        assert await job.for_run(GARDEN) is None  # too old to be handed out at all
+
+    asyncio.run(body())
+
+
+def test_a_person_gets_one_of_a_few_hours_ago_at_once() -> None:
+    async def body() -> None:
+        world, kept = World(), Kept()
+        first = await world.job(kept).for_run(GARDEN, asked=True)
+        world.clock.later(hours=3)
+        job = world.job(kept, settle_s=3600)
+        async with job._lock(GARDEN):  # the job is making the new one just now
+            assert await job.for_run(GARDEN, asked=True) == first
+
+    asyncio.run(body())

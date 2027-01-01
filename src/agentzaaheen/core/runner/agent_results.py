@@ -38,9 +38,11 @@ from agentzaaheen.core.runner.board_decide import FixStep, changes_needed
 from agentzaaheen.core.runner.board_rounds import to_fix
 from agentzaaheen.core.runner.chain_review import (
     VERDICT_WORDS,
+    WHY_ON_PAGE,
     AgentReviewed,
     AgentWorkDone,
     agent_schedule_actor,
+    given_inside,
 )
 from agentzaaheen.core.runner.chains import FIX_STOPPED, ChainData, StepAsker, StepEnd, handed_from
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, Handed, SentBack
@@ -90,11 +92,14 @@ def again_task(words: str, round_no: int) -> str:
     return (words if len(words) <= room else words[: room - 1].rstrip() + "…") + tail
 
 
-def reviewed_note(name: str, review: ChainReview) -> str:
-    """What the reviewer said, e.g. "Board review of Writer's result: Ready: It answers the task."."""
+def reviewed_note(name: str, review: ChainReview, *, inside: bool = False) -> str:
+    """What the reviewer said, e.g. "Board review of Writer's result: Ready: It answers the task.".
+
+    ``inside``: as for :func:`~agentzaaheen.core.runner.chain_review.review_note`.
+    """
     head = f"Board review of {name}'s result"
     if review.verdict is not None:
-        return f"{head}: {VERDICT_WORDS[review.verdict]}: {review.summary}"
+        return f"{head}: {VERDICT_WORDS[review.verdict]}: {WHY_ON_PAGE if inside else review.summary}"
     return f"{head}: {explain(review.skipped or CUT_OFF).what}"
 
 
@@ -199,7 +204,8 @@ class AgentResults:
     async def _said(self, workspace: WorkspaceRow, end: StepEnd, name: str, kept: AgentReviewed) -> None:
         """The notes on the message board: the review, then what the Board did about it."""
         review = kept.review
-        await self._note(workspace, end, WorkStep.RESULT_REVIEWED, reviewed_note(name, review))
+        inside = await given_inside(self._data, workspace, end.task.task_id)
+        await self._note(workspace, end, WorkStep.RESULT_REVIEWED, reviewed_note(name, review, inside=inside))
         by_board = review.decided_by == BOARD_ACTOR
         if by_board and review.decision is ResultDecision.ACCEPTED:
             words = well_done_note(name, review)
@@ -312,7 +318,7 @@ class AgentResults:
         before = handed_from(runs, customer_side=customer_side)
         first = task.again.first_task
         points = to_fix((await reviews.rounds([first])).get(first, []), task.again.round)
-        return replace(before, text="", sent_back=SentBack(before.text, points), step=False)
+        return replace(before, text="", sent_back=SentBack(before.text, points, before.at), step=False)
 
     # ---- helpers
 

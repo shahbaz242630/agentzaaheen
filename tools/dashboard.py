@@ -215,7 +215,7 @@ from tools.dashboard_connections import (
 from tools.dashboard_connector_changes import Lines, changed_connectors, connections_in_use
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
-from tools.dashboard_fact_sheets import LaptopFactSheets, SheetSources, services_of
+from tools.dashboard_fact_sheets import LaptopFactSheets, SheetDesk, SheetSources, services_of
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_github_keys import GitHubKeys, VaultGitHub
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -1137,6 +1137,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None,
     )
+    sheets = SheetDesk()  # what agents and the Board read of each project's fact sheet, made further below
     asking = _asking(
         routes.chat,
         switches,
@@ -1160,6 +1161,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         clock=clock,
         workspaces=directory.all,  # tasks left at a stop are picked up at the next start
         phone=_task_phone(env, ns.ntfy_topic_env, transport, standby.may_send),
+        sheets=sheets,
     )
     chat: ChatBackend | None = None
     if routes.chat is not None:
@@ -1210,7 +1212,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     timeline = _timeline(
         switches, summaries, portfolio=chosen, directory=directory, alerts=alerts, clock=clock
     )
-    # Each project's fact sheet, collected by code about once an hour (31 Dec 2026). No agent reads it yet.
+    # Each project's fact sheet, collected by code about once an hour: agents and the Board read it.
     fact_sheets = _fact_sheets(
         switches, summaries, registry=registry, portfolio=chosen, directory=directory, off=off,
         code=ProjectCode(github, _repos_of(switches, repos), transport), clock=clock,
@@ -1218,6 +1220,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             wanted_documents, listed=listed_docs, approved=setups.documents if setups is not None else None
         ),
     )  # fmt: skip
+    sheets.open(fact_sheets)
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
     # Single agents given their standing task on their own schedule, in the same time zone (0077).
@@ -1561,6 +1564,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     clock: Callable[[], datetime],
     workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
     phone: Phone | None = None,
+    sheets: SheetDesk | None = None,
 ) -> LaptopAsk | None:
     """Giving agents tasks (F20 3b-2b, background tasks 12 Dec), if there is a database.
 
@@ -1574,7 +1578,9 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
             model = model_client(host, switches, timeout_s=ASK_TIMEOUT_S, transport=transport)
         except NetError:
             model = None  # the chat says why the address was refused
-    reviewer = board_reviewer(switches, clock=clock, transport=transport)
+    reviewer = board_reviewer(
+        switches, clock=clock, transport=transport, sheets=None if sheets is None else sheets.on
+    )
     return LaptopAsk(
         switches,
         model,
@@ -1589,6 +1595,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         # A finished chain run's result gets the Board reviewer's note, on the tenant's Claude key (slice d)
         reviewer=reviewer,
         agent_reviewer=reviewer,  # and a single agent's scheduled result (0079)
+        sheets=sheets,
         product=partial(_product_name, switches),  # agents are told the tenant's own product name
     )
 

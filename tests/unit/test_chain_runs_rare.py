@@ -46,6 +46,9 @@ class Chains:
 class Tasks:
     """Always finds the chain idle, and always loses the race to queue."""
 
+    async def inside(self, task_id: UUID) -> bool:
+        return False
+
     async def chain_busy(self, chain_id: UUID) -> bool:
         return False
 

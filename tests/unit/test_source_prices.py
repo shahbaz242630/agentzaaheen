@@ -268,6 +268,7 @@ class Door:
 
     tools = tuple(RESEARCH.values())
     cannot_run: tuple[str, ...] = ()
+    closed: tuple[str, ...] = ()
     state = SimpleNamespace(data_class=DataClass.PUBLIC)
 
     async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:
@@ -282,7 +283,7 @@ def run(
     ticket = SimpleNamespace(
         model=CheckedModel(model, role="research", run_id="r"), door=door or Door(), pack={}, board=(),
         seat=SYSTEM_SEAT,
-        lessons=(), past=(), started_at=datetime(2026, 12, 22, tzinfo=UTC), run_id=UUID(int=1),
+        lessons=(), past=(), facts=None, started_at=datetime(2026, 12, 22, tzinfo=UTC), run_id=UUID(int=1),
     )  # fmt: skip
     return asyncio.run(ToolLoopWork("research", task).run(ticket)), model  # type: ignore[arg-type]
 

@@ -121,6 +121,10 @@ SELECT connector, address, since, history_id, last_poll_at, last_poll_code, refr
     shared_read
 FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 """
+_POLLS = """
+SELECT connector, last_poll_at, last_poll_code FROM agentzaaheen.email_mailboxes
+WHERE tenant_id = $1 AND project_id = $2
+"""
 # Connecting (again) starts the mailbox afresh: read from now on, from this history id (or no delta token),
 # and with the permission set this sign-in asked for.
 _START = """
@@ -307,6 +311,12 @@ class Mailboxes:
         async with self._scope.connection() as conn:
             record = await conn.fetchrow(_MAILBOX, *self._key, check_connector(connector))
         return None if record is None else _mailbox(record)
+
+    async def polls(self) -> dict[str, tuple[datetime | None, str | None]]:
+        """When each mailbox here was last asked for new mail, and how that ended, by its connector."""
+        async with self._scope.connection() as conn:
+            records = await conn.fetch(_POLLS, *self._key)
+        return {r["connector"]: (r["last_poll_at"], r["last_poll_code"]) for r in records}
 
     async def addresses(self) -> frozenset[str]:
         """The addresses of every mailbox connected here and every shared one listed (our own addresses)."""

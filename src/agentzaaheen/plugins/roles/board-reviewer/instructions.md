@@ -32,7 +32,7 @@
      on what ... answered in this run', with one tool named, has named its place that way: no bracket is
      missing in it.
    - Does it state facts from outside the project? Facts from outside the project are those that stand neither
-     in its brief nor in what its own tools read. Prices, competitors, market numbers, laws and other
+     in its brief, in the facts code collected nor in what its own tools read. Prices, competitors, market numbers, laws and other
      people's opinions are always such facts. Research work is never 'none', unless it says that it found
      nothing. Say it in outside_facts; with one that has no link the result is never ready
    - Is each answer's kind and severity fair? A risk, incident, P1 or P2 needs evidence that backs it

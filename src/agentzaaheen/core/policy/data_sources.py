@@ -32,8 +32,8 @@ no vendor's answer, no error text, and a tool this module does not know is never
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
@@ -235,6 +235,12 @@ class SourceFacts:
         return tuple(
             t for t, s in sorted(self.states.items()) if s in _GIVES and not (t == "web.read" and idle)
         )
+
+    def without(self, closed: Collection[str]) -> SourceFacts:
+        """These facts for a run whose ``closed`` tools may not be used: nobody is told that they can be."""
+        if not closed:
+            return self
+        return replace(self, states={tool: how for tool, how in self.states.items() if tool not in closed})
 
     def _to_connect(self) -> list[_Source]:
         return [

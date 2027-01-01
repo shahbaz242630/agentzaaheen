@@ -1,7 +1,7 @@
 """An asked agent reads what its team found lately: the ``findings.read`` tool (agent quality #4).
 
 The tool hands the agent the findings saved in **the workspace the agent works
-in**, newest first: when, which role, kind and severity, its status, its title,
+in**, newest first: when and how long ago, which role, kind and severity, its status, its title,
 what it rests on (the tools that answered its run and its links, as code
 recorded them, or that it used none) and the first line of its body; the newest
 one of each role at more length (:data:`MAX_NEWEST_CHARS`), so a summary can
@@ -45,6 +45,7 @@ from agentzaaheen.core.sdk import (
     only_known,
     say,
 )
+from agentzaaheen.core.sdk.age import age_text
 from agentzaaheen.core.store import Database, StoreError, TeamFinding, TeamFindings, WorkspaceRow
 
 FINDINGS_READ = "findings.read"
@@ -124,12 +125,13 @@ def rests_on(finding: TeamFinding) -> str:
     return f"rests on: {tools}{links}"
 
 
-def finding_text(finding: TeamFinding, *, newest: bool = False) -> str:
+def finding_text(finding: TeamFinding, *, newest: bool = False, now: datetime | None = None) -> str:
     """One finding as a run reads it: a head line, what it rests on, then its first line (or more)."""
     role = finding.role or "no role (not an agent's run)"
     unproven = "" if finding.tools or finding.links else "UNCONFIRMED: "
+    ago = "" if now is None else f" ({age_text(finding.created_at, now)})"
     head = (
-        f"- {time_text(finding.created_at)} | {role} | {finding.kind} {finding.severity} | "
+        f"- {time_text(finding.created_at)}{ago} | {role} | {finding.kind} {finding.severity} | "
         f"{finding.status} | {unproven}{_line(finding.title)}"
     )
     said = _words(finding.body) if newest else _line(finding.body)
@@ -152,9 +154,11 @@ def findings_text(
         return f"{head}: none.{kept}"
     more = f"; only the newest {MAX_SHOWN} are shown" if len(findings) > MAX_SHOWN else ""
     shown = findings[:MAX_SHOWN]
-    lines, roles = [f"{head}, {len(shown)} shown{more}:"], set[str | None]()
+    now = since + timedelta(days=days)
+    dated = "Each was true at its time and may not be now: tell it with its date, never as today's news."
+    lines, roles = [f"{head}, {len(shown)} shown{more}. {dated}"], set[str | None]()
     for finding in shown:
-        lines.append(finding_text(finding, newest=finding.role not in roles))
+        lines.append(finding_text(finding, newest=finding.role not in roles, now=now))
         roles.add(finding.role)
     return "\n".join(lines) + kept
 

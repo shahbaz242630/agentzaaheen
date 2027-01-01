@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from agentzaaheen.core.api.views import Card, NotKnown
+from agentzaaheen.core.api.views import Card, NotKnown, Tone
 from agentzaaheen.core.sdk import explain
-from agentzaaheen.core.sdk.fact_sheet import Fact, FactState, Section, SheetReason
+from agentzaaheen.core.sdk.fact_sheet import MAX_SAYS, Fact, FactState, Section, SheetReason
 
 OURS = "Agent Zaaheen"  # the source of a fact about our own records
 # read: a card with usable numbers. unread: connected, and its last read failed or is too old. waiting:
@@ -28,6 +28,14 @@ OURS = "Agent Zaaheen"  # the source of a fact about our own records
 State = Literal["read", "unread", "waiting", "stopped", "unchecked", "none"]
 OLD = timedelta(hours=2)  # as the cards' own rule: a read older than this is not how it stands now
 _SPLIT = re.compile(r"[^a-z0-9]+")
+MAX_NAMED = 3  # services of one kind named when none of them is connected
+# "Connected and was read" is about our reading only: what the service itself says stands right beside it.
+_TROUBLE = {
+    "paused": "Its own answer says that it is paused, so it is not running.",
+    "unwell": "Its own answer says that something in it is not well.",
+    "unsettled": "Its own answer does not say that it is running.",
+}
+_LOOK = "Its own answer shows something that needs a look."
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,18 @@ class Link:
     status: str
     read_at: datetime | None = None
     read_code: str | None = None
+
+
+def link_of(status: str, since: datetime, *reads: tuple[datetime | None, str | None]) -> Link:
+    """The link of a connection made (or given a new key) at ``since``, by the newest of ``reads``.
+
+    Who reads a service writes down how it went in its own place: a mailbox's polls stand with the mailbox,
+    and its connection keeps only why it was stopped. What was written before ``since`` is about a connection
+    that is over: a mailbox stopped once and connected again still holds why it was stopped then.
+    """
+    ours = [(at, code) for at, code in reads if at is not None and at >= since]
+    at, code = max(ours, key=lambda read: read[0], default=(None, None))  # the first one of two at one time
+    return Link(status, at, code)
 
 
 @dataclass(frozen=True)
@@ -152,6 +172,12 @@ def silent(found: Sequence[Standing], cards: Sequence[Card]) -> tuple[Standing, 
     return tuple(one for one in found if one.state in unread and one.service.card not in shown)
 
 
+def tone_of(card: Card) -> Tone:
+    """What the card says of itself by its lines: the worst of them; ``INFO``: nothing either way."""
+    tones = {entry.tone for entry in card.entries}
+    return next((tone for tone in (Tone.ALERT, Tone.WARN, Tone.OK) if tone in tones), Tone.INFO)
+
+
 def slug(text: str) -> str:
     """``text`` as part of a fact's id: "MRR (USD)" is ``mrr-usd``."""
     return _SPLIT.sub("-", text.casefold()).strip("-") or "x"
@@ -159,13 +185,19 @@ def slug(text: str) -> str:
 
 def connected_facts(found: Sequence[Standing], cards: Sequence[Card], now: datetime) -> tuple[Fact, ...]:
     """What is connected and how each one stands, then the areas with nothing connected."""
-    facts = [_connected(one, now) for one in found if one.state not in {"none", "unchecked"}]
+    by_id = {card.id: card for card in real_cards(cards)}
+    facts = [
+        _connected(one, by_id.get(one.service.card or ""), now)
+        for one in found
+        if one.state not in {"none", "unchecked"}
+    ]
     for area in dict.fromkeys(one.service.area for one in found):
         states = {one.state for one in found if one.service.area == area}
+        names = [one.service.name for one in found if one.service.area == area]
         if states <= {"none"}:
-            facts.append(_area(area, now, unchecked=False))
+            facts.append(_area(area, names, now, unchecked=False))
         elif states <= {"none", "unchecked"}:
-            facts.append(_area(area, now, unchecked=True))
+            facts.append(_area(area, names, now, unchecked=True))
     named = {card for one in found for card in (one.service.card, *one.service.more)}
     facts += [
         _other(card, now) for card in real_cards(cards) if card.freshness.usable and card.id not in named
@@ -173,9 +205,19 @@ def connected_facts(found: Sequence[Standing], cards: Sequence[Card], now: datet
     return tuple(facts)
 
 
-def _connected(one: Standing, now: datetime) -> Fact:
+def _own_word(card: Card | None) -> str:
+    """What is wrong with a service by its own newest answer; empty: it says nothing is, or says nothing."""
+    if card is None:
+        return ""
+    if card.trouble is not None:
+        return f" {_TROUBLE[card.trouble]}"
+    return f" {_LOOK}" if tone_of(card) in {Tone.ALERT, Tone.WARN} else ""
+
+
+def _connected(one: Standing, card: Card | None, now: datetime) -> Fact:
     name = one.service.name
-    says, state = f"{name} is connected and was read.", FactState.KNOWN
+    wrong = _own_word(card) if one.state == "read" else ""
+    says, state = f"{name} is connected and was read.{wrong}", FactState.KNOWN
     if one.state == "stopped":
         says = f"{name} is connected, but no longer read: its key can now change things. It needs a new one."
         state = FactState.UNKNOWN if one.at is None else FactState.STALE
@@ -193,26 +235,35 @@ def _connected(one: Standing, now: datetime) -> Fact:
         source=name,
         read_at=one.at or (now if state is FactState.KNOWN else None),
         reason=None if state is FactState.KNOWN else one.code,
-        weight=1 if state is FactState.KNOWN else 0,
+        weight=1 if state is FactState.KNOWN and not wrong else 0,
     )
 
 
-def _area(area: str, now: datetime, *, unchecked: bool) -> Fact:
+def _area(area: str, names: Sequence[str], now: datetime, *, unchecked: bool) -> Fact:
+    """That no service of one kind is connected to us: about our reading, never about the product."""
     if unchecked:
         return Fact(
             id=f"connected.area.{slug(area)}",
             section=Section.CONNECTED,
             state=FactState.UNKNOWN,
-            says=f"Whether anything is connected for {area} could not be checked just now.",
+            says=f'Whether a service of the kind "{area}" is connected to {OURS} could not be checked now.',
             source=OURS,
             reason=SheetReason.NOT_CHECKED,
             weight=0,
         )
+    more = " and others" if len(names) > MAX_NAMED else ""
+    then = (
+        f"is connected to {OURS}, so nobody here can read one. That is not zero, and it says nothing about "
+        "what the product itself uses."
+    )
+    says = f'No service of the kind "{area}" ({", ".join(names[:MAX_NAMED])}{more}) {then}'
+    if len(says) > MAX_SAYS:
+        says = f'No service of the kind "{area}" {then}'
     return Fact(
         id=f"connected.area.{slug(area)}",
         section=Section.CONNECTED,
         state=FactState.NOT_SET_UP,
-        says=f"Nothing is connected for {area}, so nothing is known about it. That is not zero.",
+        says=says,
         source=OURS,
         read_at=now,
     )
@@ -237,11 +288,13 @@ __all__ = [
     "Service",
     "Standing",
     "connected_facts",
+    "link_of",
     "outdated",
     "real_cards",
     "silent",
     "slug",
     "standings",
+    "tone_of",
     "why_outdated",
     "why_unread",
 ]
