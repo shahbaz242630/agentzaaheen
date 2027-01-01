@@ -150,7 +150,17 @@ TWO_FACTS = (
     "What the product uses and what is connected to this app are two separate facts. A service the product "
     "uses may not be connected here, and one that is not connected may still be used: never take one for "
     "the other. Name one only where the task needs it, as 'not connected to this app', never only "
-    "'not connected'."
+    "'not connected'. Give numbers of one only with the reading or finding, and its date, that holds them."
+)
+# The list's last line: about every service that is not named on it.
+_OTHERS = (
+    "- any other outside service: no connection of this app reads it, so 'not connected to this app' is "
+    "right (a custom server may still reach it). Not listed: the app's own uptime, certificate and domain "
+    "checks, folders, web search and publishing."
+)
+_MAY_LACK = (
+    "- one source could not be looked at, so this list may not be complete: whether a service that is not on "
+    "it is connected is not known."
 )
 
 
@@ -186,6 +196,7 @@ class SourceFacts:
     # Each service this app can connect, by our own name for it, and whether this project connected it
     # (``None``: could not be checked), also those that none of the agent's tools reads.
     linked: Mapping[str, bool | None] = field(default_factory=dict)
+    unsure: bool = False  # a source of the workspace failed, so ``linked`` may lack some
     listed: frozenset[str] = frozenset()  # those of them that the brief's own list of services names
 
     @property
@@ -274,13 +285,12 @@ class SourceFacts:
     def _services(self) -> str:
         """Which services are connected to this app, and which the brief lists that are not; "" if not known.
 
-        It ends with a line break.
-
-        Only our own names of services stand here, never a word of the brief.
+        Its last line covers the services it does not name, so that saying so of one is backed by code too. It
+        ends with a line break. Only our own names of services stand here, never a word of the brief.
         """
         groups = (
             ("connected", True),
-            ("NOT connected, so the app's own tools cannot read them", False),
+            ("NOT connected, so nothing new comes in from them", False),
             ("could not be checked", None),
         )
         said = [
@@ -288,17 +298,16 @@ class SourceFacts:
             for words, state in groups
             if (names := sorted(name for name, found in self.linked.items() if found is state))
         ]
+        if not said and not self.unsure:
+            return ""
         both = sorted(name for name in self.listed if self.linked.get(name) is False)
         if both:
             said.append(
                 f"- used by the product, as its brief lists them, and NOT connected here: {', '.join(both)}. "
                 "Both are true."
             )
-        return (
-            "\n".join(["Which services are connected to this app for this project:", *said, ""])
-            if said
-            else ""
-        )
+        said.append(_MAY_LACK if self.unsure else _OTHERS)
+        return "\n".join(["Which services are connected to this app for this project:", *said, ""])
 
     def for_agent(self) -> str:
         """The prompt's section on what can be read here; "" when there is nothing to say."""

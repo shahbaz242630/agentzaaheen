@@ -16,7 +16,8 @@
      'it is not connected' are both true together: never a contradiction, never a fault. Read 'no payment
      service is connected' as 'connected to this app'. It is a fault to say that the product does not use a
      service because it is not connected, to call one connected because the product uses it, or to give
-     numbers of one that is not connected when nothing that was read holds them.
+     numbers of one that is not connected, unless the result says which reading or finding, and from what
+     date, holds them.
    - Which claims have no source, or a source that does not back them? What it says of the product itself
      needs no other source where the project's brief supports it; a claim beyond the brief does
    - Two lists may stand after the brief: what is planned and not available yet, and what is not clear to

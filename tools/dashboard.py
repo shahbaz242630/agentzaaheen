@@ -141,7 +141,7 @@ from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, AtStart, ConnectorReads, History
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
-from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
+from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, MAILBOXES, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.findings_reads import FINDINGS_TOOLS, FindingsReads
 from agentzaaheen.core.api.folder_passages import FolderPassages
@@ -1149,7 +1149,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             *(() if findings_reads is None else (findings_reads.tools_for,)),
             *(() if folder_passages is None else (folder_passages.tools_for,)),
             # email.read (ADR-045 E3), only while customer data may go to the chat's host
-            *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
+            *(
+                ()
+                if email_reads is None
+                else (gated_tools(gate.chat_open, email_reads.tools_for, hidden=tuple(MAILBOXES.values())),)
+            ),
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
         approved_brief=setups.brief if setups is not None else None,
@@ -2325,7 +2329,8 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
                 continue
             unsure = unsure or found.unsure
             stands |= found.stands  # how the sources behind the tools stand in this workspace
-            linked |= found.linked  # and which outside services are connected here
+            # Which outside services are connected here: "could not be checked" never replaces what is known.
+            linked |= {n: on for n, on in found.linked.items() if on is not None or n not in linked}
             specs |= found.specs
             runs |= found.runs
             owners |= found.owners  # e.g. which emails a draft may answer (ADR-045 E4)

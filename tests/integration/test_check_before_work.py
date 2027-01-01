@@ -305,7 +305,7 @@ def test_a_card_that_names_no_need_runs_as_before_and_an_honest_gap_is_accepted(
         assert await n.night() == "ask.started"
         (shown,) = claude.shown
         assert "(revenue.read): NOT SET UP in this app for this project" in shown[1]
-        assert "NOT connected, so the app's own tools cannot read them: " in shown[1]  # by name, too
+        assert "NOT connected, so nothing new comes in from them: " in shown[1]  # by name, too
         assert "<chain_result" not in shown[1]
         review = await _review(n)
         assert (review.verdict.value, review.decision) == ("ready", ResultDecision.ACCEPTED)

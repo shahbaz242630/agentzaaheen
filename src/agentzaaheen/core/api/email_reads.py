@@ -263,6 +263,7 @@ __all__ = [
     "EMAIL_READ",
     "EMAIL_READ_SPEC",
     "EMAIL_TOOLS",
+    "MAILBOXES",
     "MAX_LIMIT",
     "NO_REPLY",
     "EmailReads",

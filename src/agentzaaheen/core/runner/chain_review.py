@@ -138,7 +138,8 @@ USES = (
     "and 'it is not connected' are both true together: never a contradiction, never a fault. Read 'no "
     "payment service is connected' as 'connected to this app'. It is a fault to say that the product does "
     "not use a service because it is not connected, to call one connected because the product uses it, or "
-    "to give numbers of one that is not connected when nothing that was read holds them."
+    "to give numbers of one that is not connected, unless the result says which reading or finding, and "
+    "from what date, holds them."
 )
 ANSWER_SHAPE = (
     "## Your answer\n"
