@@ -2,8 +2,8 @@ import { CircleCheck, Fingerprint, Plug, SquareX } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import { ApiError, api, type BriefClaim, type ConnectionStatus, type ProjectSetupIn, type RoleChoice, type SetupOut, type Weekday } from "../api";
-import { centsFrom } from "../format";
-import { notDone } from "../outerSignIn";
+import { centsFrom, formatWhen } from "../format";
+import { OUTER_SIGN_IN_ENDED, notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { DAYS, WhenFields, inOrder, whenProblem } from "./ChainScheduleControl";
 import { BTN, BTN_PRIMARY, FIELD, LABEL } from "./ui/AgentsKit";
@@ -35,9 +35,19 @@ function said(failure: unknown): string {
   return (code && REASON[code]) ?? notDone(code);
 }
 
+// Whether a failed approval changed nothing, kept a part (the brief is kept first), or cannot be told from here.
+function keptBy(failure: unknown): "nothing" | "part" | "unknown" {
+  if (failure instanceof PasskeyProblem) return "nothing";
+  if (!(failure instanceof ApiError)) return "unknown";
+  if (failure.code === "setup.part_done") return "part";
+  const refused = failure.status !== null && failure.status >= 400 && failure.status < 500;
+  return refused || failure.code === OUTER_SIGN_IN_ENDED ? "nothing" : "unknown";
+}
+
 const MAX_BRIEF = 4000;
 const MAX_TASK = 2000;
 const DEFAULT_CAP = "10";
+const capWritten = (cents: number | null): string => (cents === null ? DEFAULT_CAP : String(cents / 100));
 
 export interface PickedAgent {
   id: string;
@@ -231,7 +241,7 @@ function ClaimSources({ claims, newDraft }: { claims: readonly BriefClaim[]; new
     <div className="mt-2 flex flex-col gap-2 text-xs text-muted">
       {newDraft && (
         <p className="font-medium text-ink">
-          These notes belong to the scout's new draft. The brief shown above does not say the same.
+          These notes belong to the scout's draft. What is shown above, the brief or its lists, is not exactly the same.
         </p>
       )}
       {doubtful.length > 0 && (
@@ -277,17 +287,28 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
   const [doubtful, setDoubtful] = useState((approved === null ? unclear : (approved.unclear ?? [])).join("\n"));
   const [docs, setDocs] = useState<readonly string[]>(approved?.documents ?? documents);
   const [plans, setPlans] = useState<Record<string, Plan>>({});
-  const [capText, setCapText] = useState(capMinor === null ? DEFAULT_CAP : String(capMinor / 100));
+  const [capText, setCapText] = useState(capWritten(capMinor));
+  // A cap changed elsewhere on the page shows here too, unless the person typed another one here.
+  const [capSeen, setCapSeen] = useState(capMinor);
+  if (capMinor !== capSeen) {
+    setCapSeen(capMinor);
+    const typed = centsFrom(capText);
+    if (typed === centsFrom(capWritten(capSeen)) && typed !== capMinor) setCapText(capWritten(capMinor));
+  }
   const mayBoard = setup.may_board && setup.claude_key;
   const [board, setBoard] = useState(mayBoard);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // What the last approval on this page saved, so the page can say so beside the button until something changes.
-  const [saved, setSaved] = useState<{ brief: string; form: string; agents: readonly string[] } | null>(null);
+  const [saved, setSaved] = useState<{ form: string; agents: readonly string[] } | null>(null);
+  // The brief the agents read now, and when its whole setup was approved ("unknown": an approval ended without an answer).
+  const [inUse, setInUse] = useState<{ brief: string; at: string | null } | "unknown" | null>(
+    approved === null ? null : { brief: approved.brief, at: approved.set_at },
+  );
   const form = JSON.stringify([words.trim(), listed(coming), listed(doubtful), found.filter((path) => docs.includes(path)), plans, capText, board]);
   // The agents just set up leave the list, so only one that was not part of the approval makes it unsaved again.
   const isSaved = saved !== null && saved.form === form && agents.every((agent) => saved.agents.includes(agent.id));
-  const inUse = saved?.brief ?? approved?.brief ?? null;
+  const lastAt = inUse !== null && inUse !== "unknown" ? inUse.at : null;
 
   const first = firstPlans(agents, setup);
   const planOf = (agent: PickedAgent): Plan => plans[agent.id] ?? (first[agent.id] as Plan);
@@ -352,10 +373,14 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
         () => api.setupOptions(slug, wanted),
         (credential) => api.approveSetup(slug, wanted, credential),
       );
-      setSaved({ brief: wanted.brief, form, agents: agents.map((agent) => agent.id) });
+      setSaved({ form, agents: agents.map((agent) => agent.id) });
+      setInUse({ brief: wanted.brief, at: result.approved?.set_at ?? null });
       onApproved(result);
     } catch (failure) {
       setProblem(said(failure));
+      setSaved(null); // whatever was kept, the page can no longer say that this form is
+      const kept = keptBy(failure);
+      if (kept !== "nothing") setInUse(kept === "part" ? { brief: wanted.brief, at: null } : "unknown");
     } finally {
       setSaving(false);
     }
@@ -377,9 +402,11 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
         <p id={`${ids}-brief-help`} className="mb-2 text-xs text-muted">
           {inUse === null
             ? "Drafted by the scout. Correct anything that is wrong: every agent reads this first, once you approve it."
-            : words.trim() === inUse.trim()
-              ? "The brief you approved. Every agent reads it first."
-              : "Not approved yet: the agents keep reading the brief you approved before, until you approve this one."}
+            : inUse === "unknown"
+              ? "We could not check which brief is saved now. Approve again to be sure it is this one."
+              : words.trim() === inUse.brief.trim()
+                ? "The brief you approved. Every agent reads it first."
+                : "Not approved yet: the agents keep reading the brief you approved before, until you approve this one."}
         </p>
         <textarea
           id={`${ids}-brief`}
@@ -510,6 +537,11 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
                   ? "Claude reviews each result on your own key: it sends one back twice at most, then finishes it itself. Spending, code, client emails and serious matters still come to you."
                   : "Only the owner can switch the Board on."}
             </span>
+            {!board && (
+              <span className="block text-xs text-muted">
+                Unticked, this leaves the Board as it is. To switch it off, go to Customize, then Settings, then Board approvals.
+              </span>
+            )}
           </span>
         </label>
       </div>
@@ -529,7 +561,8 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
           <p role="status" className={`min-w-60 flex-1 text-[13px] ${isSaved ? "font-medium text-ok" : "text-muted"}`}>
             {isSaved
               ? "Approved and saved. The agents read this from their next run. Change anything above to approve again."
-              : (why ?? "One approval for everything above. The project is switched on, and its agents start at their times.")}
+              : (why ??
+                `${lastAt === null ? "" : `Last approved ${formatWhen(lastAt, setup.zone ?? undefined)}. `}One approval for everything above. The project is switched on, and its agents start at their times.`)}
           </p>
         </div>
       ) : (

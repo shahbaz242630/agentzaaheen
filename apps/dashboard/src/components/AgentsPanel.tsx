@@ -115,6 +115,8 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [own, setOwn] = useState<string | null>(null);
+  // Whether the scout's part is open, once it was opened or closed here: a first approval must not close it.
+  const [scoutOpen, setScoutOpen] = useState<boolean | null>(null);
   // The scout's newest advice (read by its panel below) marks the roles it suggests among the "+" cards.
   const onReport = useCallback((report: ScoutReport | null) => {
     const advised = (report?.roles ?? []).filter((r) => r.recommend);
@@ -249,6 +251,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
 
   // The whole project was set up with one approval: read what it changed here.
   function approved() {
+    setScoutOpen(true);
     setNotice(`${name} is set up. Agents with a schedule start by themselves at their times.`);
     api.agents(slug).then(
       (data) => {
@@ -338,8 +341,14 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
         </p>
       )}
       {/* A project's first step, so it comes first: the scout reads its code and says which agents fit. */}
-      {/* Closed once there are agents. Its picks are marked on the + cards. */}
-      <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
+      {/* Closed at first when there are agents. Its picks are marked on the + cards. */}
+      <details
+        open={scoutOpen ?? (askScout || data.agents.length === 0)}
+        onToggle={(event) => {
+          if (event.target === event.currentTarget) setScoutOpen(event.currentTarget.open);
+        }}
+        className="group rounded-lg border border-line bg-panel shadow-panel"
+      >
         <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
           <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
           Set up {name} with the scout

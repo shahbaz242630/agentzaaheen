@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -220,6 +220,24 @@ describe("the scout on the Agents tab", () => {
     expect(await screen.findByRole("switch", { name: "Monitoring agent" })).toBeInTheDocument();
     expect(calls(fetch, "PUT")).toHaveLength(1);
     expect(calls(fetch, "POST")).toEqual([]);
+  });
+
+  it("a first approval does not close the scout's part, so what it says stays in view", async () => {
+    serve({
+      [`GET ${SCOUT}`]: [[200, DONE]],
+      [`GET ${AGENTS}`]: [[200, EMPTY], [200, withAgents(agent("monitoring", "Monitoring"))]],
+      [`PUT ${SETUP}`]: [[200, OPEN]],
+    });
+    render(<AgentsPanel slug="sage" name="Sage" />);
+    await userEvent.click(await within(await scoutBox()).findByRole("button", { name: "Approve with Windows Hello" }));
+    expect(await screen.findByRole("switch", { name: "Monitoring agent" })).toBeInTheDocument();
+    expect(screen.getByText(/^Approved and saved\./)).toBeVisible();
+    const part = screen.getByText("Set up Sage with the scout").closest("details");
+    expect(part).toHaveAttribute("open");
+    await userEvent.click(screen.getByText("Set up Sage with the scout"));
+    await waitFor(() => {
+      expect(part).not.toHaveAttribute("open"); // the person may still close it
+    });
   });
 
   it("a failed run says why in words, and can be asked again", async () => {
