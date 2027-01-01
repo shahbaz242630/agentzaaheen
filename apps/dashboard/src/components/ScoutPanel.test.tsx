@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -238,6 +238,19 @@ describe("the scout on the Agents tab", () => {
     await waitFor(() => {
       expect(part).not.toHaveAttribute("open"); // the person may still close it
     });
+  });
+
+  it("a toggle that changes nothing is not the person's: the part still closes when a + adds the first agent", async () => {
+    const one = withAgents(agent("monitoring", "Monitoring"));
+    serve({ [`GET ${SCOUT}`]: [[200, NONE]], [`GET ${AGENTS}`]: [[200, EMPTY]], [`POST ${AGENTS}`]: [[200, one]] });
+    render(<AgentsPanel slug="sage" name="Sage" />);
+    await scoutBox();
+    const part = screen.getByText("Set up Sage with the scout").closest("details") as HTMLDetailsElement;
+    expect(part).toHaveAttribute("open");
+    fireEvent(part, new Event("toggle")); // as a browser does when it first shows the part open
+    await userEvent.click(screen.getByRole("button", { name: "Add the Monitoring agent" }));
+    expect(await screen.findByRole("switch", { name: "Monitoring agent" })).toBeInTheDocument();
+    expect(part).not.toHaveAttribute("open");
   });
 
   it("a failed run says why in words, and can be asked again", async () => {

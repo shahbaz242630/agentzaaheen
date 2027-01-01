@@ -25,11 +25,32 @@ const APPROVE = { name: "Approve with Windows Hello" };
 
 function serve(routes: Record<string, [number, unknown]>) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
-    const [status, body] = routes[`${init?.method ?? "GET"} ${path}`] ?? [404, { detail: "nope" }];
+    const key = `${init?.method ?? "GET"} ${path}`;
+    const signed = typeof init?.body === "string" && init.body.includes('"credential"');
+    const [status, body] = (signed ? routes[`${key} signed`] : undefined) ?? routes[key] ?? [404, { detail: "nope" }];
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
+}
+
+// A pretend Windows Hello at localhost, and a server that keeps nothing without its answer.
+const ASKS: Record<string, [number, unknown]> = {
+  [`PUT ${SETUP}`]: [409, { detail: "setup.needs_passkey" }],
+  [`POST ${SETUP}/options`]: [200, { options: { challenge: "abc" } }],
+};
+function windowsHello() {
+  class FakeCredential {
+    toJSON() {
+      return { id: "signed" };
+    }
+  }
+  vi.stubGlobal("PublicKeyCredential", Object.assign(FakeCredential, {
+    parseCreationOptionsFromJSON: (o: unknown) => o,
+    parseRequestOptionsFromJSON: (o: unknown) => o,
+  }));
+  vi.stubGlobal("navigator", { credentials: { get: vi.fn(() => Promise.resolve(new FakeCredential())) } });
+  vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
 }
 
 function sent(fetch: ReturnType<typeof serve>): unknown {
@@ -225,14 +246,14 @@ describe("setting a project up with one approval", () => {
     const AGAIN = /^We could not check which brief is saved now\. Approve again/;
 
     // Approve X, change it to Y, have that approval fail, then go back to X.
-    async function failThenUndo(status: number, detail: string) {
+    async function failThenUndo(fails: Record<string, [number, unknown]>) {
       const routes: Record<string, [number, unknown]> = { [`GET ${SETUP}`]: [200, { ...OPEN, approved: X }], [`PUT ${SETUP}`]: [200, { ...OPEN, approved: X }] };
       serve(routes);
       show({ agents: [] });
       const brief = await screen.findByRole("textbox", { name: "Project brief" });
       await userEvent.click(screen.getByRole("button", APPROVE));
       await screen.findByRole("button", { name: "Approved" });
-      routes[`PUT ${SETUP}`] = [status, { detail }];
+      Object.assign(routes, fails);
       await userEvent.type(brief, " And Y.");
       await userEvent.click(screen.getByRole("button", APPROVE));
       await screen.findByRole("alert");
@@ -244,17 +265,18 @@ describe("setting a project up with one approval", () => {
     }
 
     it("a part kept: the new brief is the one in use, and the old words can be approved again", async () => {
-      const { help } = await failThenUndo(409, "setup.part_done");
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [409, { detail: "setup.part_done" }] });
       expect(help).toBe("The brief you approved. Every agent reads it first.");
       expect(screen.getByText(/^Not approved yet: the agents keep reading/)).toBeInTheDocument();
       expect(screen.queryByText(/Last approved/)).not.toBeInTheDocument();
     });
 
-    it("no clear answer: the page does not guess, until an approval goes through", async () => {
-      const { help, routes, brief } = await failThenUndo(503, "setup.store_unavailable");
+    it("no clear answer to the signed approval: the page does not guess, until one goes through", async () => {
+      windowsHello();
+      const { help, routes, brief } = await failThenUndo({ ...ASKS, [`PUT ${SETUP} signed`]: [503, { detail: "setup.store_unavailable" }] });
       expect(help).toMatch(AGAIN);
       expect(screen.getByText(AGAIN)).toBeInTheDocument();
-      routes[`PUT ${SETUP}`] = [200, { ...OPEN, approved: NEXT }];
+      routes[`PUT ${SETUP} signed`] = [200, { ...OPEN, approved: NEXT }];
       await userEvent.click(screen.getByRole("button", APPROVE));
       expect(await screen.findByText(/^Approved and saved\./)).toBeInTheDocument();
       expect(screen.queryByText(AGAIN)).not.toBeInTheDocument();
@@ -262,8 +284,26 @@ describe("setting a project up with one approval", () => {
       expect(screen.getByText(/^Last approved 24 Dec 2026, 12:00\. One approval/)).toBeInTheDocument();
     });
 
+    it("the database did not answer before Windows Hello was asked: nothing can have been kept", async () => {
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [503, { detail: "setup.store_unavailable" }] });
+      expect(help).toMatch(/^Not approved yet: the agents keep reading/);
+      expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    });
+
+    it("a new project whose first call was dropped still shows the scout's draft as not approved", async () => {
+      const answer = serve({ [`GET ${SETUP}`]: [200, OPEN] });
+      show();
+      const button = await screen.findByRole("button", APPROVE);
+      answer.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+      await userEvent.click(button);
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByText(/^Drafted by the scout\./)).toBeInTheDocument();
+      expect(screen.queryByText(AGAIN)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    });
+
     it("refused: nothing was kept, so the brief from before is still the one in use", async () => {
-      const { help } = await failThenUndo(409, "setup.passkey_failed");
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [409, { detail: "setup.passkey_failed" }] });
       expect(help).toMatch(/^Not approved yet: the agents keep reading/);
       expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
       expect(screen.getByText(/^Last approved 23 Dec 2026, 12:00\./)).toBeInTheDocument();
@@ -301,6 +341,27 @@ describe("setting a project up with one approval", () => {
     await userEvent.type(cap, "5");
     rerender(<ProjectSetup {...props} capMinor={3000} />);
     expect(cap).toHaveValue("505");
+  });
+
+  it.each([
+    ["the box followed it", ""],
+    ["another number stood in the box", "30"],
+  ])("a cap changed elsewhere needs a new approval, also when the approved one is typed back: %s", async (_, other) => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const props = { slug: "sage", name: "Sage", brief: "Meals.", documents: [], agents: [], busy: false, onApproved: vi.fn() };
+    const { rerender } = render(<ProjectSetup {...props} capMinor={null} />);
+    const cap = await screen.findByLabelText("Most it may spend a month (USD)");
+    fireEvent.change(cap, { target: { value: "20" } });
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    await screen.findByRole("button", { name: "Approved" });
+    rerender(<ProjectSetup {...props} capMinor={2000} />);
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    if (other !== "") fireEvent.change(cap, { target: { value: other } });
+    rerender(<ProjectSetup {...props} capMinor={5000} />);
+    expect(cap).toHaveValue(other === "" ? "50" : other);
+    fireEvent.change(cap, { target: { value: "20" } });
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    expect(screen.queryByText(/^Approved and saved\./)).not.toBeInTheDocument();
   });
 
   it("says what is missing before it can be approved", async () => {

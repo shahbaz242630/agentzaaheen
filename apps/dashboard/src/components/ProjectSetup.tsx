@@ -36,10 +36,11 @@ function said(failure: unknown): string {
 }
 
 // Whether a failed approval changed nothing, kept a part (the brief is kept first), or cannot be told from here.
-function keptBy(failure: unknown): "nothing" | "part" | "unknown" {
-  if (failure instanceof PasskeyProblem) return "nothing";
+// The server keeps nothing without a signed answer, so only once that was `sent` can something be kept.
+function keptBy(failure: unknown, sent: boolean): "nothing" | "part" | "unknown" {
+  if (failure instanceof ApiError && failure.code === "setup.part_done") return "part";
+  if (!sent) return "nothing";
   if (!(failure instanceof ApiError)) return "unknown";
-  if (failure.code === "setup.part_done") return "part";
   const refused = failure.status !== null && failure.status >= 400 && failure.status < 500;
   return refused || failure.code === OUTER_SIGN_IN_ENDED ? "nothing" : "unknown";
 }
@@ -288,19 +289,20 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
   const [docs, setDocs] = useState<readonly string[]>(approved?.documents ?? documents);
   const [plans, setPlans] = useState<Record<string, Plan>>({});
   const [capText, setCapText] = useState(capWritten(capMinor));
+  const mayBoard = setup.may_board && setup.claude_key;
+  const [board, setBoard] = useState(mayBoard);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // What the last approval on this page saved, so the page can say so beside the button until something changes.
+  const [saved, setSaved] = useState<{ form: string; agents: readonly string[]; cap: number } | null>(null);
   // A cap changed elsewhere on the page shows here too, unless the person typed another one here.
   const [capSeen, setCapSeen] = useState(capMinor);
   if (capMinor !== capSeen) {
     setCapSeen(capMinor);
     const typed = centsFrom(capText);
     if (typed === centsFrom(capWritten(capSeen)) && typed !== capMinor) setCapText(capWritten(capMinor));
+    if (saved !== null && saved.cap !== capMinor) setSaved(null); // the approved cap is no longer the real one
   }
-  const mayBoard = setup.may_board && setup.claude_key;
-  const [board, setBoard] = useState(mayBoard);
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  // What the last approval on this page saved, so the page can say so beside the button until something changes.
-  const [saved, setSaved] = useState<{ form: string; agents: readonly string[] } | null>(null);
   // The brief the agents read now, and when its whole setup was approved ("unknown": an approval ended without an answer).
   const [inUse, setInUse] = useState<{ brief: string; at: string | null } | "unknown" | null>(
     approved === null ? null : { brief: approved.brief, at: approved.set_at },
@@ -367,19 +369,23 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
     };
     setSaving(true);
     setProblem(null);
+    let sent = false;
     try {
       const result = await withPasskeyIfNeeded(
         () => api.approveSetup(slug, wanted),
         () => api.setupOptions(slug, wanted),
-        (credential) => api.approveSetup(slug, wanted, credential),
+        (credential) => {
+          sent = true;
+          return api.approveSetup(slug, wanted, credential);
+        },
       );
-      setSaved({ form, agents: agents.map((agent) => agent.id) });
+      setSaved({ form, agents: agents.map((agent) => agent.id), cap });
       setInUse({ brief: wanted.brief, at: result.approved?.set_at ?? null });
       onApproved(result);
     } catch (failure) {
       setProblem(said(failure));
       setSaved(null); // whatever was kept, the page can no longer say that this form is
-      const kept = keptBy(failure);
+      const kept = keptBy(failure, sent);
       if (kept !== "nothing") setInUse(kept === "part" ? { brief: wanted.brief, at: null } : "unknown");
     } finally {
       setSaving(false);

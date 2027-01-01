@@ -325,6 +325,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
     );
   }
 
+  const scoutShown = scoutOpen ?? (askScout || data.agents.length === 0);
   // On agents first, then off ones; then a "+" for each role not added yet, the scout's suggestions first.
   const agents = [...data.agents].sort((a, b) => Number(b.enabled) - Number(a.enabled));
   const free = roles
@@ -343,9 +344,11 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onCo
       {/* A project's first step, so it comes first: the scout reads its code and says which agents fit. */}
       {/* Closed at first when there are agents. Its picks are marked on the + cards. */}
       <details
-        open={scoutOpen ?? (askScout || data.agents.length === 0)}
+        open={scoutShown}
         onToggle={(event) => {
-          if (event.target === event.currentTarget) setScoutOpen(event.currentTarget.open);
+          // A browser also says this when the part is first shown open: only what the person changed counts.
+          const { open: isOpen } = event.currentTarget;
+          if (event.target === event.currentTarget && isOpen !== scoutShown) setScoutOpen(isOpen);
         }}
         className="group rounded-lg border border-line bg-panel shadow-panel"
       >
