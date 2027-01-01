@@ -16,6 +16,7 @@ from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.net.public import Resolver, is_public
 from agentzaaheen.core.net.web_read import (
     MAX_BYTES,
+    MAX_PARSED,
     MAX_TEXT,
     MAX_URL,
     USER_AGENT,
@@ -318,6 +319,21 @@ def test_a_long_page_is_cut_and_says_so() -> None:
     page = read("https://example.com/l", sites({"example.com/l": html("<p>" + "word " * 10_000 + "</p>")}))
     assert len(page.text) == MAX_TEXT
     assert page.cut
+
+
+def test_a_page_with_more_code_than_is_parsed_says_it_was_cut() -> None:
+    """Its text is short, so only the page's own size shows that the rest was never read."""
+    code = f"<script>{'x' * MAX_PARSED}</script>"
+    body = html(f"<p>Free plan.</p>{code}<p>Pro plan.</p>")
+    page = read("https://example.com/a", sites({"example.com/a": body}))
+    assert (page.text, page.cut) == ("Free plan.", True)
+    assert "(Only the start of the page is shown.)" in page_answer(page)
+
+
+def test_a_price_only_in_a_pages_hidden_data_is_not_shown() -> None:
+    """Hidden data can be out of date (mem0.ai, 1 Jan 2027): an agent is given what a reader sees."""
+    hidden = '<script type="application/ld+json">{"offers": [{"name": "Starter", "price": "19"}]}</script>'
+    assert page_text(f"<h1>Free and custom plans</h1>{hidden}")[1] == "Free and custom plans"
 
 
 def test_a_slow_site_times_out() -> None:
