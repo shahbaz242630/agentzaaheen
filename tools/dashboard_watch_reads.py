@@ -33,7 +33,7 @@ from agentzaaheen.core.api.live import unplaced_text
 from agentzaaheen.core.metrics import freshness
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
-from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState, linked
 from agentzaaheen.core.sdk import (
     CheckStatus,
     ExpiryCheck,
@@ -216,9 +216,11 @@ class WatchReads:
         workspace = self._workspace_of(workspace_id)
         if workspace is None:
             return RunTools()
+        stands = {name: _stand(await self._parts(name, workspace)) for name in MONITORING_TOOLS}
         return RunTools(
             runs={name: self._run(name, workspace) for name in MONITORING_TOOLS},
-            stands={name: _stand(await self._parts(name, workspace)) for name in MONITORING_TOOLS},
+            stands=stands,
+            linked={"Healthchecks": linked(stands[HEALTHCHECKS_READ])},  # the others are no outside service
         )
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:

@@ -88,9 +88,10 @@ class Standing:
 def no_payment_service(project: str) -> str:
     """What the agent is told when its project has no payment service."""
     return (
-        f"No payment service is connected for {project}, so there are no revenue numbers for this project. "
-        "Say exactly that; never guess them, and never call it zero revenue. The owner can connect one on "
-        "the Customize page."
+        f"No payment service is connected to this app for {project}, so there are no revenue numbers here. "
+        "Say exactly that. It does not say that the product uses none: what it uses is a separate fact. "
+        "Never guess the numbers, and never call it zero revenue. The owner can connect one on the "
+        "Customize page."
     )
 
 
@@ -169,8 +170,9 @@ class PaymentReads:
                 return f"Not read: {problem}. {HISTORY_ARGS.strip()}"
             return await self.days(workspace, SINCE[str(args["since"])])
 
-        stands = {REVENUE_READ: _as_source(await self._standings(workspace))}
-        return RunTools(runs={REVENUE_READ: run}, stands=stands)
+        found = await self._standings(workspace)
+        linked = {f.service.name: None if f.state == "unchecked" else f.state != "none" for f in found}
+        return RunTools(runs={REVENUE_READ: run}, stands={REVENUE_READ: _as_source(found)}, linked=linked)
 
     async def newest(self, workspace: WorkspaceRow) -> str:
         """Each connected service's Revenue card as text, or why there are no numbers."""

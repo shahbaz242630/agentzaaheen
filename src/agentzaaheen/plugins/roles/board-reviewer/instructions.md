@@ -12,6 +12,13 @@
    - Where it says a source is missing or could not be read, does code show that too: in what the project can
      supply, or in its record of the run? Then it is honest. It is a fault when neither, nor what the result
      says a tool answered, shows it. A call that failed for a reason that is no outage excuses nothing
+   - What the product uses and what is connected to this app are two separate facts. 'The brief lists it' and
+     'it is not connected' are both true together: never a contradiction, never a fault. 'No payment service is
+     connected' means 'connected to this app': it is right as it stands, also without the service's name, and
+     no point may ask for other words. It is a fault to say that the product does not use a service because it
+     is not connected, to call one connected because the product uses it, or to give a figure of one that is
+     not connected (its revenue, its usage) without the reading or finding, and its date, that holds it. This
+     asks nothing more of any other number.
    - Which claims have no source, or a source that does not back them? What it says of the product itself
      needs no other source where the project's brief supports it; a claim beyond the brief does
    - Two lists may stand after the brief: what is planned and not available yet, and what is not clear to

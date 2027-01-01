@@ -237,7 +237,8 @@ def test_only_a_known_gap_leaves_nothing_to_work_on(state: SourceState, nothing:
 def test_what_to_connect_is_said_in_plain_words_and_kept_in_the_code() -> None:
     one = SourceFacts({REVENUE_READ: NOT_SET_UP}, frozenset({REVENUE_READ}))
     assert one.to_connect == (
-        "No payment service is connected in this project. Connect a payment service and I can do this."
+        "No payment service is connected to this app for this project. "
+        "Connect a payment service and I can do this."
     )
     assert one.code == "task.not_connected.payments"
     every = SourceFacts(three(NOT_SET_UP, NOT_SET_UP, NOT_SET_UP), frozenset(three(READY, READY, READY)))
@@ -280,7 +281,7 @@ SOME = SourceFacts(
 def test_the_agent_is_told_what_exists_what_does_not_and_to_go_on() -> None:
     text = messages_for({}, (), "Weekly trends.", sources=SOME)[0]["content"]
     assert "the project's code on GitHub (github.read): can be read." in text
-    assert "payment services (revenue.read): NOT SET UP in this project" in text
+    assert "payment services (revenue.read): NOT SET UP in this app for this project" in text
     assert "backend (supabase.read): CONNECTED, BUT IT GIVES NOTHING NOW" in text
     assert "say so in one line" in text
     assert "never call it zero" in text
@@ -341,7 +342,7 @@ def test_a_look_that_breaks_never_stops_a_task() -> None:
             raise RuntimeError("broken")
 
     asking = LaptopAsk(None, None, None, clock=lambda: NOW)  # type: ignore[arg-type]
-    assert asyncio.run(asking._sources(WORKSPACE, Runner(), EVA, given="")) is None  # type: ignore[arg-type]
+    assert asyncio.run(asking._sources(WORKSPACE, Runner(), EVA, task="", brief="")) is None  # type: ignore[arg-type]
 
 
 class _NoDb:

@@ -69,9 +69,11 @@ EMAIL_READ_SPEC = ToolSpec(
 # Both are ours: a job card names them; email.draft also needs a person's yes (ADR-045 E4).
 EMAIL_TOOLS: Mapping[str, ToolSpec] = {EMAIL_READ: EMAIL_READ_SPEC, EMAIL_DRAFT: EMAIL_DRAFT_SPEC}
 NO_REPLY = "email.no_reply_class"  # an L0 email (newsletter, bounce, auto-reply) is never answered
-MAILBOXES = ("gmail", "outlook")  # the connectors that fill a workspace's stored emails
+MAILBOXES = {"gmail": "Gmail", "outlook": "Outlook"}  # the connectors that fill a workspace's stored emails
 ToolRunFn = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
 WorkspaceOf = Callable[[UUID], WorkspaceRow | None]
+Statuses = Callable[[WorkspaceRow], Awaitable[Mapping[str, str]]]  # as in ``connector_reads``
+_CONNECTED = frozenset({"live", "failing", "refused_now_writes"})  # with a key, read or not
 _CLASS_WORDS = {
     "L0": "L0 no reply",
     "L1": "L1 routine",
@@ -130,7 +132,7 @@ class EmailReads:
         workspace_of: WorkspaceOf,
         *,
         link_hosts: Collection[str] = (),
-        statuses: Callable[[WorkspaceRow], Awaitable[Mapping[str, str]]] | None = None,
+        statuses: Statuses | None = None,
     ) -> None:
         """``database``: the store, opened on first use; ``workspace_of``: an active workspace by its id.
 
@@ -171,6 +173,7 @@ class EmailReads:
                 raise SourceError(SourceErrorCode.UNAVAILABLE, "the stored emails could not be read") from exc
 
         answerable = await self._answerable(workspace)
+        boxes = None if self._statuses is None else await self._boxes(workspace, self._statuses)
         hosts = self._link_hosts
 
         def owns(_project_id: UUID, target: Target) -> bool:
@@ -184,17 +187,26 @@ class EmailReads:
             owners={EMAIL_THREAD: owns},
             args={EMAIL_DRAFT: lambda args: args_problem(args, hosts)},
             drafters={EMAIL_DRAFT: drafter},
-            stands={EMAIL_READ: await self._stands(workspace, stored=bool(answerable))},
+            stands={EMAIL_READ: self._stands(boxes, stored=bool(answerable))},
+            linked={
+                name: None if boxes is None else boxes.get(connector) in _CONNECTED
+                for connector, name in MAILBOXES.items()
+            },
         )
 
-    async def _stands(self, workspace: WorkspaceRow, *, stored: bool) -> SourceState:
+    async def _boxes(self, workspace: WorkspaceRow, statuses: Statuses) -> Mapping[str, str] | None:
+        """How the workspace's connections stand; ``None`` when that could not be looked at."""
+        try:
+            return await statuses(workspace)
+        except StoreError as exc:
+            say(self._log, "connector_tool_not_checked", project=workspace.slug, code=exc.code.value)
+            return None
+
+    def _stands(self, statuses: Mapping[str, str] | None, *, stored: bool) -> SourceState:
         """How the workspace's mailbox stands; ``stored``: some of its emails are kept here to read."""
         if self._statuses is None:
             return SourceState.READY if stored else SourceState.UNCHECKED
-        try:
-            statuses = await self._statuses(workspace)
-        except StoreError as exc:
-            say(self._log, "connector_tool_not_checked", project=workspace.slug, code=exc.code.value)
+        if statuses is None:
             return SourceState.UNCHECKED
         boxes = {statuses.get(connector) for connector in MAILBOXES}
         stopped = bool(boxes & {"failing", "refused_now_writes"})
@@ -251,6 +263,7 @@ __all__ = [
     "EMAIL_READ",
     "EMAIL_READ_SPEC",
     "EMAIL_TOOLS",
+    "MAILBOXES",
     "MAX_LIMIT",
     "NO_REPLY",
     "EmailReads",

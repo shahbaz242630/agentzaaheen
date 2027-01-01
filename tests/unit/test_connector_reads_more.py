@@ -317,7 +317,9 @@ def test_a_file_is_handed_over_or_said_to_be_not_text() -> None:
 def test_a_project_without_github_is_told_so() -> None:
     asks: tuple[dict[str, object], ...] = ({"pr": 1}, {"path": "a.py"})
     for args in asks:
-        assert "GitHub is not connected for Eva" in run(tools(code=Code(connected=False)), GITHUB_READ, args)
+        assert "GitHub is not connected to this app for Eva" in run(
+            tools(code=Code(connected=False)), GITHUB_READ, args
+        )
 
 
 def test_a_missing_pull_request_or_file_is_said_and_other_failures_reach_the_door() -> None:
