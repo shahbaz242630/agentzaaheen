@@ -131,14 +131,14 @@ def test_money_is_written_by_code() -> None:
 
 def test_a_sample_card_is_never_handed_over_as_numbers() -> None:
     text = call(asyncio.run(reads(paddle_card(sample=True)).tools_for(EVA)), PADDLE_READ)
-    assert "Paddle is not connected for Eva" in text
+    assert "Paddle is not connected to this app for Eva" in text
     assert "4242" not in text
 
 
 def test_a_card_that_only_offers_to_connect_is_not_connected() -> None:
     offered = paddle_card(sample=False).model_copy(update={"connected": False, "metrics": ()})
     text = call(asyncio.run(reads(offered).tools_for(EVA)), PADDLE_READ)
-    assert "Paddle is not connected for Eva" in text
+    assert "Paddle is not connected to this app for Eva" in text
 
 
 def test_a_project_without_the_card_or_unknown_to_the_portfolio_is_not_connected() -> None:

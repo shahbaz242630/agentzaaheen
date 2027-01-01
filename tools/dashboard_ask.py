@@ -91,7 +91,7 @@ from agentzaaheen.core.runner import (
     started_text,
 )
 from agentzaaheen.core.runner.agent_results import AgentResultReviewer, AgentResults
-from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts
+from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, services_listed
 from agentzaaheen.core.runner.chain_review import agent_schedule_actor, nobody_waits
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
@@ -272,10 +272,10 @@ class LaptopAsk:
             return None
         runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
         try:
-            given = f"{schedule.task}\n{brief_parts(await self._brief(workspace))[0]}"
+            words = brief_parts(await self._brief(workspace))[0]
         except StoreError:  # the task itself says so
             return None
-        facts = await self._sources(workspace, runner, agent_id, given=given)
+        facts = await self._sources(workspace, runner, agent_id, task=schedule.task, brief=words)
         return facts if facts is not None and facts.nothing and facts.code == last.code else None
 
     async def _audit_not_connected(self, workspace: WorkspaceRow, agent_id: UUID, facts: SourceFacts) -> None:
@@ -426,17 +426,19 @@ class LaptopAsk:
         return "" if self._briefs is None else self._briefs(workspace.slug)
 
     async def _sources(
-        self, workspace: WorkspaceRow, runner: Runner, agent_id: UUID, *, given: str
+        self, workspace: WorkspaceRow, runner: Runner, agent_id: UUID, *, task: str, brief: str
     ) -> SourceFacts | None:
         """How the agent's data tools stand here; ``None`` when that could not be worked out.
 
-        ``given``: the task and the brief's own words, which may hold an address to open.
+        ``task`` and ``brief`` (its own words) may hold an address to open; the brief may also list services
+        the product uses, which is told apart from what is connected here.
 
         Then the task is worked as if nothing was known: this look never stops one.
         """
         try:
             facts = await runner.sources(workspace.workspace_id, agent_id)
-            return replace(facts, address=_ADDRESS.search(given) is not None)
+            address = _ADDRESS.search(f"{task}\n{brief}") is not None
+            return replace(facts, address=address, listed=services_listed(brief, facts.linked))
         except Exception as exc:  # noqa: BLE001  # whatever failed, "not known" is never "not connected"
             code = exc.code.value if isinstance(exc, StoreError) else f"ask.sources.{type(exc).__name__}"
             say(self._log, "agent_sources_unread", workspace=workspace.slug, code=code.lower()[:60])
@@ -497,8 +499,8 @@ class LaptopAsk:
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
             brief = await self._brief(workspace)
-            given = f"{task.task}\n{brief_parts(brief)[0]}"  # the lists' words are never ours to follow
-            facts = await self._sources(workspace, runner, task.agent_id, given=given)
+            words = brief_parts(brief)[0]  # the lists' words are never ours to follow
+            facts = await self._sources(workspace, runner, task.agent_id, task=task.task, brief=words)
             if facts is not None and facts.nothing and nobody_waits(task):
                 await self._not_connected(workspace, tasks, task, role_id=role_id, facts=facts, board=board)
                 return

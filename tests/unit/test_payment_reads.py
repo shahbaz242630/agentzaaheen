@@ -110,7 +110,7 @@ def test_several_services_are_answered_apart_and_never_added() -> None:
 
 
 def test_no_payment_service_is_said_plainly() -> None:
-    assert "No payment service is connected for Eva" in NONE
+    assert "No payment service is connected to this app for Eva" in NONE
     assert ask(github_card()) == NONE
     for status in ("disconnected", "removed"):
         assert ask(statuses=stand({"stripe": status, "github": "live"})) == NONE

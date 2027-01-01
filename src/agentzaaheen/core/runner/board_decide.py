@@ -185,6 +185,12 @@ class BoardLook:
     fix: FixStep | None = None  # how its last step is done again; none: nothing is ever sent back
     own: OwnVersion | None = None  # how the Board writes a single agent's result itself; none: it never does
     persons: bool = False  # always a person's to decide (spending, code, a client, something severe)
+    more: tuple[str, ...] = ()  # points that stand too, beyond the five the review's row can hold
+
+    @property
+    def points(self) -> tuple[str, ...]:
+        """Every point that stands against the result: what is checked, and what the Board's version fixes."""
+        return (*self.review.points, *self.more)
 
     @property
     def kind(self) -> BoardKind:
@@ -276,7 +282,7 @@ class BoardDecider:
         names = await (await self._data.name_source()).known_names()
         if names is None:
             return BoardCode.NO_NAME_LIST
-        texts = [[review.summary or "", *review.points], *([f.title, f.body] for f in look.findings)]
+        texts = [[review.summary or "", *look.points], *([f.title, f.body] for f in look.findings)]
         if any(leak_check(t, names).hits for t in texts):
             return BoardCode.LEAK
         return None
@@ -327,7 +333,7 @@ class BoardDecider:
         if not await fixes.start(review_id, read_outside=own.outside, at=started):
             return BoardCode.FIX_USED
         await self._data.record(self._draft(look, "board.fix_started", BoardCode.ROUNDS_USED, allowed=True))
-        made = await own.write(look.review.points)
+        made = await own.write(look.points)
         unsafe = await self._unsafe_words(made)  # first, whatever else refused it: it is kept and shown
         refused = unsafe or made.refused or await self._version_refused(look, rows, made)
         now = self._clock()
@@ -399,7 +405,7 @@ class BoardDecider:
                 "review_id": str(review.review_id),
                 "chain_run": str(review.chain_run),
                 "reviewer_verdict": None if review.verdict is None else review.verdict.value,
-                "points": len(review.points),
+                "points": len(look.points),
                 "round": review.round,
                 "why": why,  # a code: why the last step could not be done again
                 "untrusted": review.untrusted,

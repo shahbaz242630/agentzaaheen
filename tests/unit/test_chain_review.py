@@ -19,6 +19,7 @@ import pytest
 from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import AuditDraft
+from agentzaaheen.core.runner.board_rounds import first_rules
 from agentzaaheen.core.runner.chain_review import (
     ANSWER_SHAPE,
     MAX_REVIEWED_CHARS,
@@ -45,6 +46,7 @@ from agentzaaheen.core.store import (
     TaskState,
     WorkspaceRow,
 )
+from tests.fixtures.later_rounds import in_round
 from tests.unit.test_log_door_lines import lines
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -142,7 +144,8 @@ class Claude:
         self.asked.append((system, list(parts)))
         if self.refuse is not None:
             raise ReviewRefused(self.refuse)
-        return ReviewReply(self.answers.pop(0), "claude-sonnet-5-5", 1_500, declined=self.declined)
+        said = in_round(self.answers.pop(0), parts)
+        return ReviewReply(said, "claude-sonnet-5-5", 1_500, declined=self.declined)
 
 
 def reviewer(data: Data, claude: Claude | None, *, rules: dict[str, str] | None = PACK) -> BoardReviewer:
@@ -248,7 +251,7 @@ def test_a_finished_run_is_reviewed_once_kept_and_audited() -> None:
     )
     assert (kept.chain_run, kept.last_task) == (RUN, TASK)
     system, parts = claude.asked[0]
-    assert system == rules_text(PACK)
+    assert system == first_rules(rules_text(PACK))
     heads = [p.text.split("\n")[0] for p in parts]
     assert heads == ["## The owner's task", "## The project's name", "## The result to review"]
     [audit] = data.audit

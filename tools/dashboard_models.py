@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -768,12 +768,16 @@ class GatedClassifier:
 
 
 def gated_tools(
-    gate: Callable[[], Awaitable[bool]], tools_for: Callable[[UUID], Awaitable[RunTools]]
+    gate: Callable[[], Awaitable[bool]],
+    tools_for: Callable[[UUID], Awaitable[RunTools]],
+    *,
+    hidden: Collection[str] = (),
 ) -> Callable[[UUID], Awaitable[RunTools]]:
     """A workspace's customer-data tools (``email.read``), offered and run only while the gate is open.
 
     Asked when a run starts (no tools while closed) and again at each call (a run that started open
-    gets a refusal once it closes).
+    gets a refusal once it closes). ``hidden``: the services behind them, by name. While closed nobody
+    looks whether they are connected, so they are handed on as "could not be checked".
     """
     log = get_logger("agentzaaheen.model_hosts")
 
@@ -788,7 +792,7 @@ def gated_tools(
 
     async def offered(workspace_id: UUID) -> RunTools:
         if not await gate():
-            return RunTools()
+            return RunTools(linked=dict.fromkeys(hidden))
         found = await tools_for(workspace_id)
         return replace(found, runs={name: guarded(run) for name, run in found.runs.items()})
 
