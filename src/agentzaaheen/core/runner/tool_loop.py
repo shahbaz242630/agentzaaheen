@@ -172,7 +172,7 @@ from agentzaaheen.core.runner.shape import (
     ShapeRefusal,
 )
 from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, hint, marker_numbers
-from agentzaaheen.core.runner.today_facts import Collected, facts_section, told_facts
+from agentzaaheen.core.runner.today_facts import Collected, facts_day, facts_section
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
@@ -1521,7 +1521,7 @@ class ToolLoopWork:
                         about=about,
                         called=called,
                         calls_left=tries < MAX_CALLS,
-                        given_facts=told_facts(ticket.facts),
+                        given_facts=facts_day(ticket.facts),
                     )
                     if own or tries < MAX_CALLS
                     else ""
@@ -1579,7 +1579,7 @@ class ToolLoopWork:
         about: Sequence[str],
         called: Sequence[str],
         calls_left: bool,
-        given_facts: bool = False,
+        given_facts: str = "",
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
@@ -1596,7 +1596,7 @@ class ToolLoopWork:
             (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
-            ("numbers", number_sources.ask(numbers, read)),
+            ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
         )
         for name, words in reasons:
             if words and name not in asked:
@@ -1664,7 +1664,7 @@ class ToolLoopWork:
         if step.board_fault:
             say(get_logger("agentzaaheen.runner"), "agent_note_changed", role=self.role_id,
                 run_id=str(ticket.run_id), reason=NOTE_FAULTS[step.board_fault])  # fmt: skip
-        answers, given_facts = step.findings, told_facts(ticket.facts)
+        answers, given_facts = step.findings, facts_day(ticket.facts)
         if (
             researches(tools) and not opened and not step.declined
         ):  # kept anyway: asked once, or no calls left

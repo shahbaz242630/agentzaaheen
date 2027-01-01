@@ -16,13 +16,14 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.llm_gateway import PromptPart
-from agentzaaheen.core.llm_gateway.board_review import ReviewReply
+from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.runner.agent_results import CUT_OFF, AgentResults
 from agentzaaheen.core.runner.board_decide import BoardDecider
 from agentzaaheen.core.runner.chain_review import BoardReviewer, agent_schedule_actor
 from agentzaaheen.core.runner.chains import FIX_STOPPED, StepEnd
+from agentzaaheen.core.runner.today_facts import BOARD_HEADING, BoardFacts
 from agentzaaheen.core.runner.work_posts import WorkStep
-from agentzaaheen.core.sdk import Finding, Severity
+from agentzaaheen.core.sdk import DataClass, Finding, Severity
 from agentzaaheen.core.store import (
     AgentRun,
     AgentTask,
@@ -278,6 +279,27 @@ def test_two_fixes_then_the_board_finishes_it_itself(capsys: pytest.CaptureFixtu
     assert "outside text" not in world.notes()[-1]
     (line,) = lines(capsys, "board_fixed")
     assert "Garden" not in str(line)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_boards_version_is_made_with_the_facts_only_when_its_review_was(refused: bool) -> None:
+    class Gate(Claude):
+        async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+            if refused and any(p.text.startswith(BOARD_HEADING) for p in parts):
+                raise ReviewRefused(ReviewSkip.CUSTOMER_DATA)
+            return await super().ask(system, parts)
+
+    async def facts(*_: object) -> BoardFacts:
+        return BoardFacts(
+            PromptPart(f"{BOARD_HEADING}\nSeeds sold: 41", DataClass.INTERNAL), "Seeds sold: 41"
+        )
+
+    claude = Gate(NEEDS, STILL, STILL, own=[OK])
+    world = World(claude)
+    world.results._reviewer._facts_of = facts  # type: ignore[union-attr]
+    world.play()
+    assert world.decisions()[-1] == "fixed"
+    assert ("Seeds sold: 41" in claude.wrote[0]) is not refused
 
 
 def test_a_version_made_from_outside_text_is_final_and_stays_marked_untrusted() -> None:

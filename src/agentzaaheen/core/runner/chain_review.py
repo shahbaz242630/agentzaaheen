@@ -135,8 +135,9 @@ OWN_NOTE = (
     "one tool named, has named its place that way: no bracket is missing in it."
 )
 OUTSIDE = (
-    "Facts from outside the project are those that stand neither in its brief nor in what its own tools "
-    "read. Prices, competitors, market numbers, laws and other people's opinions are always such facts. "
+    "Facts from outside the project are those that stand neither in its brief, in the facts code "
+    "collected nor in what its own tools read. Prices, competitors, market numbers, laws and other "
+    "people's opinions are always such facts. "
     "Research work is never 'none', unless it says that it found nothing."
 )
 NOT_YET = (
@@ -645,6 +646,7 @@ class _Asked:
     skipped: str | None
     model: str | None = None
     cost_micro: int = 0
+    facts: bool = True  # the facts part, if there was one, went with it: false when the gate kept it here
 
 
 class BoardReviewer:
@@ -806,9 +808,10 @@ class BoardReviewer:
         if done.round > MAX_SEND_BACKS and asked.review is not None:
             asker = await self._model()
             outside = read_outside(every)
+            sheet = facts if facts is None or asked.facts else facts.unsent()
             own = None if asker is None else OwnVersion(
                 asker, done.task, findings, outside=outside, max_chars=MAX_REVIEWED_CHARS,
-                facts=_facts(done.sources, findings), sheet=facts,
+                facts=_facts(done.sources, findings), sheet=sheet,
             )  # fmt: skip
         persons = persons_matter(done.task, every, proposed=await tasks.proposed(run_ids))
         more = () if asked.review is None else asked.review.more
@@ -888,7 +891,8 @@ class BoardReviewer:
                 kept = capped(found, len(chain.steps), findings, unable=unable, brief=shown)
                 if kept is not found:
                     say(self._log, "board_review_capped", verdict=kept.verdict.value, count=len(findings))
-                return _Asked(kept, None, model, cost)
+                sent = any(p.text.startswith(BOARD_HEADING) for p in parts)
+                return _Asked(kept, None, model, cost, facts=sent)
         return _Asked(None, ReviewSkip.BAD_ANSWER, model, cost)
 
     async def _sent(

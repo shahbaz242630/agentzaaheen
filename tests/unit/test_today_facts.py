@@ -34,6 +34,7 @@ from agentzaaheen.core.runner.today_facts import (
     OLD_HEADING,
     FactsGiven,
     board_facts,
+    facts_day,
     facts_section,
 )
 from agentzaaheen.core.runner.tool_loop import Handed, SentBack, messages_for
@@ -190,6 +191,7 @@ def test_how_long_ago() -> None:
 # ---- what the Board is told
 
 
+DAY_SAID = "2026-12-31"  # the day of the made-up sheets
 ALL = [section.value for section in Section]
 
 
@@ -301,11 +303,44 @@ def test_the_boards_own_version_may_put_a_number_right_from_the_facts_and_from_n
 
 def test_a_number_may_name_the_facts_as_its_place_only_when_the_run_had_them() -> None:
     line, read = "Subscribers: 4177 (facts, 2026-12-31).", ("github.read", "revenue.read")
-    assert number_sources.unplaced(line, read, facts=True) == 0
+    assert number_sources.unplaced(line, read, facts=DAY_SAID) == 0
     assert number_sources.unplaced(line, read) == 1
-    assert number_sources.unplaced("The facts are clear: 4177.", read, facts=True) == 1
+    others = (
+        "The facts are clear: 4177.",
+        "4177 (facts)",
+        "4177 (facts of life)",
+        "4177 (facts, 1999-01-01)",
+    )
+    for other in others:
+        assert number_sources.unplaced(other, read, facts=DAY_SAID) == 1
+    assert number_sources.unplaced("## Money (facts, 2026-12-31)\n- 4177 users", read, facts=DAY_SAID) == 0
     # One place read, as before: a sheet beside it asks nothing more.
-    assert number_sources.unplaced("Subscribers: 4177.", ("github.read",), facts=True) == 0
+    assert number_sources.unplaced("Subscribers: 4177.", ("github.read",), facts=DAY_SAID) == 0
+
+
+def test_the_everyday_word_team_is_no_place_for_a_run_with_facts_either() -> None:
+    line, read = "Sales are at 40. The team saw nothing new.", ("findings.read", "revenue.read")
+    for facts in ("", DAY_SAID):
+        assert number_sources.unplaced(line, read, facts=facts) == 1
+
+
+def test_only_a_run_with_facts_is_offered_them_as_a_place() -> None:
+    read = ("github.read", "revenue.read")
+    assert "(facts, 2026-12-31)" in number_sources.ask((True, False), read, facts=DAY_SAID)
+    assert "(facts" not in number_sources.ask((True, False), read)
+    assert facts_day(given("analytics", busy())) == DAY_SAID
+    assert facts_day(given("research-competitors", busy())) == facts_day(FactsGiven(None)) == ""
+
+
+def test_the_boards_version_goes_without_the_facts_its_review_went_without() -> None:
+    facts = board_facts(busy(), began=NOW, given=ALL).unsent()
+    said = "Subscribers: 4000 (facts, 2026-12-31).\n7 issues (GitHub)."
+    made = Material(said, (), (), ("github.read", "revenue.read"))
+    assert len(fix_parts("Report.", made, ["x"], DataClass.INTERNAL, "", facts)) == 2
+    assert version_fault("Report", made.text, made, "Report.", facts) is None  # a place it named stays right
+    assert version_fault("Report", "4177 (facts, 2026-12-31).", made, "Report.", facts) == "new_number"
+    public = board_facts(busy(), began=NOW, given=())
+    assert version_fault("Report", made.text, made, "Report.", public) == "number_place"  # it was given none
 
 
 def test_the_made_up_services_are_the_ones_the_sheets_here_know() -> None:

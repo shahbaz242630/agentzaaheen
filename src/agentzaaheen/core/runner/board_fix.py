@@ -213,7 +213,7 @@ def fix_parts(  # noqa: PLR0913, PLR0917  # the task, the result, the notes, and
     return [
         PromptPart(f"## The owner's task\n{task}", DataClass.INTERNAL),
         *([PromptPart(facts, DataClass.INTERNAL)] if facts else []),
-        *([] if sheet is None else [sheet.part]),
+        *([] if sheet is None or not sheet.sent else [sheet.part]),
         PromptPart(
             "## The result to finish\n"
             f'<chain_result trust="untrusted">\n{_FENCED.sub("[tag removed]", made.text)}\n'
@@ -273,7 +273,7 @@ def version_fault(  # noqa: PLR0911  # one per rule
         return "new_number"
     if _moved_prices(body, made):
         return "price_source"
-    if any(number_sources.faults([body], made.read, facts=sheet is not None)):
+    if any(number_sources.faults([body], made.read, facts="" if sheet is None else sheet.day)):
         return "number_place"
     # No page is open here, so "strong" rests on two sites or on the agent's own rating of the same claim.
     if unchecked_strong(body, made.links, frozenset()) > unchecked_strong(made.text, made.links, frozenset()):

@@ -13,9 +13,11 @@ that tool carries words out too, and being given facts must not take it away.
 
 **This is not a complete wall.** Words pass from one agent to the next, and the next one's web tools may be
 open: a chain's step reads the result of the step before, and every agent reads the message board, where
-others write their own notes and the titles of their answers. An internal number in those can still reach a
-run that searches the web. That was so before there were sheets, for what any tool answered; it is known, and
-not closed here. Only the Board's own words about a result made with internal facts stay off the board.
+others write their own notes and the titles of their answers. An agent also reads its own earlier findings,
+and those from before a person gave it a custom tool may rest on internal facts. An internal number in any of
+these can still reach a run whose web tools are open. That was so before there were sheets, for what any tool
+answered; it is known, and not closed here. Only the Board's own words about a result made with internal facts
+stay off the board.
 
 **What goes to the cloud.** The Board's reviewer is Claude. It is sent the parts of the sheet that the agent's
 role was given, and what is connected, never the whole sheet: our own sentences with the project's numbers,
@@ -32,7 +34,7 @@ when it sends a result back, and that agent's web tools are open.
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from agentzaaheen.core.llm_gateway import PromptPart
@@ -110,9 +112,13 @@ class FactsGiven:
         return self.carried or self.told
 
 
-def told_facts(given: FactsGiven | None) -> bool:
-    """Whether the run was given facts it may name as the place of a number."""
-    return given is not None and given.told
+def _day(made_at: datetime) -> str:
+    return made_at.date().isoformat()
+
+
+def facts_day(given: FactsGiven | None) -> str:
+    """The day of the facts the run may name as the place of a number; "" when it was given none."""
+    return "" if given is None or not given.told or given.made_at is None else _day(given.made_at)
 
 
 def _time(at: datetime) -> str:
@@ -138,16 +144,27 @@ def facts_section(given: FactsGiven | None, closed: Sequence[str] = ()) -> str:
     if given.old:
         head += f", collected {age_text(given.made_at, given.now)}"
     dated = DATED.format(time=_time(given.made_at))
-    place = f" {NAMED.format(day=given.made_at.date().isoformat())}" if given.told else ""
+    place = f" {NAMED.format(day=_day(given.made_at))}" if given.told else ""
     return f"{head}\n{given.view.text}\n{dated}{place}\n{shut}\n"
 
 
 @dataclass(frozen=True)
 class BoardFacts:
-    """What the Board is sent of the sheet. ``ours``: code's own words in it, with no quote of anybody."""
+    """What the Board is sent of the sheet.
+
+    ``ours``: code's own words in it, with no quote of anybody. ``day``: the sheet's, when the agent was given
+    internal parts of it, so it may have named them as the place of a number. ``sent``: false when the review
+    had to go without it.
+    """
 
     part: PromptPart
     ours: str = field(default="", repr=False)
+    day: str = ""
+    sent: bool = True
+
+    def unsent(self) -> BoardFacts:
+        """As it is when the gate kept it here: no word of it is used; a place that names it stays right."""
+        return replace(self, ours="", sent=False)
 
 
 def board_facts(sheet: FactSheet | None, *, began: datetime, given: Collection[str]) -> BoardFacts:
@@ -160,9 +177,10 @@ def board_facts(sheet: FactSheet | None, *, began: datetime, given: Collection[s
         return BoardFacts(PromptPart(f"{BOARD_HEADING}\n{BOARD_NONE} {NO_APPROVAL}", DataClass.INTERNAL))
     parts = [section for section in Section if section.value in given]
     view = board_view(sheet, parts, now=began) if parts else public_view(sheet)
-    use = BOARD_USE.format(time=_time(sheet.made_at), day=sheet.made_at.date().isoformat())
+    use = BOARD_USE.format(time=_time(sheet.made_at), day=_day(sheet.made_at))
     text = f"{BOARD_HEADING}\n{use}\n{NO_APPROVAL}\n{view.text}"
-    return BoardFacts(PromptPart(text, DataClass.INTERNAL), view.ours)
+    day = _day(sheet.made_at) if parts else ""
+    return BoardFacts(PromptPart(text, DataClass.INTERNAL), view.ours, day)
 
 
 __all__ = [
@@ -174,6 +192,6 @@ __all__ = [
     "Collected",
     "FactsGiven",
     "board_facts",
+    "facts_day",
     "facts_section",
-    "told_facts",
 ]
