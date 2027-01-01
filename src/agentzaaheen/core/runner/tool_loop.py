@@ -277,6 +277,9 @@ NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite 
 MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 NOTHING_READ = "It used none of its tools in this run, so nothing it says was checked."
+GIVEN_ONLY = (
+    "It used none of its tools in this run: all it had of the project were the facts code collected on {day}."
+)
 CANNOT_READ = (
     "Not one of its tools has anything to answer from in this project, so nothing it says was checked."
 )
@@ -1206,10 +1209,11 @@ def not_declined(readable: Sequence[str], *, own: bool, calls_left: bool) -> str
     return f"{said}Give the whole answer, and say in it in plain words what you could not read."
 
 
-def look_first(tools: Sequence[str]) -> str:
-    """What a run that answered without using any tool is told."""
+def look_first(tools: Sequence[str], *, facts: bool = False) -> str:
+    """What a run that answered without using any tool is told; ``facts``: it was given some of the sheet."""
+    what = "nothing beyond the facts you were given" if facts else "nothing in your answer"
     return (
-        "You have not used any tool in this run, so nothing in your answer is checked: your earlier findings "
+        f"You have not used any tool in this run, so {what} is checked: your earlier findings "
         f"are old news, not evidence. Call the tools your job needs now ({', '.join(sorted(tools))}), one at "
         "a time, then give the whole answer from what they say."
     )
@@ -1590,7 +1594,7 @@ class ToolLoopWork:
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         numbers = number_sources.faults([a.body for a in step.findings], read, facts=given_facts)
         reasons = (
-            ("look", look_first(tuple(tools)) if idle else ""),
+            ("look", look_first(tuple(tools), facts=bool(given_facts)) if idle else ""),
             ("uncalled", not_called(uncalled) if uncalled else ""),
             (FINDINGS_READ, TEAM_FIRST if self._team_left_out(tools, read) else ""),
             (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
@@ -1698,7 +1702,9 @@ class ToolLoopWork:
                 for a in answers
             )
             if tools and not called:
-                unread = CANNOT_READ if self._unable() else NOTHING_READ
+                # The Board checks the answer against the facts it was given, so "nothing" is not true.
+                had = GIVEN_ONLY.format(day=given_facts) if given_facts else NOTHING_READ
+                unread = CANNOT_READ if self._unable() else had
                 answers = tuple(replace(a, notes=(*a.notes, unread)) for a in answers)
             answers = tuple(
                 replace(a, notes=(*a.notes, not_called_note(names)))
@@ -1742,8 +1748,10 @@ class ToolLoopWork:
                 "different sites: treat them as weak."
             )
         if not answer.sources and not answer.declined:  # a declined task claims nothing
-            rests = f"what {', '.join(tools)} answered in this run" if tools else "no source"
-            notes.append(f"This answer rests on {rests}.")
+            given = facts_day(ticket.facts)
+            if tools or not given:
+                rests = f"what {', '.join(tools)} answered in this run" if tools else "no source"
+                notes.append(f"This answer rests on {rests}.")
         if notes:
             said = "\n\n" + "\n".join(f"({note})" for note in notes)
             body = body[: MAX_BODY - len(said)] + said  # the notes are never the part cut

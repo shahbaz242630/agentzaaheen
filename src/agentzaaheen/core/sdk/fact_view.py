@@ -291,7 +291,12 @@ def _render(
     people: list[str] = []
     chosen = {fact.id for fact in facts}
     for section in sections:
-        lines.append(f"{TITLES[section]}{as_of}:")
+        # A number stands beside its earlier value, so the day it was read is said too: a small model told the
+        # earlier day as today's (1 Jan 2027).
+        read_on = (
+            f", read {sheet.made_at.date().isoformat()}" if section is Section.NUMBERS and not as_of else ""
+        )
+        lines.append(f"{TITLES[section]}{read_on}{as_of}:")
         mine = [fact for fact in sheet.of(section) if fact.id in chosen]
         lines += [_line(fact, sheet, now, people) for fact in mine]
         missing = len(sheet.of(section)) - len(mine)
@@ -312,7 +317,7 @@ def _line(fact: Fact, sheet: FactSheet, now: datetime, people: list[str]) -> str
     if fact.value is not None:
         parts[0] += f": {fact.value}"
         if fact.earlier is not None:
-            parts[0] += f" ({fact.earlier.day.isoformat()}: {fact.earlier.value})"
+            parts[0] += f" (was {fact.earlier.value} on {fact.earlier.day.isoformat()})"
     named: list[str] = []
     for quote in fact.quotes:
         people.append(f"T{len(people) + 1}: {quote.text}")

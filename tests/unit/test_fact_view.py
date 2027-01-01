@@ -174,7 +174,8 @@ def test_states_values_and_times_are_said_in_front() -> None:
         ),
     )
     ours = view(sheet(*facts), [NUMBERS], now=NOW).ours
-    assert "- Trials: 9 (2026-12-30: 8) [Checks]" in ours
+    assert "- Trials: 9 (was 8 on 2026-12-30) [Checks]" in ours
+    assert f"Numbers, read {NOW.date().isoformat()}:\n" in ours  # never to be told under the earlier day
     assert "- NOT KNOWN: MRR: not known. [Checks]" in ours
     assert "- NOT SET UP: Nothing.\n" in ours
     assert "- OLD, not how it is now: Disk: 81% [Checks; read 2026-12-29 16:00 UTC]" in ours
