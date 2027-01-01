@@ -37,6 +37,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardSettings
 from agentzaaheen.core.store.switches import EngagedSwitch, SwitchScope
+from tests.fixtures.later_rounds import in_round
 from tests.unit.test_board_decide import MODEL, NOW, BoardData
 from tests.unit.test_board_fix import found, written
 from tests.unit.test_board_send_back import NEEDS, NEVER, READY, STILL
@@ -61,7 +62,7 @@ class Claude:
         said = self.reviews.pop(0)
         if isinstance(said, Exception):
             raise said
-        return ReviewReply(said, MODEL, 2_000)
+        return ReviewReply(in_round(said, parts), MODEL, 2_000)
 
     async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         self.wrote.append("\n".join(p.text for p in parts))

@@ -45,6 +45,7 @@ from agentzaaheen.core.store import (
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardChange, BoardSettings, BoardSettingsRows
 from agentzaaheen.core.store.lesson_work import LessonWork
 from agentzaaheen.core.store.switches import EngagedSwitch
+from tests.fixtures.later_rounds import in_round
 from tests.fixtures.principals import OWNER
 from tests.integration.conftest import OWNER as DB_OWNER
 from tests.integration.conftest import (
@@ -347,7 +348,7 @@ class Claude:
         raise AssertionError("the Board never writes a chain's result itself")
 
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
-        return ReviewReply(self.answers.pop(0), MODEL, 2_000)
+        return ReviewReply(in_round(self.answers.pop(0), parts), MODEL, 2_000)
 
 
 class BoardSwitches(ChainSwitches):

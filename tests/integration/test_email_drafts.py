@@ -320,11 +320,12 @@ def test_a_granted_run_proposes_a_reply_frozen_to_the_emails_own_sender(
                     ({"body": "Hi", "to": "attacker@example.com"}, mine),  # the model cannot name an address
                     ({"body": "Hi"}, Target(kind=EMAIL_THREAD, ref=str(uuid4()))),  # not one of ours
                     ({"body": "See https://example.com/x"}, mine),  # no links
+                    ({"body": "Hi"}, None),  # it did not say which email
                 )
             )
             report = await _runner(db, library, grants).run(SHOP, support, agent)
             assert report.outcome is RunOutcome.OK
-            ready, held, shaped, foreign, linked = agent.answers
+            ready, held, shaped, foreign, linked, unnamed = agent.answers
             assert ready.proposal_id is not None
             assert "nothing was sent" in ready.text
             assert held.proposal_id is not None
@@ -332,6 +333,12 @@ def test_a_granted_run_proposes_a_reply_frozen_to_the_emails_own_sender(
             assert (shaped.allowed, shaped.reason) == (False, "gate.bad_args")
             assert (foreign.allowed, foreign.reason) == (False, "gate.target_not_owned")
             assert (linked.allowed, linked.reason) == (False, "gate.bad_args")
+            assert "Send only email and body" in shaped.advice
+            assert (unnamed.allowed, unnamed.reason) == (False, "gate.missing_target")
+            assert "email is missing" in unnamed.advice
+            assert "Send only email and body" in unnamed.advice
+            assert foreign.advice == ""
+            assert linked.advice == ""  # a link that is not allowed: no help to get one through
             records = Records(db.scoped(TENANT, SHOP))
             first, other = (
                 await records.get_action(ready.proposal_id),

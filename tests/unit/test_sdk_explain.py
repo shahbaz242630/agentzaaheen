@@ -25,7 +25,7 @@ from agentzaaheen.core.runner.connections import READ_CRASHED, READ_FAILED
 from agentzaaheen.core.runner.email_poll import REFRESH_REFUSED
 from agentzaaheen.core.runner.tool_loop import DECLINED_AGAIN, MODEL_FAILED, MODEL_TIMEOUT
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
-from agentzaaheen.core.sdk import KNOWN_CODES, SourceError, SourceErrorCode, explain
+from agentzaaheen.core.sdk import KNOWN_CODES, RequestRule, SourceError, SourceErrorCode, explain
 from agentzaaheen.core.store import TASK_INTERRUPTED, StoreError, StoreErrorCode
 from agentzaaheen.core.vault import VaultErrorCode
 from tools.dashboard_ask import AskVerdict
@@ -37,6 +37,7 @@ RAISED = sorted(
     | {h.code for h in KeyHealth if h.severity is not None}
     | {f"freshness.{f.value}" for f in Freshness if not f.usable}
     | {_CRASHED, "policy.bad_switch_row"}
+    | {r.value for r in RequestRule}  # an agent's own tool call was wrong (door.failed.args.*)
     | {RETRY_BUSY, RETRY_SERVER_ERROR}  # a retry's log line (the net client)
     | {NO_TOPIC, UNMAKEABLE, "scout.unreadable"}  # the daily summaries (F17 slice 6)
     | {SOURCE_FAILED, NOT_SAVED, KEY_UNOPENED}  # the customer-name check (G24)

@@ -34,12 +34,15 @@ from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.policy import RunTools, Target
 from agentzaaheen.core.sdk import (
     DataClass,
+    RequestRule,
     SourceError,
     SourceErrorCode,
     ToolLevel,
     ToolSpec,
     Trust,
+    WrongRequestError,
     get_logger,
+    only_known,
     say,
 )
 from agentzaaheen.core.sdk.age import age_text
@@ -76,19 +79,26 @@ WorkspaceOf = Callable[[UUID], WorkspaceRow | None]
 Clock = Callable[[], datetime]
 
 
-def asked(args: Mapping[str, object]) -> tuple[int, str | None] | str:
-    """The days and role the call asks for, or what is wrong with it in plain words."""
-    unknown = sorted(str(k)[:40] for k in args if k not in {"days", "role"})
-    if unknown:
-        return f"Not read: unknown argument {', '.join(unknown[:3])}. {TAKES}."
+def asked(args: Mapping[str, object]) -> tuple[int, str | None]:
+    """The days and role the call asks for; ``WrongRequestError`` says what is wrong with it."""
+    only_known(args, {"days", "role"}, f"{TAKES}.")
     days = args.get("days", DEFAULT_DAYS)
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_DAYS:
-        return f"Not read: days must be a whole number from 1 to {MAX_DAYS}. {TAKES}."
+        raise WrongRequestError(
+            RequestRule.OUT_OF_RANGE if type(days) is int else RequestRule.WRONG_TYPE,
+            f"Not read: days must be a whole number from 1 to {MAX_DAYS}. {TAKES}.",
+            sent=len(args),
+            limit=MAX_DAYS,
+        )
     role = args.get("role")
     if role is not None and (
         not isinstance(role, str) or len(role) > _MAX_ROLE or _ROLE.fullmatch(role) is None
     ):
-        return f"Not read: role must be a role id in lower case with dashes, like analytics. {TAKES}."
+        raise WrongRequestError(
+            RequestRule.BAD_VALUE,
+            f"Not read: role must be a role id in lower case with dashes, like analytics. {TAKES}.",
+            sent=len(args),
+        )
     return days, role
 
 
@@ -189,8 +199,6 @@ class FindingsReads:
 
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
             wanted = asked(args)
-            if isinstance(wanted, str):
-                return wanted
             try:
                 return await self.read(workspace, *wanted)
             except StoreError as exc:  # the door expects a SourceError: anything else would end the run

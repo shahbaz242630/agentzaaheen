@@ -13,7 +13,7 @@ import pytest
 from agentzaaheen.core.api.findings_reads import FINDINGS_READ, FindingsReads
 from agentzaaheen.core.policy import AgentControl, AgentVerdict
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
-from agentzaaheen.core.sdk import DataClass
+from agentzaaheen.core.sdk import DataClass, WrongRequestError
 from agentzaaheen.core.store import Database, Records, TeamFindings, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_policy_agents import ME
@@ -76,7 +76,9 @@ def test_an_agent_reads_its_own_workspaces_findings_with_their_roles(
             opened, TENANT, lambda wid: SHOP if wid == PROJECT else None, lambda: datetime.now(UTC)
         )
         tool = (await reads.tools_for(PROJECT)).runs[FINDINGS_READ]
-        return await tool({}, None), await tool({"role": "monitoring"}, None), await tool({"days": 31}, None)
+        with pytest.raises(WrongRequestError) as wrong:
+            await tool({"days": 31}, None)
+        return await tool({}, None), await tool({"role": "monitoring"}, None), wrong.value.advice
 
     everything, monitoring, refused = _with_db(test_db, library, use)
     assert "| monitoring | risk P2 | open | Site down\n  rests on: " in everything

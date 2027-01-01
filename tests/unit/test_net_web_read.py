@@ -268,7 +268,8 @@ def test_at_most_three_redirects() -> None:
     ("response", "code"),
     [
         (httpx.Response(404), NetErrorCode.CLIENT_ERROR),
-        (httpx.Response(403), NetErrorCode.AUTH),
+        (httpx.Response(401), NetErrorCode.PAGE_CLOSED),
+        (httpx.Response(403), NetErrorCode.PAGE_CLOSED),
         (httpx.Response(429), NetErrorCode.RATE_LIMITED),
         (httpx.Response(503), NetErrorCode.SERVER_ERROR),
         (
@@ -287,6 +288,14 @@ def test_at_most_three_redirects() -> None:
 )
 def test_only_an_ok_text_page_within_the_cap_is_read(response: httpx.Response, code: NetErrorCode) -> None:
     assert refused("https://example.com/p", sites({"example.com/p": response})).net_code is code
+
+
+def test_a_page_closed_to_us_is_not_logged_as_our_key(capsys: pytest.CaptureFixture[str]) -> None:
+    refused("https://example.com/p", sites({"example.com/p": httpx.Response(403)}))
+    out = capsys.readouterr()
+    (line,) = [x for x in (out.out + out.err).splitlines() if "web_read_failed" in x]
+    assert "net.page_closed" in line
+    assert "API key" not in line
 
 
 def test_html_becomes_the_text_a_reader_sees() -> None:
@@ -352,7 +361,7 @@ def test_the_tool_takes_only_a_url_and_answers_with_the_address_to_cite() -> Non
     assert answer == page_answer(Page("https://example.com/a", "T", "Body.", cut=True))
     assert "Address: https://example.com/a" in answer
     for bad in ({}, {"url": 5}, {"url": "https://a.example/", "also": 1}, {"url": ""}):
-        with pytest.raises(SourceError, match="give only url"):
+        with pytest.raises(SourceError, match="Send only url"):
             asyncio.run(_called(tool, bad))
 
 
@@ -428,6 +437,7 @@ def test_anything_unexpected_is_a_failed_read() -> None:
         "https://example.com/a\x7fb",
         "https://example.com/?q=\x01",
         "https://a..com/",
+        "https://[not-closed/",
     ],
 )
 def test_control_characters_and_empty_labels_are_refused(url: str) -> None:

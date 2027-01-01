@@ -44,7 +44,7 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
-from agentzaaheen.core.policy.data_sources import NO_OUTAGE, PartlyRead, SourceState
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, NothingRead, SourceState
 from agentzaaheen.core.policy.gate import MAX_TOOLS_PER_AGENT, Target
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
@@ -199,7 +199,9 @@ class RunTools:
     A workspace may also say who owns a target kind (``owners``), how its tools' arguments are checked
     (``args``) and how a draft tool's proposal is built (``drafters``): e.g. ``email.draft`` (ADR-045 E4).
     ``stands`` says how the source behind a tool stands there now, also for a tool it has nothing to run for;
-    ``unsure``: one of the workspace's sources failed, so a tool that is not here may only be out of sight.
+    ``linked``: each outside service they read, by our name for it, and whether it is connected (``None``:
+    could not be checked); ``unsure``: one of the workspace's sources failed, so a tool that is not here may
+    only be out of sight.
     """
 
     specs: dict[str, ToolSpec] = field(default_factory=dict)
@@ -209,6 +211,7 @@ class RunTools:
     args: dict[str, ArgsCheck] = field(default_factory=dict)
     drafters: dict[str, Drafter] = field(default_factory=dict)
     stands: dict[str, SourceState] = field(default_factory=dict)
+    linked: dict[str, bool | None] = field(default_factory=dict)
     unsure: bool = False
 
     def owns(self, _project_id: UUID, target: Target) -> bool:
@@ -363,7 +366,7 @@ class AgentMcpTools:
                     detail_code=result.verdict.value,
                 )
             if result.is_error:
-                return PartlyRead(f"[The server says this call failed.]\n{result.text}", NO_OUTAGE)
+                return NothingRead(f"[The server says this call failed.]\n{result.text}", NO_OUTAGE)
             return result.text
 
         return run

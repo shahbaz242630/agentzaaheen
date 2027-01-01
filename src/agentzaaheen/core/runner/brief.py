@@ -27,7 +27,7 @@ treated as untrusted.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from agentzaaheen.core.llm_gateway.scout_brief import FACT_LEADS, PLANNED_LEAD
@@ -104,6 +104,17 @@ def brief_text(brief: str | ProjectBrief) -> str:
             f'<unclear_things trust="untrusted">\n{unclear}\n</unclear_things>'
         )
     return shown
+
+
+def services_listed(words: str, names: Iterable[str]) -> frozenset[str]:
+    """Which of ``names`` the brief's own line of services lists (code wrote it, from the repository).
+
+    Only whole entries of that line count: a name in a sentence may say that the product does not use it.
+    """
+    lead = FACT_LEADS[1]
+    lines = [line.removeprefix(lead) for line in words.splitlines() if line.startswith(lead)]
+    listed = {entry.strip().rstrip(".").casefold() for line in lines for entry in line.split(",")}
+    return frozenset(name for name in names if name.casefold() in listed)
 
 
 def _apart(words: str) -> tuple[str, list[str]]:

@@ -313,7 +313,8 @@ class Runner:
             for name in sorted(named)
             if (spec := self._tools.get(name)) is None or spec.level is ToolLevel.READ
         }
-        return SourceFacts(states, needs_of(card), custom=await self._has_custom(workspace_id, agent_id))
+        custom = await self._has_custom(workspace_id, agent_id)
+        return SourceFacts(states, needs_of(card), custom=custom, linked=found.linked, unsure=found.unsure)
 
     def _stands(self, name: str, found: RunTools) -> SourceState:
         """How the source behind one tool stands: its own word for it, else what can be told from here."""

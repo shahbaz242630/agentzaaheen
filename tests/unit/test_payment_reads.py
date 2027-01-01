@@ -22,7 +22,7 @@ from agentzaaheen.core.api.summary import SourceFact, Unread
 from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy import RunTools
-from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust
+from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust, WrongRequestError
 from agentzaaheen.core.sdk.revenue import PAYMENT_SERVICES, REVENUE_READ, PaymentService
 from agentzaaheen.core.store import StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
 from tests.unit.test_connector_reads import EVA, OTHER, WORKSPACE, Cards, call, github_card
@@ -110,7 +110,7 @@ def test_several_services_are_answered_apart_and_never_added() -> None:
 
 
 def test_no_payment_service_is_said_plainly() -> None:
-    assert "No payment service is connected for Eva" in NONE
+    assert "No payment service is connected to this app for Eva" in NONE
     assert ask(github_card()) == NONE
     for status in ("disconnected", "removed"):
         assert ask(statuses=stand({"stripe": status, "github": "live"})) == NONE
@@ -189,10 +189,11 @@ def test_connections_that_could_not_be_checked_are_not_called_missing() -> None:
      {"since": 7}, {"service": "stripe"}],
 )  # fmt: skip
 def test_a_call_that_does_not_fit_reads_nothing(args: dict[str, object]) -> None:
-    text = ask(card("paddle"), args=args, kept=[])
-    assert text.startswith("Not read: ")
-    assert "Args:" in text
-    assert "100.00" not in text
+    with pytest.raises(WrongRequestError) as caught:
+        ask(card("paddle"), args=args, kept=[])
+    assert caught.value.advice.startswith("Not read: ")
+    assert "Args:" in caught.value.advice
+    assert "stripe" not in caught.value.advice
 
 
 def test_two_workspaces_each_get_only_their_own() -> None:

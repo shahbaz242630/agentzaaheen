@@ -33,6 +33,7 @@ import httpx
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.public import (
     LOCAL_SUFFIXES,
+    METADATA_NAMES,
     Resolver,
     check_public,
     is_ip_literal,
@@ -52,6 +53,11 @@ MAX_PARSED = 512 * 1024  # characters of HTML parsed at most
 MAX_TITLE = 200
 KINDS = frozenset({"text/html", "text/plain", "application/xhtml+xml"})
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# A host ending in a number is an IP number in another form ("127.1", "2130706433", "0x7f000001").
+_NUMBER_HOST = re.compile(r"(?:[a-z0-9._-]*\.)?(?:\d+|0x[0-9a-f]*)")
+_NUMBERS = re.compile(r"(?:(?:\d+|0x[0-9a-f]*)(?:\.|$))+")  # nothing but numbers
+_NOT_IN_A_HOST = re.compile(r"[^a-z0-9.:_-]")  # (the colon is for an IPv6 number)
+_DOTS = ".\u3002\uff0e\uff61"  # the dot, and the three other dots an international name may be written with
 _SPACES = re.compile(r"[ \t\f\v]+")
 _BLANKS = re.compile(r"\n{3,}")
 _SKIPPED = frozenset({"script", "style", "noscript", "template", "svg", "iframe", "object", "head"})
@@ -74,35 +80,70 @@ class Page:
     cut: bool
 
 
+class BadlyWrittenAddressError(NetError):
+    """The address is only written wrong, so writing it right may help: no safety rule was broken.
+
+    Any other refusal (an IP number, a local name, a user or password, another port) is a plain
+    :class:`NetError`: nobody is ever told to put such an address right.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(NetErrorCode.BLOCKED, message)
+
+
+def _refuse_forbidden(host: str) -> None:
+    """Refuse an IP number or a local name, also one that would be there once its odd characters are out."""
+    bare = _NOT_IN_A_HOST.sub("", host).rstrip(".")
+    if is_ip_literal(host) or is_ip_literal(bare) or _NUMBER_HOST.fullmatch(host) or _NUMBERS.fullmatch(bare):
+        raise NetError(NetErrorCode.BLOCKED, "an address must be a name, not an IP number")
+    for name in (host, bare):
+        if name == "localhost" or name in METADATA_NAMES or name.endswith(LOCAL_SUFFIXES):
+            raise NetError(NetErrorCode.BLOCKED, "only public addresses are allowed")
+
+
 def check_page_url(url: str) -> str:
-    """The cleaned address (no fragment), or ``NetError(BLOCKED)`` saying why in plain words."""
+    """The cleaned address (no fragment), or ``NetError(BLOCKED)`` saying why in plain words.
+
+    The safety rules come first, so an address that breaks one is never called only badly written.
+    """
     if len(url) > MAX_URL:
-        raise NetError(NetErrorCode.BLOCKED, "the address is too long")
-    parts = urlsplit(url.strip())
-    if parts.scheme != "https":
-        raise NetError(NetErrorCode.BLOCKED, "only https addresses are allowed")
+        raise BadlyWrittenAddressError("the address is too long")
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:  # e.g. an open bracket in the host name
+        raise BadlyWrittenAddressError("the address is not written correctly") from None
     if parts.username is not None or parts.password is not None:
         raise NetError(NetErrorCode.BLOCKED, "an address may not carry a user or password")
+    try:  # an international name in its ASCII form (also refuses empty or over-long labels)
+        host = (parts.hostname or "").rstrip(_DOTS).encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        raise BadlyWrittenAddressError("the address has an unusable host name") from None
+    _refuse_forbidden(host)
     try:
         port = parts.port
     except ValueError:
-        raise NetError(NetErrorCode.BLOCKED, "the address has a bad port") from None
+        raise BadlyWrittenAddressError("the address has a bad port") from None
     if port is not None and port != 443:  # the https port
         raise NetError(NetErrorCode.BLOCKED, "only the default https port is allowed")
-    try:  # an international name in its ASCII form (also refuses empty or over-long labels)
-        host = (parts.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        raise NetError(NetErrorCode.BLOCKED, "the address has an unusable host name") from None
+    if parts.scheme != "https":
+        raise BadlyWrittenAddressError("only https addresses are allowed")
+    if _NOT_IN_A_HOST.search(host):
+        raise BadlyWrittenAddressError("the host name has a space or another character no host name has")
     if not host or "." not in host:
-        raise NetError(NetErrorCode.BLOCKED, "the address needs a full public host name")
-    if is_ip_literal(host):
-        raise NetError(NetErrorCode.BLOCKED, "an address must be a name, not an IP number")
-    if host == "localhost" or host.endswith(LOCAL_SUFFIXES):
-        raise NetError(NetErrorCode.BLOCKED, "only public addresses are allowed")
+        raise BadlyWrittenAddressError("the address needs a full public host name")
     path = parts.path or "/"
     if any(ch == "\\" or ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in path + parts.query):
-        raise NetError(NetErrorCode.BLOCKED, "the address has odd characters")
+        raise BadlyWrittenAddressError("the address has odd characters")
     return f"https://{host}{path}" + (f"?{parts.query}" if parts.query else "")
+
+
+def _named_host(url: str) -> str | None:
+    """The host an address names, for the log; ``None`` unless it is written as a host: never free text."""
+    try:
+        host = urlsplit(url.strip()).hostname or ""
+    except ValueError:
+        return None
+    return host[:253] if host and not _NOT_IN_A_HOST.search(host) else None  # 253: the longest there is
 
 
 class _Text(HTMLParser):
@@ -169,10 +210,20 @@ async def read_page(
     deadline_s: float = DEADLINE_S,
 ) -> Page:
     """Read one public page as text; ``NetError`` (with our own words) if it may not or cannot be read."""
-    address = check_page_url(url)
-    host = urlsplit(address).hostname or ""
     log = get_logger("agentzaaheen.net.web_read")
     started = time.monotonic()
+    try:
+        address = check_page_url(url)
+    except NetError as exc:
+        say(
+            log,
+            "web_read_failed",
+            host=_named_host(url),
+            code=exc.net_code.value,
+            duration_ms=elapsed_ms(started),
+        )
+        raise
+    host = urlsplit(address).hostname or ""
     try:
         async with asyncio.timeout(deadline_s):
             page = await _follow(address, resolver, transport)
@@ -329,7 +380,7 @@ def _refuse(status: int) -> None:
     if status == 200:  # only a plain OK carries a page
         return
     if status in {401, 403}:
-        raise NetError(NetErrorCode.AUTH, "the page needs a login", status=status)
+        raise NetError(NetErrorCode.PAGE_CLOSED, "the site does not let us read that page", status=status)
     if status == 429:
         raise NetError(NetErrorCode.RATE_LIMITED, "the site is busy", status=status)
     if status >= 500:  # the site's own errors
@@ -337,4 +388,4 @@ def _refuse(status: int) -> None:
     raise NetError(NetErrorCode.CLIENT_ERROR, "the site refused the request", status=status)
 
 
-__all__ = ["Page", "check_page_url", "page_text", "read_page"]
+__all__ = ["BadlyWrittenAddressError", "Page", "check_page_url", "page_text", "read_page"]

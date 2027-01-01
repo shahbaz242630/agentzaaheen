@@ -76,6 +76,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardSettings, BoardSettingsRows, day_start
+from agentzaaheen.core.store.chain_reviews import MAX_POINTS
 from agentzaaheen.core.store.switches import EngagedSwitch, SwitchScope
 
 RULES_HASH_CHARS = 16  # of the reviewer's rules' SHA-256, in every Board audit entry
@@ -123,9 +124,17 @@ def board_note(chain_name: str, review: ChainReview) -> str:
     )
 
 
+def changes_needed(review: ChainReview) -> str:
+    """How many points the agent gets, in words. A full row may stand for more (``board_rounds``)."""
+    count = len(review.points)
+    if count == 1:
+        return "1 change"
+    return f"at least {count} changes" if count >= MAX_POINTS else f"{count} changes"
+
+
 def sent_back_note(chain_name: str, review: ChainReview, agent: str) -> str:
     """The board post of a result sent back, in our own words (the review's note above it says why)."""
-    changes = "1 change" if len(review.points) == 1 else f"{len(review.points)} changes"
+    changes = changes_needed(review)
     return (
         f"Sent back by the Board, round {review.round} of {MAX_SEND_BACKS}: the result of the chain "
         f"'{chain_name}' needs {changes}, so {agent} does the last step again. The points to fix are under "
@@ -185,6 +194,12 @@ class BoardLook:
     fix: FixStep | None = None  # how its last step is done again; none: nothing is ever sent back
     own: OwnVersion | None = None  # how the Board writes a single agent's result itself; none: it never does
     persons: bool = False  # always a person's to decide (spending, code, a client, something severe)
+    more: tuple[str, ...] = ()  # points that stand too, beyond the five the review's row can hold
+
+    @property
+    def points(self) -> tuple[str, ...]:
+        """Every point that stands against the result: what is checked, and what the Board's version fixes."""
+        return (*self.review.points, *self.more)
 
     @property
     def kind(self) -> BoardKind:
@@ -276,7 +291,7 @@ class BoardDecider:
         names = await (await self._data.name_source()).known_names()
         if names is None:
             return BoardCode.NO_NAME_LIST
-        texts = [[review.summary or "", *review.points], *([f.title, f.body] for f in look.findings)]
+        texts = [[review.summary or "", *look.points], *([f.title, f.body] for f in look.findings)]
         if any(leak_check(t, names).hits for t in texts):
             return BoardCode.LEAK
         return None
@@ -327,7 +342,7 @@ class BoardDecider:
         if not await fixes.start(review_id, read_outside=own.outside, at=started):
             return BoardCode.FIX_USED
         await self._data.record(self._draft(look, "board.fix_started", BoardCode.ROUNDS_USED, allowed=True))
-        made = await own.write(look.review.points)
+        made = await own.write(look.points)
         unsafe = await self._unsafe_words(made)  # first, whatever else refused it: it is kept and shown
         refused = unsafe or made.refused or await self._version_refused(look, rows, made)
         now = self._clock()
@@ -399,7 +414,7 @@ class BoardDecider:
                 "review_id": str(review.review_id),
                 "chain_run": str(review.chain_run),
                 "reviewer_verdict": None if review.verdict is None else review.verdict.value,
-                "points": len(review.points),
+                "points": len(look.points),
                 "round": review.round,
                 "why": why,  # a code: why the last step could not be done again
                 "untrusted": review.untrusted,
@@ -459,6 +474,7 @@ __all__ = [
     "BoardLook",
     "FixStep",
     "board_note",
+    "changes_needed",
     "kind_of",
     "rules_hash",
     "sent_back_note",

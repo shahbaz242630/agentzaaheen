@@ -50,7 +50,9 @@ only: never the task, the answers or the reviewer's words.
 run before the reviewer is asked and again before writing, and a ``ready``
 result with no points that passes them all is accepted as ``system:board``. One
 that needs changes may go back to the chain's last agent, twice at most; the new
-result is reviewed here again as the run's next round (the reviewer is not told).
+result is reviewed here again as the run's next round. Then the reviewer is given its points of every round
+before and the version before, and a new point counts only when it is serious
+(:mod:`~agentzaaheen.core.runner.board_rounds`).
 **A single agent's scheduled result** (0079) is read the same way, as the one step of a chain
 (:meth:`BoardReviewer.review_agent`), with one difference: Claude is asked only where the Board may decide
 (its switch, the kind, the stop switches, today's cap). Otherwise the result is kept with why
@@ -77,6 +79,14 @@ from agentzaaheen.core.policy.board_list import BoardKind
 from agentzaaheen.core.policy.data_sources import RunRecord, SourceFacts
 from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook, FixStep, rules_hash
 from agentzaaheen.core.runner.board_fix import FixAsker, OwnVersion, persons_matter, read_outside
+from agentzaaheen.core.runner.board_rounds import (
+    BLOCK_TAG,
+    LATER_RETRY,
+    Earlier,
+    RoundFault,
+    first_rules,
+    later_rules,
+)
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
 from agentzaaheen.core.runner.today_facts import BOARD_HEADING, board_part
 from agentzaaheen.core.runner.tool_loop import NOTHING_READ, PLACE_RULE
@@ -101,7 +111,6 @@ from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SEN
 BOARD_REVIEWER = "board-reviewer"  # the starter role pack holding the reviewer's rules
 MAX_REVIEWED_CHARS = 12_000  # of the last step's answers sent for review
 REVIEW_TRIES = 2  # an answer of the wrong shape is asked for once more
-_RESULT_TAG = re.compile(r"</?\s*chain_result", re.IGNORECASE)
 # The parts that are left out when the gate would refuse them.
 _NAME_HEAD = "## The project's name"
 _BRIEF_HEAD = "## The project's brief"
@@ -135,6 +144,15 @@ NOT_YET = (
     "work yet. A result that says or implies that a thing on either list works, or promises it, is at "
     "fault: at most needs_changes, and the point names the thing. It may call a planned thing planned."
 )
+USES = (
+    "What the product uses and what is connected to this app are two separate facts. 'The brief lists "
+    "it' and 'it is not connected' are both true together: never a contradiction, never a fault. 'No "
+    "payment service is connected' means 'connected to this app': it is right as it stands, also "
+    "without the service's name, and no point may ask for other words. It is a fault to say that the "
+    "product does not use a service because it is not connected, to call one connected because the "
+    "product uses it, or to give a figure of one that is not connected (its revenue, its usage) without "
+    "the reading or finding, and its date, that holds it. This asks nothing more of any other number."
+)
 ANSWER_SHAPE = (
     "## Your answer\n"
     "Answer with one JSON object and nothing else, in exactly this shape:\n"
@@ -159,6 +177,7 @@ ANSWER_SHAPE = (
     "Never ask for the numbers such a source could not give. A number the source itself gave is not unknown: "
     "'it reports 0 requests, and it is paused' is right. It is a fault to use that number as proof that all "
     "is well or that usage or demand fell, or to give it without the pause.\n"
+    f"- {USES}\n"
     "- The project's brief, when it is shown, is the owner's approved text about the product. What a result "
     "says of the product itself needs no other source where the brief supports it. A claim that goes beyond "
     f"the brief needs its source like any other. {NOT_YET}\n"
@@ -210,6 +229,7 @@ class Review:
     summary: str
     points: tuple[str, ...]
     outside: OutsideFacts = OutsideFacts.UNLINKED
+    more: tuple[str, ...] = ()  # in a later round: points that stand too, beyond those a row can hold
 
 
 class ShapeFault(StrEnum):
@@ -237,6 +257,49 @@ def read_review(text: str) -> Review | ShapeFault:
     the first ones (the most important come first). Its verdict stays what it was. One that does not say
     whether it holds outside facts, or says it in another word, counts as holding some with no link.
     """
+    found = _object(text)
+    if isinstance(found, ShapeFault):
+        return found
+    if set(found) - {_OUTSIDE_KEY} != _KEYS:
+        return ShapeFault.KEYS
+    review = _shaped(found["verdict"], found["summary"], found["points"])
+    return review if isinstance(review, ShapeFault) else _with_outside(review, found)
+
+
+def read_later(text: str, earlier: Earlier) -> Review | ShapeFault | RoundFault:
+    """The reviewer's answer in a later round, or why it does not count (:meth:`Earlier.read`)."""
+    found = _object(text)
+    if isinstance(found, ShapeFault):
+        return found
+    later = earlier.read({key: value for key, value in found.items() if key != _OUTSIDE_KEY})
+    if isinstance(later, RoundFault):
+        return later
+    say(get_logger("agentzaaheen.chains"), "board_later_round_judged", attempt=earlier.round,
+        points_settled=later.settled, points_open=later.open, points_serious=later.serious,
+        points_minor=len(later.remarks))  # fmt: skip
+    summary = _with_remarks(later.summary, later.remarks)
+    review = _shaped(later.verdict.value, summary, list(later.points))
+    if isinstance(review, ShapeFault):  # pragma: no cover  # each part was checked above
+        return review
+    more = tuple(shortened(p, MAX_POINT) for p in later.points[MAX_POINTS:])
+    return _with_outside(replace(review, more=more), found)
+
+
+def _with_remarks(summary: str, remarks: Sequence[str]) -> str:
+    """The summary, then the small remarks: each is at least begun, whatever the length of the rest."""
+    if not remarks:
+        return summary
+    head = (
+        f"{shortened(summary, MAX_SUMMARY // 2)} Small remarks ({len(remarks)}), no reason to send it back:"
+    )
+    room = MAX_SUMMARY - len(head)
+    if sum(len(r) + 1 for r in remarks) > room:
+        remarks = [shortened(r, room // len(remarks) - 1) for r in remarks]
+    return " ".join([head, *remarks])
+
+
+def _object(text: str) -> dict[str, object] | ShapeFault:
+    """The one JSON object an answer is, or what is wrong with it."""
     raw = text.strip()
     fenced = _FENCE.match(raw)
     if fenced is not None:  # a single code fence around it is the only wrapping allowed
@@ -245,11 +308,10 @@ def read_review(text: str) -> Review | ShapeFault:
         found = json.loads(raw)
     except (ValueError, RecursionError):  # RecursionError: an answer nested thousands deep
         return ShapeFault.NOT_JSON
-    if not isinstance(found, dict) or set(found) - {_OUTSIDE_KEY} != _KEYS:
-        return ShapeFault.KEYS
-    review = _shaped(found["verdict"], found["summary"], found["points"])
-    if isinstance(review, ShapeFault):
-        return review
+    return found if isinstance(found, dict) else ShapeFault.KEYS
+
+
+def _with_outside(review: Review, found: Mapping[str, object]) -> Review:
     said = found.get(_OUTSIDE_KEY)  # not said, or said in another word: the strictest reading
     outside = next((o for o in OutsideFacts if o.value == said), OutsideFacts.UNLINKED)
     return replace(review, outside=outside)
@@ -392,7 +454,7 @@ def reviewed_parts(
         if steps > 1
         else ""
     )
-    shown = _RESULT_TAG.sub("[tag removed]", "\n\n".join(answers))[:MAX_REVIEWED_CHARS] or "(no answers)"
+    shown = BLOCK_TAG.sub("[tag removed]", "\n\n".join(answers))[:MAX_REVIEWED_CHARS] or "(no answers)"
     data_class = max_data_class(DataClass.INTERNAL, *(f.data_class for f in findings))
     facts = _facts(sources, findings)
     wrote = f"Step {steps} of {steps}, the chain's last step," if steps > 1 else "One agent, working alone,"
@@ -410,6 +472,11 @@ def reviewed_parts(
             data_class,
         ),
     ]
+
+
+def _after_points(parts: list[PromptPart], earlier: Earlier | None) -> list[PromptPart]:
+    """In a later round, the Board's own points and the version before go just before the result."""
+    return parts if earlier is None else [*parts[:-1], earlier.part(), parts[-1]]
 
 
 def _name_part(project: str) -> list[PromptPart]:
@@ -431,7 +498,7 @@ def _brief_parts(brief: str | ProjectBrief) -> list[PromptPart]:
 
     The lists are a part of their own: they are not the owner's words, so they never count as a brief.
     """
-    words, planned, unclear = (_RESULT_TAG.sub("[tag removed]", text) for text in brief_parts(brief))
+    words, planned, unclear = (BLOCK_TAG.sub("[tag removed]", text) for text in brief_parts(brief))
     parts = []
     if words:
         parts.append(_words_part(words))
@@ -605,9 +672,13 @@ class BoardReviewer:
             tainted = tainted or await self._data.run_customer_side(workspace.workspace_id, run_id)
         customer_side = tainted or run_id is None
         before = None if self._board is None else await self._board.before(workspace)
-        parts = reviewed_parts(chain, findings, sources, brief, workspace.name)
+        earlier = await self._earlier(workspace, chain_run, round_no)
+        customer_side = customer_side or (earlier is not None and earlier.customer_side)
+        parts = _after_points(reviewed_parts(chain, findings, sources, brief, workspace.name), earlier)
         parts = await self._with_facts(workspace, task, parts)
-        asked = await self._asked(chain, findings, parts, customer_side=customer_side, sources=sources)
+        asked = await self._asked(
+            chain, findings, parts, customer_side=customer_side, sources=sources, earlier=earlier
+        )
         review = ChainReview(
             uuid4(),
             chain.chain_id,
@@ -629,7 +700,9 @@ class BoardReviewer:
         await self._audit(workspace, review, findings=len(findings))
         if self._board is None:
             return review
-        look = BoardLook(workspace, review, findings, customer_side, rules_hash(self._rules), fix)
+        rules = rules_hash(self._system(earlier))
+        more = () if asked.review is None else asked.review.more
+        look = BoardLook(workspace, review, findings, customer_side, rules, fix, more=more)
         return await self._decided(self._board, look, before)
 
     async def _with_facts(
@@ -670,11 +743,16 @@ class BoardReviewer:
         kind = BoardKind.AGENT_RESULT
         before = BoardCode.OFF if self._board is None else await self._board.before(workspace, kind)
         chain = done.as_chain(self._clock())
+        earlier = await self._earlier(workspace, done.first_task, done.round)
+        customer_side = customer_side or (earlier is not None and earlier.customer_side)
         parts = reviewed_parts(chain, findings, done.sources, done.brief, workspace.name)
         this = next((t for t in tries if t.task_id == done.task_id), None)
         parts = await self._with_facts(workspace, this, parts)
+        parts = _after_points(parts, earlier)
         asked = (
-            await self._asked(chain, findings, parts, customer_side=customer_side, sources=done.sources)
+            await self._asked(
+                chain, findings, parts, customer_side=customer_side, sources=done.sources, earlier=earlier
+            )
             if before is None
             else _Asked(None, _WAITS.get(before, _WAITS[BoardCode.OFF]))
         )
@@ -708,15 +786,41 @@ class BoardReviewer:
                 facts=_facts(done.sources, findings),
             )  # fmt: skip
         persons = persons_matter(done.task, every, proposed=await tasks.proposed(run_ids))
-        look = BoardLook(
-            workspace, review, findings, customer_side, rules_hash(self._rules), fix, own, persons
-        )
+        more = () if asked.review is None else asked.review.more
+        rules = rules_hash(self._system(earlier))
+        look = BoardLook(workspace, review, findings, customer_side, rules, fix, own, persons, more)
         decided = await self._decided(self._board, look, before)
         if own is None:
             return AgentReviewed(decided)
         return AgentReviewed(decided, await self._board.own_version(workspace.workspace_id, review.review_id))
 
-    async def _asked(
+    async def _earlier(self, workspace: WorkspaceRow, run: UUID, round_no: int) -> Earlier | None:
+        """What the Board said in the rounds before, and the version before; ``None`` in the first round.
+
+        A later round with no point before it (the database lets none be) is judged as a first one is: the
+        stricter way.
+        """
+        if round_no == 1:
+            return None
+        reviews = await self._data.chain_reviews(workspace.workspace_id)
+        rounds = (await reviews.rounds([run])).get(run, [])
+        last = next((r for r in rounds if r.round == round_no - 1), None)
+        tasks = await self._data.agent_tasks(workspace.workspace_id)
+        task = None if last is None else await tasks.get(last.last_task)
+        if task is None or task.run_id is None:
+            return Earlier.of(rounds, round_no, (), customer_side=False)
+        runs = await self._data.runs_by_id(workspace.workspace_id, [task.run_id])
+        customer_side = await self._data.run_customer_side(workspace.workspace_id, task.run_id)
+        before = [f for r in runs for f in r.findings]
+        return Earlier.of(rounds, round_no, before, customer_side=customer_side)
+
+    def _system(self, earlier: Earlier | None) -> str | None:
+        """The reviewer's rules for this round."""
+        if self._rules is None:
+            return None
+        return first_rules(self._rules) if earlier is None else later_rules(self._rules)
+
+    async def _asked(  # noqa: PLR0913  # what is judged, what the project has, and what was said before
         self,
         chain: AgentChain,
         findings: Sequence[Finding],
@@ -724,17 +828,20 @@ class BoardReviewer:
         *,
         customer_side: bool,
         sources: SourceFacts | None,
+        earlier: Earlier | None = None,
     ) -> _Asked:
         if customer_side:  # never to a cloud model; the reviewer is one
             return _Asked(None, ReviewSkip.CUSTOMER_DATA)
-        asker = None if self._rules is None else await self._model()
-        if asker is None or self._rules is None:
+        rules = self._system(earlier)
+        asker = None if rules is None else await self._model()
+        if asker is None or rules is None:
             return _Asked(None, ReviewSkip.NO_MODEL)
         model: str | None = None
         cost = 0
         for attempt in range(REVIEW_TRIES):
             try:
-                reply, parts = await self._sent(asker, self._rules, parts, again=attempt > 0)
+                more = "" if attempt == 0 else RETRY_WORDS if earlier is None else LATER_RETRY
+                reply, parts = await self._sent(asker, rules, parts, retry=more)
             except ReviewRefused as refused:
                 return _Asked(None, refused.code, model, cost)
             except StoreError:
@@ -743,8 +850,10 @@ class BoardReviewer:
                 say(self._log, "board_review_crashed", kind=type(exc).__name__)
                 return _Asked(None, ReviewSkip.UNREACHABLE, model, cost)
             model, cost = reply.model, cost + reply.cost_micro
-            found = ShapeFault.DECLINED if reply.declined else read_review(reply.text)
-            if isinstance(found, ShapeFault):
+            found: Review | ShapeFault | RoundFault = ShapeFault.DECLINED
+            if not reply.declined:
+                found = read_review(reply.text) if earlier is None else read_later(reply.text, earlier)
+            if isinstance(found, ShapeFault | RoundFault):
                 fault = ShapeFault.CUT_OFF if reply.cut_off and not reply.declined else found
                 say(self._log, "board_review_bad_shape", reason=fault.value, attempt=attempt + 1,
                     chars=len(reply.text))  # fmt: skip
@@ -758,14 +867,14 @@ class BoardReviewer:
         return _Asked(None, ReviewSkip.BAD_ANSWER, model, cost)
 
     async def _sent(
-        self, asker: ReviewAsker, rules: str, parts: list[PromptPart], *, again: bool
+        self, asker: ReviewAsker, rules: str, parts: list[PromptPart], *, retry: str
     ) -> tuple[ReviewReply, list[PromptPart]]:
         """The model's answer, and the parts it got: if refused, less the facts, lists, brief, then the name.
 
         A fact's words, a list, a brief or a name that is also a customer's must not cost every result of its
         project the review. Nothing was sent then, and the gate looks at the rest as strictly.
         """
-        more = [PromptPart(RETRY_WORDS, DataClass.INTERNAL)] if again else []
+        more = [PromptPart(retry, DataClass.INTERNAL)] if retry else []
         for head in (BOARD_HEADING, _LISTS_HEAD, _BRIEF_HEAD, _NAME_HEAD):
             rest = [p for p in parts if not p.text.startswith(head)]
             if len(rest) == len(parts):

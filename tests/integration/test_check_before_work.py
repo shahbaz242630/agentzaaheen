@@ -43,6 +43,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
 )
 from agentzaaheen.core.store.board_settings import BoardChange, BoardSettings, BoardSettingsRows
+from tests.fixtures.later_rounds import in_round
 from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
@@ -153,7 +154,7 @@ class Claude:
         texts = [p.text for p in parts]
         self.names = [t for t in texts if t.startswith("## The project's name")]
         self.shown.append([t for t in texts if t not in self.names])
-        return ReviewReply(self.answers.pop(0), MODEL, 2_000)
+        return ReviewReply(in_round(self.answers.pop(0), parts), MODEL, 2_000)
 
     async def write(self, _system: str, _parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
         raise AssertionError("the Board never had to finish it")
@@ -287,7 +288,7 @@ def test_a_task_a_person_gave_always_runs_and_leaves_the_note_said(
         await n.asking.wait()
         newest = (await n.tasks())[0]
         assert (newest.asked_by, newest.state, newest.outcome) == (ME, TaskState.FINISHED, "ok")
-        assert "(revenue.read): NOT SET UP in this project" in model.seen[0][0]["content"]
+        assert "(revenue.read): NOT SET UP in this app for this project" in model.seen[0][0]["content"]
         assert await n.night() == NOT_CONNECTED  # a person's task in between does not make it say it again
         assert claude.shown == []
 
@@ -304,7 +305,8 @@ def test_a_card_that_names_no_need_runs_as_before_and_an_honest_gap_is_accepted(
         n = await nights(r, "plain", Project(), model, claude := Claude(READY))
         assert await n.night() == "ask.started"
         (shown,) = claude.shown
-        assert "(revenue.read): NOT SET UP in this project" in shown[1]
+        assert "(revenue.read): NOT SET UP in this app for this project" in shown[1]
+        assert "NOT connected, so nothing new comes in from them: " in shown[1]  # by name, too
         assert "<chain_result" not in shown[1]
         review = await _review(n)
         assert (review.verdict.value, review.decision) == ("ready", ResultDecision.ACCEPTED)

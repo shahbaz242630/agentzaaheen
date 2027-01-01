@@ -33,7 +33,7 @@ from agentzaaheen.core.api.live import unplaced_text
 from agentzaaheen.core.metrics import freshness
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
-from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState, linked
 from agentzaaheen.core.sdk import (
     CheckStatus,
     ExpiryCheck,
@@ -43,6 +43,7 @@ from agentzaaheen.core.sdk import (
     UptimeReport,
     explain,
     get_logger,
+    only_known,
     say,
 )
 from agentzaaheen.core.store import StoreError, WorkspaceRow
@@ -216,16 +217,16 @@ class WatchReads:
         workspace = self._workspace_of(workspace_id)
         if workspace is None:
             return RunTools()
+        stands = {name: _stand(await self._parts(name, workspace)) for name in MONITORING_TOOLS}
         return RunTools(
             runs={name: self._run(name, workspace) for name in MONITORING_TOOLS},
-            stands={name: _stand(await self._parts(name, workspace)) for name in MONITORING_TOOLS},
+            stands=stands,
+            linked={"Healthchecks": linked(stands[HEALTHCHECKS_READ])},  # the others are no outside service
         )
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
-            if args:
-                say(self._log, "connector_tool_bad_args", tool=tool, project=workspace.slug)
-                return f"Not read: {tool} takes no arguments, only {{}}. It always reads this project."
+            only_known(args, (), f"{tool} takes no arguments, only {{}}. It always reads this project.")
             return await self.answer(tool, workspace)
 
         return run

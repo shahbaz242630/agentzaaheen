@@ -669,12 +669,6 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "never that nothing is connected.",
         explains="code",
     ),
-    "connector_tool_bad_args": LogEvent(
-        "info",
-        what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
-        why="Tool arguments are checked strictly (whole numbers, plain paths, known keys only); the agent "
-        "was told in plain words what the tool takes, so it can ask again.",
-    ),
     "connector_tool_history": LogEvent(
         "info",
         what="An agent read {project}'s day-by-day numbers with {tool}: {count} daily summaries.",
@@ -748,6 +742,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="An agent's call to {tool} was refused ({reason}).",
         why="The gate (or the door before it) found a rule the call breaks; the same is in the audit log.",
+    ),
+    "tool_call_wrong_request": LogEvent(
+        "info",
+        what="An agent's call to {tool} in run {run_id} was not made, its request was wrong ({code}). "
+        "Arguments sent: {count}. Characters sent: {chars}. Most allowed: {limit}.",
+        explains="code",
+    ),
+    "tool_calls_keep_going_wrong": LogEvent(
+        "warning",
+        what="An agent's run {run_id} has now made {count} wrong tool calls, the last to {tool}.",
+        why="The arguments of {count} calls in this run broke a rule of their tool, so they were not made.",
+        next="Read this run's tool_call_wrong_request lines for the rules it broke and report them to "
+        "Claude: the tool's description or the agent's instructions may mislead it.",
     ),
     "agent_tools_cannot_run": LogEvent(
         "warning",
@@ -973,7 +980,17 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The Board reviewer's answer on try {attempt} was not a review: {reason} ({chars} characters).",
         why="Only the exact JSON shape counts, so nothing is guessed from an answer; one that is only too "
         "long is shortened instead.",
-        next="It is asked once more. If it repeats with 'cut_off', the reviewer's output cap is too small.",
+        next="It is asked once more, then a person decides. If it repeats with 'cut_off', the reviewer's "
+        "output cap is too small; with 'contradicts', its verdict did not follow from its own points.",
+    ),
+    "board_later_round_judged": LogEvent(
+        "info",
+        what="The Board looked at a changed result (round {attempt}): of its earlier points "
+        "{points_settled} are settled and {points_open} still open; {points_serious} new serious point(s), "
+        "{points_minor} small remark(s).",
+        why="In a later round the Board checks its own earlier points first. A new point counts only when it "
+        "is serious; a small remark never sends a result back.",
+        next="Nothing to do; the next lines say what the Board decided.",
     ),
     "board_review_without_brief": LogEvent(
         "info",

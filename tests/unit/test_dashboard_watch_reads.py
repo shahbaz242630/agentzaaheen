@@ -32,6 +32,7 @@ from agentzaaheen.core.sdk import (
     TargetStanding,
     ToolLevel,
     UptimeReport,
+    WrongRequestError,
 )
 from agentzaaheen.core.store import AgentRow, StoreError, StoreErrorCode, WorkspaceRow
 from tools.dashboard import _held_by, _workspace_tools, agent_tools
@@ -182,8 +183,9 @@ def test_no_project_reads_anothers_data_and_no_argument_can_name_one() -> None:
         assert "stranger" not in ours + theirs + nobody
         assert "acme" not in nobody
         assert "bolt" not in nobody
-        refused = world.ask(BOLT, tool, {"project": "acme"})
-        assert refused.startswith(f"Not read: {tool} takes no arguments")
+        with pytest.raises(WrongRequestError, match=f"{tool} takes no arguments") as caught:
+            world.ask(BOLT, tool, {"acme": "acme"})
+        assert "acme" not in caught.value.advice
 
 
 @pytest.mark.parametrize("tool", sorted(MONITORING_TOOLS))

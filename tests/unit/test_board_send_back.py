@@ -53,6 +53,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardSettings
 from agentzaaheen.core.store.switches import EngagedSwitch, SwitchScope
+from tests.fixtures.later_rounds import asked_about
 from tests.unit.test_board_decide import MODEL, NAMES, NOW, BoardData, kept
 from tests.unit.test_chain_review import CHAIN, PACK, RUN, SPACE, A, B, Board, Claude, finding
 from tests.unit.test_log_door_lines import lines
@@ -269,8 +270,9 @@ def test_needs_changes_does_the_last_step_again_with_the_points_and_a_ready_one_
     assert world.queued() == []
     finished = [n.body for n in world.board.notes if n.step is WorkStep.CHAIN_FINISHED]
     assert finished[-1] == "The chain 'Morning news' finished its last step again (round 1 of fixes)."
-    # The reviewer is never told it is another round: it judges each result as new.
-    assert claude.asked[0][1][0].text == claude.asked[1][1][0].text
+    # Only the later round shows the reviewer its own points (tests/unit/test_board_rounds.py).
+    first, later = (asked_about(parts) for _, parts in claude.asked)
+    assert (first, later) == ([], ["Cite page two."])
 
 
 def test_after_two_rounds_a_person_decides_and_sees_every_round() -> None:
@@ -598,3 +600,5 @@ def test_the_note_counts_the_changes() -> None:
     two = replace(kept(ReviewVerdict.NEEDS_CHANGES, ("a", "b")), round=2)
     assert sent_back_note("X", two, "Writer").startswith("Sent back by the Board, round 2 of 2: ")
     assert "needs 2 changes" in sent_back_note("X", two, "Writer")
+    full = replace(two, points=("a", "b", "c", "d", "e"))  # five are kept; more may stand
+    assert "needs at least 5 changes" in sent_back_note("X", full, "Writer")

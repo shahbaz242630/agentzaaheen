@@ -28,7 +28,7 @@ from agentzaaheen.core.api.email_reads import (
 from agentzaaheen.core.policy import Target
 from agentzaaheen.core.policy.agent_mcp_tools import DraftPlan
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_DRAFT_SPEC, EMAIL_THREAD
-from agentzaaheen.core.sdk import DataClass, SourceError, ToolLevel, Trust
+from agentzaaheen.core.sdk import DataClass, SourceError, ToolLevel, Trust, WrongRequestError
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.store.email_triage import StoredEmail
 
@@ -199,7 +199,8 @@ def test_a_draft_answers_only_a_stored_email_of_this_workspace_and_freezes_its_s
     assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, other) is False
     assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, Target(kind="ticket", ref=str(first.id))) is False
     assert tools.args[EMAIL_DRAFT]({"body": "Thanks, we will look."}) is None
-    assert tools.args[EMAIL_DRAFT]({"body": "x", "to": "someone@example.com"}) == "email.bad_draft_shape"
+    with pytest.raises(WrongRequestError, match="Send only email and body"):
+        tools.args[EMAIL_DRAFT]({"body": "x", "to": "someone@example.com"})
     plan = tools.drafters[EMAIL_DRAFT]({"body": "Thanks."}, mine)
     assert plan == DraftPlan(
         payload={"body": "Thanks.", "to": "customer@example.com"}, recipient="customer@example.com"
