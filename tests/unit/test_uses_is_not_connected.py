@@ -289,7 +289,7 @@ def test_both_of_the_reviewers_texts_give_the_rule_and_stay_strict() -> None:
     for fault in (
         "does not use a service because it is not connected",
         "call one connected because the product uses it",
-        "unless the result says which reading or finding, and from what date, holds them",
+        "without the reading or finding, and its date, that holds it",
     ):
         assert fault in USES.partition("It is a fault to ")[2]
     assert "a claim or figure that nothing it read supports" in ANSWER_SHAPE

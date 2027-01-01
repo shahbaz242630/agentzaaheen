@@ -134,12 +134,13 @@ NOT_YET = (
     "fault: at most needs_changes, and the point names the thing. It may call a planned thing planned."
 )
 USES = (
-    "What the product uses and what is connected to this app are two separate facts. 'The brief lists it' "
-    "and 'it is not connected' are both true together: never a contradiction, never a fault. Read 'no "
-    "payment service is connected' as 'connected to this app'. It is a fault to say that the product does "
-    "not use a service because it is not connected, to call one connected because the product uses it, or "
-    "to give numbers of one that is not connected, unless the result says which reading or finding, and "
-    "from what date, holds them."
+    "What the product uses and what is connected to this app are two separate facts. 'The brief lists "
+    "it' and 'it is not connected' are both true together: never a contradiction, never a fault. 'No "
+    "payment service is connected' means 'connected to this app': it is right as it stands, also "
+    "without the service's name, and no point may ask for other words. It is a fault to say that the "
+    "product does not use a service because it is not connected, to call one connected because the "
+    "product uses it, or to give a figure of one that is not connected (its revenue, its usage) without "
+    "the reading or finding, and its date, that holds it. This asks nothing more of any other number."
 )
 ANSWER_SHAPE = (
     "## Your answer\n"
