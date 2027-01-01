@@ -154,7 +154,7 @@ def test_bad_arguments_send_and_record_nothing(
         return await _left(r)
 
     assert rig(test_db, library, use) == []
-    assert "door.failed.source.refused" in model.seen[1][-1]["content"]
+    assert "door.failed.args.wrong_type" in model.seen[1][-1]["content"]
 
 
 def test_a_workspace_tool_that_fails_leaves_the_run_working_without_it(

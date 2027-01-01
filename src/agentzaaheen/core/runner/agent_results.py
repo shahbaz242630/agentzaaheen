@@ -34,7 +34,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
-from agentzaaheen.core.runner.board_decide import FixStep
+from agentzaaheen.core.runner.board_decide import FixStep, changes_needed
 from agentzaaheen.core.runner.board_rounds import to_fix
 from agentzaaheen.core.runner.chain_review import (
     VERDICT_WORDS,
@@ -110,7 +110,7 @@ def well_done_note(name: str, review: ChainReview) -> str:
 
 def sent_back_agent_note(name: str, review: ChainReview) -> str:
     """The Board sent it back, in our own words (the review's note above it says why)."""
-    changes = "1 change" if len(review.points) == 1 else f"{len(review.points)} changes"
+    changes = changes_needed(review)
     return (
         f"Sent back by the Board, round {review.round} of {MAX_SEND_BACKS}: {name}'s result needs {changes}, "
         f"so {name} does the task again. The points to fix are under Results on the Proposals tab."

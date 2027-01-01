@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import asyncpg
+import pytest
 
 from agentzaaheen.core.llm_gateway import FixedNames
 from agentzaaheen.core.net.model import SearchResult
@@ -20,6 +21,7 @@ from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.store import AuditRows
 from tests.integration.conftest import ScratchDb
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_dashboard_ask import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
@@ -89,6 +91,55 @@ def test_after_reading_a_folder_the_gate_refuses_web_read(
     (finding,) = rig(test_db, library, use)
     assert "gate.split_run_required" in model.seen[2][-1]["content"]
     assert finding["data_class"] == "customer-pii"
+
+
+LONG = "orchid " * 40  # 279 characters once the last space is gone
+
+
+def test_a_search_that_is_too_long_is_told_the_rule_and_works_on_the_next_try(
+    test_db: ScratchDb, library: RoleLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 31 Dec 2026: nine searches in a row were refused here, and nobody was told which rule they broke.
+    asked: list[str] = []
+
+    async def searcher(words: str) -> list[SearchResult]:
+        asked.append(words)
+        return await _results(words)
+
+    too_long = f'```tool\nname: web.search\nargs: {{"q": "{LONG}"}}\n```'
+    model = ScriptedModel([too_long, SEARCH, READ, answer(PAGE, "Cachet [1].")])
+
+    async def use(r: Rig) -> list[tuple[str, str]]:
+        agent = await r.agent("research", switched_on=True)
+        runner = Runner(
+            r.db,
+            TENANT,
+            AgentControl(r.db, TENANT, r.library, r.clock),
+            web_tools(search=True),
+            r.clock,
+            model=model,
+            names=FixedNames(NAMES),
+            tool_runs=web_runs(_page, searcher),
+        )
+        report = await runner.run(EVA, agent, ToolLoopWork("research", "Find status pages."))
+        assert report.code is None
+        rows = await AuditRows(r.db.scoped(TENANT)).all_rows()
+        return [(row.reason_code, str(row.details)) for row in rows if row.action == "tool.call"]
+
+    audited = rig(test_db, library, use)
+    told = model.seen[1][-1]["content"]
+    assert "door.failed.args.too_long" in told
+    assert "you sent 279 characters and at most 200 are allowed" in told
+    assert "call the tool again" in told
+    assert "Do not try it again" not in told
+    assert asked == ["open source status page"]  # the long one never left
+    out = capsys.readouterr()
+    (line,) = [x for x in (out.out + out.err).splitlines() if "tool_call_wrong_request" in x]
+    said = json.loads(line)
+    assert (said["code"], said["count"], said["chars"], said["limit"]) == ("args.too_long", 1, 279, 200)
+    assert "orchid" not in line
+    assert [code for code, _ in audited] == ["gate.allowed"] * 3  # as for any call that failed after the gate
+    assert "orchid" not in str(audited)
 
 
 SEARCH = '```tool\nname: web.search\nargs: {"q": "open source status page"}\n```'

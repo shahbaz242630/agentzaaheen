@@ -29,7 +29,7 @@ from agentzaaheen.core.api.views import (
 )
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy import RunTools
-from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust
+from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust, WrongRequestError
 from agentzaaheen.core.store import WorkspaceRow
 
 NOW = datetime(2026, 12, 5, 6, 0, tzinfo=UTC)
@@ -168,11 +168,11 @@ def test_an_unknown_argument_reads_nothing_so_no_other_project_can_be_named(
     tool: str, args: dict[str, object]
 ) -> None:
     found = asyncio.run(reads(github_card(), paddle_card(sample=False)).tools_for(EVA))
-    text = call(found, tool, args)
-    assert text.startswith("Not read: unknown argument")
-    assert "Args:" in text  # what it takes, in plain words
-    assert "Open issues" not in text
-    assert "4242" not in text
+    with pytest.raises(WrongRequestError) as caught:
+        call(found, tool, args)
+    assert caught.value.advice.startswith("Not read: 1 argument(s) this tool does not know")
+    assert "Args:" in caught.value.advice  # what it takes, in plain words
+    assert "other/repo" not in caught.value.advice
 
 
 def test_only_runs_are_offered_never_specs_or_targets() -> None:

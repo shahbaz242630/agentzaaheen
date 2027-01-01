@@ -26,7 +26,7 @@ from agentzaaheen.core.api.connector_reads import (
 from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
 from agentzaaheen.core.api.views import Count, Health, Metric, Money, Percent, Value
 from agentzaaheen.core.net import NetError, NetErrorCode
-from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError
+from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError, WrongRequestError
 from agentzaaheen.core.sdk.code_review import (
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
@@ -200,18 +200,26 @@ def test_github_read_takes_a_pull_request_or_a_path(args: dict[str, object], ask
         ({"path": "/etc/passwd"}, "with no .."),
         ({"path": 3}, "with no .."),
         ({"path": "a" * 401}, "with no .."),
-        ({"path": "config/.env"}, "may hold secrets"),
-        ({"path": "keys/deploy.pem"}, "may hold secrets"),
         ({"path": "a.py", "ref": "../main"}, "ref must be"),
         ({"path": "a.py", "ref": 7}, "ref must be"),
-        ({"pr": 1, "owner": "x"}, "unknown argument owner"),
+        ({"pr": 1, "owner": "x"}, "1 argument(s) this tool does not know"),
     ],
 )
 def test_github_read_refuses_anything_odd_in_plain_words(args: dict[str, object], why: str) -> None:
-    said = github_ask(args)
-    assert isinstance(said, str)
-    assert said.startswith("Not read: ")
-    assert why in said
+    with pytest.raises(WrongRequestError) as caught:
+        github_ask(args)
+    assert caught.value.advice.startswith("Not read: ")
+    assert why in caught.value.advice
+    assert "Args:" in caught.value.advice
+    assert "owner" not in caught.value.advice  # the model's own word is never said back
+
+
+@pytest.mark.parametrize("path", ["config/.env", "keys/deploy.pem"])
+def test_a_file_that_may_hold_secrets_is_refused_with_no_help_to_ask_again(path: str) -> None:
+    with pytest.raises(SourceError) as caught:
+        github_ask({"path": path})
+    assert caught.value.reason_code == "github.private_file"
+    assert not isinstance(caught.value, WrongRequestError)
 
 
 @pytest.mark.parametrize(
@@ -224,9 +232,8 @@ def test_the_number_tools_take_since(args: dict[str, object], asked: object) -> 
 
 @pytest.mark.parametrize("args", [{"since": "1y"}, {"since": 7}, {"days": 7}, {"since": "7d", "x": 1}])
 def test_the_number_tools_refuse_anything_else(args: dict[str, object]) -> None:
-    said = history_days(SUPABASE_READ, args)
-    assert isinstance(said, str)
-    assert said.startswith("Not read: ")
+    with pytest.raises(WrongRequestError, match="Not read: "):
+        history_days(SUPABASE_READ, args)
 
 
 def test_every_tool_says_which_arguments_it_takes() -> None:
@@ -341,7 +348,9 @@ def test_without_a_code_reader_only_the_card_works() -> None:
 
 def test_a_bad_argument_never_reaches_github() -> None:
     code = Code()
-    assert run(tools(code=code), GITHUB_READ, {"path": ".env"}).startswith("Not read:")
+    for path in (".env", "../x"):
+        with pytest.raises(SourceError):
+            run(tools(code=code), GITHUB_READ, {"path": path})
     assert code.asked == []
 
 

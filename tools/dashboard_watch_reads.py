@@ -43,6 +43,7 @@ from agentzaaheen.core.sdk import (
     UptimeReport,
     explain,
     get_logger,
+    only_known,
     say,
 )
 from agentzaaheen.core.store import StoreError, WorkspaceRow
@@ -225,9 +226,7 @@ class WatchReads:
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
-            if args:
-                say(self._log, "connector_tool_bad_args", tool=tool, project=workspace.slug)
-                return f"Not read: {tool} takes no arguments, only {{}}. It always reads this project."
+            only_known(args, (), f"{tool} takes no arguments, only {{}}. It always reads this project.")
             return await self.answer(tool, workspace)
 
         return run

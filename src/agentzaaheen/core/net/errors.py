@@ -18,6 +18,7 @@ class NetErrorCode(StrEnum):
     TIMEOUT = "net.timeout"
     UNAVAILABLE = "net.unavailable"
     AUTH = "net.auth"
+    PAGE_CLOSED = "net.page_closed"  # a public web page that will not show itself to us: no key is involved
     RATE_LIMITED = "net.rate_limited"
     SERVER_ERROR = "net.server_error"
     CLIENT_ERROR = "net.client_error"
@@ -30,6 +31,7 @@ _AS_SOURCE: dict[NetErrorCode, SourceErrorCode] = {
     NetErrorCode.TIMEOUT: SourceErrorCode.UNAVAILABLE,
     NetErrorCode.UNAVAILABLE: SourceErrorCode.UNAVAILABLE,
     NetErrorCode.AUTH: SourceErrorCode.AUTH,
+    NetErrorCode.PAGE_CLOSED: SourceErrorCode.REFUSED,
     NetErrorCode.RATE_LIMITED: SourceErrorCode.RATE_LIMITED,
     NetErrorCode.SERVER_ERROR: SourceErrorCode.UNAVAILABLE,
     NetErrorCode.CLIENT_ERROR: SourceErrorCode.REFUSED,

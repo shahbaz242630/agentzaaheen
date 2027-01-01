@@ -154,7 +154,7 @@ def test_the_tool_takes_only_words_and_answers_numbered_results_with_addresses()
     assert answer == "[1] Cachet\nAddress: https://cachethq.io/\nStatus page."
     assert results_answer([]) == "No results."
     for bad in ({}, {"q": 3}, {"q": "x", "page": 2}, {"q": ""}, {"q": "x" * 201}):
-        with pytest.raises(SourceError, match="give only q"):
+        with pytest.raises(SourceError, match="Send only q"):
             asyncio.run(_called(tool, bad))
 
 

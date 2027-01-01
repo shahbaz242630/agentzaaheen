@@ -12,8 +12,11 @@ place of a run we already have for every workspace.
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -23,10 +26,13 @@ from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
 from agentzaaheen.core.api.summary import SourceFact
 from agentzaaheen.core.api.views import Metric, Money
 from agentzaaheen.core.llm_gateway import FixedNames
+from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.net.web_read import Page
 from agentzaaheen.core.policy import AgentControl, RunTools, Target
+from agentzaaheen.core.policy.data_sources import RunRecord
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
+from agentzaaheen.core.runner.chain_review import capped
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
 from agentzaaheen.core.sdk.revenue import PaymentService
 from agentzaaheen.core.store import Connections, Database, WorkspaceRow
@@ -36,6 +42,7 @@ from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
 from tests.integration.test_tool_loop import ScriptedModel, answer
 from tests.unit.test_connector_reads import Cards, github_card, paddle_card
 from tests.unit.test_connector_reads_more import Kept, _row, _summary
+from tests.unit.test_run_record import FINE, made
 from tools.dashboard_connections import connection_statuses
 from tools.dashboard_web import web_runs, web_tools
 
@@ -76,6 +83,7 @@ def library(tmp_path: Path) -> RoleLibrary:
     _card(tmp_path, "developer", "github.read, web.read")
     _card(tmp_path, "revenue", "revenue.read")
     _card(tmp_path, "older", "paddle.read")
+    _card(tmp_path, "backend", "paddle.read, supabase.read")
     _card(tmp_path, "research", "web.read, web.search")
     return load_roles(tmp_path)
 
@@ -133,6 +141,90 @@ def test_a_role_whose_card_names_github_read_reads_its_own_projects_code_card(
     assert finding["data_class"] == "internal"
     assert "rests on what github.read answered in this run" in finding["body"]
     assert "tool:github.read" in str(finding["evidence"])
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_a_wrong_call_reads_nothing_so_no_claim_or_link_rests_on_it(
+    test_db: ScratchDb, library: RoleLibrary, scheduled: bool
+) -> None:
+    made_up = "https://made-up.example/status"
+    wrong = f'```tool\nname: github.read\nargs: {{"{made_up}": 1}}\n```'
+    claim = answer(made_up, "All operational [1].")
+    plain = answer("none", "All operational.")
+    # The made-up link is refused as a source; then the claim stands alone, with no source.
+    model = ScriptedModel([wrong, claim, plain, plain])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("developer", switched_on=True)
+        work = ToolLoopWork("developer", "How is the code?", only_new=scheduled)
+        report = await _runner(r, model, _connectors().tools_for).run(EVA, agent, work)
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    told = model.seen[1][-1]["content"]
+    assert "door.failed.args." in told
+    assert "call the tool again" in told
+    assert made_up not in told
+    assert len(model.seen) == (4 if scheduled else 3)  # the link was sent back
+    if scheduled:  # and a run on a schedule that used no tool is told to look first
+        assert "You have not used any tool in this run" in model.seen[3][-1]["content"]
+    assert "tool:github.read" not in str(finding["evidence"])
+    assert made_up not in str(finding["evidence"])
+    assert "It used none of its tools in this run" in finding["body"]
+    assert "rests on no source" in finding["body"]
+
+
+WRONG_PADDLE = '```tool\nname: paddle.read\nargs: {"since": "1y"}\n```'
+
+
+def _marks(finding: asyncpg.Record) -> list[str]:
+    kept = finding["evidence"]
+    found = json.loads(kept) if isinstance(kept, str) else kept
+    return [e["metric_id"] for e in found if e.get("metric_id")]
+
+
+def test_a_wrong_call_never_hides_that_every_tool_it_tried_was_down(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    supabase = "```tool\nname: supabase.read\nargs: {}\n```"
+    honest = answer("none", "The backend could not be read: it did not answer in time.")
+    model = ScriptedModel([WRONG_PADDLE, supabase, honest])
+
+    async def slow(_args: object, _target: Target | None) -> str:
+        raise NetError(NetErrorCode.TIMEOUT, "slow")
+
+    async def tools(workspace_id: UUID) -> RunTools:
+        found = await _connectors().tools_for(workspace_id)
+        return replace(found, runs={**found.runs, "supabase.read": slow})
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("backend", switched_on=True)
+        report = await _runner(r, model, tools).run(EVA, agent, ToolLoopWork("backend", "How is it?"))
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    assert "door.failed.args.bad_value" in model.seen[1][-1]["content"]
+    marks = _marks(finding)
+    assert RunRecord.of(marks).all_down
+    assert capped(FINE, 2, [made(*marks, body=finding["body"])]) == FINE  # no RESTATED_POINT
+
+
+def test_a_slip_put_right_leaves_no_failed_call_behind(test_db: ScratchDb, library: RoleLibrary) -> None:
+    model = ScriptedModel([WRONG_PADDLE, PADDLE, answer("none", "Revenue is steady.")])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("older", switched_on=True)
+        report = await _runner(r, model, _connectors().tools_for).run(
+            EVA, agent, ToolLoopWork("older", "How is revenue?")
+        )
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    record = RunRecord.of(_marks(finding))
+    assert (record.answered, dict(record.down), record.others) == (("paddle.read",), {}, ())
 
 
 def test_a_tool_the_card_does_not_name_is_never_run_even_if_the_model_asks(

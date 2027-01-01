@@ -30,7 +30,6 @@ from uuid import UUID
 from agentzaaheen.core.api.connector_reads import (
     AFTER,
     HISTORY_ARGS,
-    SINCE,
     CardShown,
     Clock,
     History,
@@ -38,7 +37,7 @@ from agentzaaheen.core.api.connector_reads import (
     Statuses,
     WorkspaceOf,
     history_text,
-    since_problem,
+    since_days,
     stand_of,
 )
 from agentzaaheen.core.api.facts import card_facts
@@ -162,13 +161,8 @@ class PaymentReads:
             return RunTools()
 
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
-            if not args:
-                return await self.newest(workspace)
-            problem = since_problem(args)
-            if problem is not None:
-                say(self._log, "connector_tool_bad_args", tool=REVENUE_READ, project=workspace.slug)
-                return f"Not read: {problem}. {HISTORY_ARGS.strip()}"
-            return await self.days(workspace, SINCE[str(args["since"])])
+            days = since_days(args, HISTORY_ARGS.strip())
+            return await (self.newest(workspace) if days is None else self.days(workspace, days))
 
         found = await self._standings(workspace)
         linked = {f.service.name: None if f.state == "unchecked" else f.state != "none" for f in found}
