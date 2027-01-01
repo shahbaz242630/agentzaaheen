@@ -188,6 +188,37 @@ describe("setting a project up with one approval", () => {
     expect(brief).toHaveValue("Sage helps people plan meals.");
   });
 
+  it("says beside the button that it is saved, until something changes", async () => {
+    const approved = { brief: "The approved words.", documents: ["README.md"], set_at: "2026-12-23T08:00:00Z" };
+    const fetch = serve({ [`GET ${SETUP}`]: [200, { ...OPEN, approved }], [`PUT ${SETUP}`]: [200, OPEN] });
+    show({ agents: [] });
+    const brief = await screen.findByRole("textbox", { name: "Project brief" });
+    expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    await userEvent.type(brief, " More.");
+    expect(screen.getByText(/^Not approved yet: the agents keep reading/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    expect(await screen.findByText(/^Approved and saved\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    expect(screen.queryByRole("button", APPROVE)).not.toBeInTheDocument();
+    expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    expect(sent(fetch)).toMatchObject({ setup: { brief: "The approved words. More." } });
+    await userEvent.type(brief, " Again.");
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    expect(screen.queryByText(/^Approved and saved\./)).not.toBeInTheDocument();
+  });
+
+  it("an agent ticked after the approval needs one of its own", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const props = { slug: "sage", name: "Sage", brief: "Meals.", documents: [], capMinor: null, busy: false, onApproved: vi.fn() };
+    const { rerender } = render(<ProjectSetup {...props} agents={[WRITER]} />);
+    await userEvent.click(await screen.findByRole("button", APPROVE));
+    expect(await screen.findByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} agents={[]} />);
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} agents={[RESEARCH]} />);
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+  });
+
   it("says what is missing before it can be approved", async () => {
     serve({ [`GET ${SETUP}`]: [200, OPEN] });
     show();

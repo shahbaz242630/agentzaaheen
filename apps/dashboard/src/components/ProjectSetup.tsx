@@ -231,7 +231,7 @@ function ClaimSources({ claims, newDraft }: { claims: readonly BriefClaim[]; new
     <div className="mt-2 flex flex-col gap-2 text-xs text-muted">
       {newDraft && (
         <p className="font-medium text-ink">
-          These notes belong to the scout's new draft, not to the brief shown above, which you approved before.
+          These notes belong to the scout's new draft. The brief shown above does not say the same.
         </p>
       )}
       {doubtful.length > 0 && (
@@ -282,6 +282,12 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
   const [board, setBoard] = useState(mayBoard);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // What the last approval on this page saved, so the page can say so beside the button until something changes.
+  const [saved, setSaved] = useState<{ brief: string; form: string; agents: readonly string[] } | null>(null);
+  const form = JSON.stringify([words.trim(), listed(coming), listed(doubtful), found.filter((path) => docs.includes(path)), plans, capText, board]);
+  // The agents just set up leave the list, so only one that was not part of the approval makes it unsaved again.
+  const isSaved = saved !== null && saved.form === form && agents.every((agent) => saved.agents.includes(agent.id));
+  const inUse = saved?.brief ?? approved?.brief ?? null;
 
   const first = firstPlans(agents, setup);
   const planOf = (agent: PickedAgent): Plan => plans[agent.id] ?? (first[agent.id] as Plan);
@@ -341,13 +347,13 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
     setSaving(true);
     setProblem(null);
     try {
-      onApproved(
-        await withPasskeyIfNeeded(
-          () => api.approveSetup(slug, wanted),
-          () => api.setupOptions(slug, wanted),
-          (credential) => api.approveSetup(slug, wanted, credential),
-        ),
+      const result = await withPasskeyIfNeeded(
+        () => api.approveSetup(slug, wanted),
+        () => api.setupOptions(slug, wanted),
+        (credential) => api.approveSetup(slug, wanted, credential),
       );
+      setSaved({ brief: wanted.brief, form, agents: agents.map((agent) => agent.id) });
+      onApproved(result);
     } catch (failure) {
       setProblem(said(failure));
     } finally {
@@ -369,9 +375,11 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
           Project brief
         </label>
         <p id={`${ids}-brief-help`} className="mb-2 text-xs text-muted">
-          {approved === null
+          {inUse === null
             ? "Drafted by the scout. Correct anything that is wrong: every agent reads this first, once you approve it."
-            : "The brief you approved. Every agent reads it first."}
+            : words.trim() === inUse.trim()
+              ? "The brief you approved. Every agent reads it first."
+              : "Not approved yet: the agents keep reading the brief you approved before, until you approve this one."}
         </p>
         <textarea
           id={`${ids}-brief`}
@@ -514,12 +522,14 @@ function SetupForm({ slug, name, brief, claims = [], planned = [], unclear = [],
       )}
       {setup.may_approve ? (
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" className={BTN_PRIMARY} disabled={busy || saving || why !== null}>
-            <Fingerprint className="size-4" aria-hidden="true" />
-            {saving ? "Approving…" : "Approve with Windows Hello"}
+          <button type="submit" className={BTN_PRIMARY} disabled={busy || saving || isSaved || why !== null}>
+            {isSaved ? <CircleCheck className="size-4" aria-hidden="true" /> : <Fingerprint className="size-4" aria-hidden="true" />}
+            {saving ? "Approving…" : isSaved ? "Approved" : "Approve with Windows Hello"}
           </button>
-          <p className="min-w-60 flex-1 text-[13px] text-muted">
-            {why ?? "One approval for everything above. The project is switched on, and its agents start at their times."}
+          <p role="status" className={`min-w-60 flex-1 text-[13px] ${isSaved ? "font-medium text-ok" : "text-muted"}`}>
+            {isSaved
+              ? "Approved and saved. The agents read this from their next run. Change anything above to approve again."
+              : (why ?? "One approval for everything above. The project is switched on, and its agents start at their times.")}
           </p>
         </div>
       ) : (
