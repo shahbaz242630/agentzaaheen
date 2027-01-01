@@ -129,8 +129,9 @@ LATER_RULES = (
 )
 LATER_RETRY = (
     "Your last answer did not count. Either it was not the JSON object of the later round, or it left out or "
-    "repeated the number of an earlier point, or its verdict did not follow from its own points. Look again, "
-    "then answer with only that JSON object."
+    "repeated the number of an earlier point, or its verdict did not follow from its own points, or it held "
+    f"more than {MAX_POINTS} new serious points: then give the {MAX_POINTS} most important. Look again, then "
+    "answer with only that JSON object."
 )
 
 

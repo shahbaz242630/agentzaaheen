@@ -76,6 +76,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardSettings, BoardSettingsRows, day_start
+from agentzaaheen.core.store.chain_reviews import MAX_POINTS
 from agentzaaheen.core.store.switches import EngagedSwitch, SwitchScope
 
 RULES_HASH_CHARS = 16  # of the reviewer's rules' SHA-256, in every Board audit entry
@@ -123,9 +124,17 @@ def board_note(chain_name: str, review: ChainReview) -> str:
     )
 
 
+def changes_needed(review: ChainReview) -> str:
+    """How many points the agent gets, in words. A full row may stand for more (``board_rounds``)."""
+    count = len(review.points)
+    if count == 1:
+        return "1 change"
+    return f"at least {count} changes" if count >= MAX_POINTS else f"{count} changes"
+
+
 def sent_back_note(chain_name: str, review: ChainReview, agent: str) -> str:
     """The board post of a result sent back, in our own words (the review's note above it says why)."""
-    changes = "1 change" if len(review.points) == 1 else f"{len(review.points)} changes"
+    changes = changes_needed(review)
     return (
         f"Sent back by the Board, round {review.round} of {MAX_SEND_BACKS}: the result of the chain "
         f"'{chain_name}' needs {changes}, so {agent} does the last step again. The points to fix are under "
@@ -465,6 +474,7 @@ __all__ = [
     "BoardLook",
     "FixStep",
     "board_note",
+    "changes_needed",
     "kind_of",
     "rules_hash",
     "sent_back_note",

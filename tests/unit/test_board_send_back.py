@@ -600,3 +600,5 @@ def test_the_note_counts_the_changes() -> None:
     two = replace(kept(ReviewVerdict.NEEDS_CHANGES, ("a", "b")), round=2)
     assert sent_back_note("X", two, "Writer").startswith("Sent back by the Board, round 2 of 2: ")
     assert "needs 2 changes" in sent_back_note("X", two, "Writer")
+    full = replace(two, points=("a", "b", "c", "d", "e"))  # five are kept; more may stand
+    assert "needs at least 5 changes" in sent_back_note("X", full, "Writer")
