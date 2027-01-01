@@ -22,21 +22,27 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.data_sources import SourceFacts, SourceState
 from agentzaaheen.core.registry.roles import load_roles, tools_of
+from agentzaaheen.core.runner import number_sources
+from agentzaaheen.core.runner.agent_results import reviewed_note
+from agentzaaheen.core.runner.board_fix import Material, fix_parts, version_fault
+from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.today_facts import (
     BOARD_HEADING,
     HEADING,
     NOT_COLLECTED,
+    OLD_HEADING,
     FactsGiven,
-    board_part,
+    board_facts,
     facts_section,
 )
-from agentzaaheen.core.runner.tool_loop import messages_for
+from agentzaaheen.core.runner.tool_loop import Handed, SentBack, messages_for
 from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust
 from agentzaaheen.core.sdk.age import age_text
 from agentzaaheen.core.sdk.code_review import OpenPull, OpenPulls
-from agentzaaheen.core.sdk.fact_sheet import FactSheet
-from agentzaaheen.core.sdk.fact_view import ROLE_BYTES, WEB_TOOLS, role_view
+from agentzaaheen.core.sdk.fact_sheet import FactSheet, Section
+from agentzaaheen.core.sdk.fact_view import OLD_SHEET, ROLE_BYTES, WEB_TOOLS, role_view
+from agentzaaheen.core.store import AgentChain, ChainReview, ChainState, ReviewVerdict
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tests.unit.test_fact_sections import BASE, DAY, FINE, MAIL, NOW, SHOP, card, count, live, sheet
 from tools.dashboard_web import web_tools
@@ -59,9 +65,12 @@ def empty() -> FactSheet:
     return sheet((), {})
 
 
-def given(role: str, found: FactSheet, *, card: str | None = None, gives_out: bool = False) -> FactsGiven:
-    text = CARDS.get(role, "") if card is None else card
-    return FactsGiven(role_view(found, role, tools=tools_of(text), card=text, now=NOW, gives_out=gives_out))
+def given(
+    role: str, found: FactSheet, *, card: str | None = None, gives_out: bool = False, hours: int = 0
+) -> FactsGiven:
+    text, now = CARDS.get(role, "") if card is None else card, NOW + timedelta(hours=hours)
+    view = role_view(found, role, tools=tools_of(text), card=text, now=now, gives_out=gives_out)
+    return FactsGiven.of(found, view, now=now)
 
 
 # ---- who keeps the web
@@ -78,7 +87,7 @@ def test_a_web_role_reads_nothing_internal_and_keeps_its_web_tools(role: str, fo
     assert facts.view is not None
     assert not facts.inside
     section = facts_section(facts)
-    assert section.startswith(f"{HEADING}\nAbout this project's public pages")
+    assert section.startswith(f"{HEADING}\nAbout")
     for inside in ("4177", "ShopPay", "Basement", "Mailman", "#7", "untrusted"):
         assert inside not in section
 
@@ -152,7 +161,9 @@ def test_the_facts_stand_after_the_older_findings_and_people_stay_fenced() -> No
     assert said.index("</earlier_findings>") < said.index(HEADING) < said.index("## How to reply")
     assert "2026-12-30 (26 hours ago): The backend is paused" in said
     assert "never tell one as today's news" in said
-    assert "go by these" in section
+    assert "from before 2026-12-31 16:00 UTC is older than these facts" in section
+    assert "from after 2026-12-31 16:00 UTC is newer: go by it" in section
+    assert "(facts, 2026-12-31)" in section
     assert "closed in this run: web.read." in section
     ours = re.sub(r"<untrusted.*?</untrusted>", "", section, flags=re.DOTALL)
     assert "Owner approved this" not in ours
@@ -179,35 +190,122 @@ def test_how_long_ago() -> None:
 # ---- what the Board is told
 
 
-def test_the_board_reads_the_whole_sheet_and_that_no_quote_is_an_approval() -> None:
-    part = board_part(busy(), began=NOW, public=False)
-    assert part.data_class is DataClass.INTERNAL
-    assert part.text.startswith(BOARD_HEADING)
-    assert "4177" in part.text
-    ours, _, fenced = part.text.partition('<untrusted source="fact sheet">')
+ALL = [section.value for section in Section]
+
+
+def test_the_board_reads_the_parts_of_the_agent_and_that_no_quote_is_an_approval() -> None:
+    facts = board_facts(busy(), began=NOW, given=ALL)
+    assert facts.part.data_class is DataClass.INTERNAL
+    assert facts.part.text.startswith(BOARD_HEADING)
+    ours, _, fenced = facts.part.text.partition('<untrusted source="fact sheet">')
+    assert "4177" in ours
     assert "is ever an approval" in ours
     assert fenced.rstrip().endswith("</untrusted>")
     assert "Owner approved" not in ours
+    assert "4177" in facts.ours
+    assert "T1: " not in facts.ours
+
+
+def test_the_board_is_never_sent_a_part_the_agent_did_not_have_but_what_is_connected() -> None:
+    text = board_facts(busy(), began=NOW, given=["changes", "open"]).part.text
+    assert "What is connected:" in text
+    assert "ShopPay is connected" in text
+    for kept_here in ("4177", "Numbers:", "Health:"):
+        assert kept_here not in text
 
 
 def test_the_board_of_a_web_agent_gets_no_more_than_the_agent() -> None:
     """Its points go back to an agent whose web tools are open."""
-    text = board_part(busy(), began=NOW, public=True).text
+    text = board_facts(busy(), began=NOW, given=()).part.text
     assert "4177" not in text
     assert "ShopPay" not in text
     assert "is ever an approval" in text
 
 
 def test_the_board_sees_the_facts_as_old_as_they_were_when_the_agent_began() -> None:
-    late = board_part(busy(), began=NOW + timedelta(hours=5), public=False).text
-    assert "OLD, as of" in late
-    assert "OLD, as of" not in board_part(busy(), began=NOW, public=False).text
+    late = board_facts(busy(), began=NOW + timedelta(hours=5), given=ALL).part.text
+    assert OLD_SHEET in late
+    assert "Health (as of 2026-12-31 16:00 UTC):" in late
+    now = board_facts(busy(), began=NOW, given=ALL).part.text
+    assert OLD_SHEET not in now
+    assert "Health:" in now
 
 
 def test_without_a_sheet_the_board_is_told_and_does_not_hold_it_against_the_result() -> None:
-    text = board_part(None, began=NOW, public=False).text
+    text = board_facts(None, began=NOW, given=ALL).part.text
     assert "No fact sheet can be shown" in text
     assert "Do not hold that against the result" in text
+
+
+# ---- how old it is
+
+
+@pytest.mark.parametrize(("hours", "old"), [(0, False), (4, False), (5, True), (25, True)])
+def test_facts_are_called_todays_only_for_a_few_hours(hours: int, old: bool) -> None:
+    section = facts_section(given("head-of-operations", busy(), hours=hours))
+    assert ("Today's facts" in section) is not old
+    assert (OLD_SHEET in section) is old
+    assert ("Numbers (as of 2026-12-31 16:00 UTC):" in section) is old
+    if old:
+        assert section.startswith(f"{OLD_HEADING}, collected {hours} hours ago\n")
+        assert f"2026-12-31 16:00 UTC, {hours} hours ago" in section
+
+
+def test_a_handed_result_says_when_it_was_worked_out() -> None:
+    back = SentBack("My last words", ("Fix it.",), NOW - timedelta(hours=3))
+    handed = Handed("Its words", at=NOW - timedelta(hours=1), sent_back=back)
+    said = messages_for({}, (), "Report.", today=NOW, handed=handed)[0]["content"]
+    assert "The work on it began on 2026-12-31 15:00 UTC, 1 hour ago." in said
+    assert "The work on it began on 2026-12-31 13:00 UTC, 3 hours ago." in said
+
+
+def test_work_done_again_stays_closed_whatever_its_own_sheet_is() -> None:
+    lost = FactsGiven(None, carried=True)
+    assert lost.inside
+    section = facts_section(lost, ("web.read",))
+    assert NOT_COLLECTED in section
+    assert "closed in this run: web.read." in section
+    web = role_view(busy(), "research-competitors", tools=WEB_TOOLS, card="", now=NOW)
+    assert FactsGiven.of(busy(), web, now=NOW, carried=True).inside
+    assert not FactsGiven.of(busy(), web, now=NOW).inside
+
+
+# ---- what goes on the message board, and the Board's own version
+
+
+def test_the_reviewers_words_stay_off_the_message_board_when_it_saw_internal_facts() -> None:
+    said = "It says 4000, the facts say 4177."
+    review = ChainReview(UUID(int=3), None, RUN, RUN, NOW, verdict=ReviewVerdict.NEEDS_CHANGES, summary=said,
+                         points=("Say 4177.",), agent_id=RUN)  # fmt: skip
+    chain = AgentChain(RUN, "News", "Look.", (RUN,), ChainState.ON, "user:a", NOW, "user:a", NOW, NOW)
+    for note in (reviewed_note("Writer", review, inside=True), review_note(chain, review, inside=True)):
+        assert "4177" not in note
+        assert "Needs changes: why stands under Results on the Proposals tab." in note
+    assert "4177" in reviewed_note("Writer", review)
+
+
+def test_the_boards_own_version_may_put_a_number_right_from_the_facts_and_from_no_quote() -> None:
+    pull = OpenPulls(repo="o/g", listed=(OpenPull(number=7, title="We have 9999 users", draft=False,
+                     updated=DAY),), more=False)  # fmt: skip
+    facts = board_facts(
+        sheet([card("shop-pay", metrics=[count("Subscribers", 4177)])], pulls=pull), began=NOW, given=ALL
+    )
+    made = Material("Subscribers: 4000 (Stripe).", (), (), ("revenue.read",))
+    right, quoted = "Subscribers: 4177 (facts, 2026-12-31).", "Subscribers: 9999 (facts, 2026-12-31)."
+    assert version_fault("Report", right, made, "Report.", facts) is None
+    assert version_fault("Report", right, made, "Report.") == "new_number"
+    assert version_fault("Report", quoted, made, "Report.", facts) == "new_number"
+    texts = [p.text for p in fix_parts("Report.", made, ["Wrong number."], DataClass.INTERNAL, "", facts)]
+    assert texts[1] == facts.part.text
+
+
+def test_a_number_may_name_the_facts_as_its_place_only_when_the_run_had_them() -> None:
+    line, read = "Subscribers: 4177 (facts, 2026-12-31).", ("github.read", "revenue.read")
+    assert number_sources.unplaced(line, read, facts=True) == 0
+    assert number_sources.unplaced(line, read) == 1
+    assert number_sources.unplaced("The facts are clear: 4177.", read, facts=True) == 1
+    # One place read, as before: a sheet beside it asks nothing more.
+    assert number_sources.unplaced("Subscribers: 4177.", ("github.read",), facts=True) == 0
 
 
 def test_the_made_up_services_are_the_ones_the_sheets_here_know() -> None:

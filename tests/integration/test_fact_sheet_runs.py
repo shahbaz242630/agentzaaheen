@@ -5,12 +5,14 @@ The models are scripted; every project and number is made up.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 
+from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import Budget
 from agentzaaheen.core.policy.fact_sheets import FactSheetControl
@@ -34,6 +36,7 @@ from agentzaaheen.core.store import (
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import Rig, rig
 from tests.integration.test_board_send_back import NEEDS, READY
+from tests.integration.test_chain_runs import notes
 from tests.integration.test_check_before_work import CARD, READ, SAID, Claude, Nights, Project, nights
 from tests.integration.test_dashboard_ask import ME, WORKSPACE
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
@@ -75,6 +78,7 @@ class Desk:
         self.given: list[FactSheet] = []
         self.fails: Exception | None = None
         self.none = False
+        self.lost = False  # a sheet handed out before can not be read
 
     async def for_run(self, workspace: WorkspaceRow, *, asked: bool = False) -> FactSheet | None:
         self.asked.append(asked)
@@ -94,7 +98,7 @@ class Desk:
         return made
 
     async def on(self, workspace: WorkspaceRow, sheet_id: UUID) -> FactSheet | None:
-        row = await self.control.get(workspace, sheet_id)
+        row = None if self.lost else await self.control.get(workspace, sheet_id)
         return None if row is None else FactSheet.model_validate(row.sheet)
 
 
@@ -122,6 +126,7 @@ def test_an_agent_and_the_board_read_the_same_sheet_in_every_round(
         (made,) = desk.given
         tasks = await n.tasks()
         assert [(t.sheet_id, t.sheet_public) for t in tasks] == [(made.id, False)] * 2
+        assert tasks[0].sheet_parts == ("changes", "health", "numbers", "connected", "open")
         for talk in (model.seen[0], model.seen[2]):
             assert HEADING in talk[0]["content"]
             assert NUMBER in talk[0]["content"]
@@ -130,6 +135,56 @@ def test_an_agent_and_the_board_read_the_same_sheet_in_every_round(
             assert shown[-1].startswith("## The result to review")  # the facts stand before it
             assert NUMBER in board_facts(claude, round_no)
             assert "is ever an approval" in board_facts(claude, round_no)
+
+    rig(test_db, library, use)
+
+
+@pytest.mark.parametrize("how", ["lost", "custom tool"])
+def test_a_round_done_again_stays_closed_when_the_one_before_had_internal_facts(
+    test_db: ScratchDb, library: RoleLibrary, how: str
+) -> None:
+    model = ScriptedModel([READ.format("github.read"), ANSWER] * 2)
+
+    async def use(r: Rig) -> None:
+        n, desk = await ready(r, "mixed", model, claude := Claude(NEEDS, READY))
+        server = await r.approve()
+        first = claude.ask
+
+        async def between(_system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+            if not claude.shown:  # the first round was worked: now something changes
+                desk.lost = how == "lost"
+                if how == "custom tool":
+                    await r.give(n.agent, server, "search")
+            return await first(_system, parts)
+
+        claude.ask = between  # type: ignore[method-assign]
+        await n.night()
+        again = model.seen[2][0]["content"]
+        assert "<reviewer_notes" in again
+        closed = ["web.read"] if how == "lost" else ["mcp.example.search", "web.read"]
+        assert f"closed in this run: {', '.join(closed)}." in again
+        for tool in closed:
+            assert f"- {tool} (" not in again
+        assert (NOT_COLLECTED in again) is (how == "lost")
+        newest = (await n.tasks())[0]
+        assert await AgentTasks(r.db.scoped(TENANT, EVA)).inside(newest.task_id)
+
+    rig(test_db, library, use)
+
+
+@pytest.mark.parametrize(("role", "shown"), [("coder", False), ("scout", True)])
+def test_the_reviewers_words_reach_the_message_board_only_for_a_web_agent(
+    test_db: ScratchDb, library: RoleLibrary, role: str, shown: bool
+) -> None:
+    model = ScriptedModel([READ.format("github.read"), ANSWER] if role == "coder" else [ANSWER] * 4)
+
+    async def use(r: Rig) -> None:
+        n, _desk = await ready(r, role, model, Claude(READY))
+        await n.night()
+        said = [m for m in await notes(r) if m.startswith("Board review of")]
+        note = next(m for m in said if "Ready" in m or "Needs changes" in m)
+        assert ("It answers the task with sources." in note) is shown
+        assert ("under Results on the Proposals tab" in note) is not shown
 
     rig(test_db, library, use)
 
@@ -304,11 +359,13 @@ def test_a_task_keeps_one_sheet_of_its_own_workspace_while_it_runs(
         for wrong in (foreign.id, uuid4()):
             with pytest.raises(StoreError):
                 await tasks.give_sheet(task.task_id, wrong, public=False)
-        assert await tasks.give_sheet(task.task_id, first.id, public=False)
+        assert not await tasks.inside(task.task_id)
+        assert await tasks.give_sheet(task.task_id, first.id, public=False, parts=["health"])
+        assert await tasks.inside(task.task_id)
         assert not await tasks.give_sheet(task.task_id, second.id, public=True)
         kept = await tasks.get(task.task_id)
         assert kept is not None
-        assert (kept.sheet_id, kept.sheet_public) == (first.id, False)
+        assert (kept.sheet_id, kept.sheet_public, kept.sheet_parts) == (first.id, False, ("health",))
         assert await tasks.work_sheet(task.task_id) == (True, None)
         assert await tasks.work_sheet(uuid4()) == (False, None)
         with pytest.raises(StoreError):

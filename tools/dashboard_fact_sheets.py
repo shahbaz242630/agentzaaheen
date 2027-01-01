@@ -11,7 +11,12 @@ nothing twice.
 - for an agent that starts on its schedule, or in a chain that did, the first one of a night fixes the
   sheet, and everyone in the same night is given the same one. Which night it is comes from the project's
   own schedules (:func:`~agentzaaheen.core.policy.fact_sheets.night_began`);
-- for an agent a person asks (``asked=True``), the newest sheet. It never fixes the night's.
+- for an agent a person asks (``asked=True``), the newest sheet, at once when it is
+  :data:`~agentzaaheen.core.sdk.fact_view.FRESH`. It never fixes the night's.
+- nobody waits long for a new one (:data:`WAIT_S`, :data:`WAIT_PERSON_S`): a scheduled agent waits with the
+  local model's only turn in its hand. After that the last one kept is handed out if it is not
+  :data:`TOO_OLD`, and says how old it is. That one never fixes the night's: the next agent may get the new
+  one.
 
 A sheet that was handed out never changes (migration 0082), so the Board can ask for exactly it by its id.
 
@@ -72,6 +77,7 @@ from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.scheduler import Schedule
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.fact_sheet import FactSheet, FactState, read_sheet
+from agentzaaheen.core.sdk.fact_view import FRESH
 from agentzaaheen.core.store import NewSheet, SheetRow, StoreError, SummaryRow, WorkspaceRow
 from tools.dashboard_schedule_job import Workspaces
 from tools.fact_sheet_code import Before, CodeRead, ProjectCode
@@ -81,6 +87,7 @@ EVERY = timedelta(hours=1)
 RETRY = timedelta(minutes=15)  # when the code could not be read: sooner, and still only a few small calls
 SETTLE = timedelta(minutes=5)  # the first reads of every connected service finish within this
 TOO_OLD = timedelta(hours=26)  # a sheet older than this is not handed out, whatever went wrong since
+WAIT_S, WAIT_PERSON_S = 60.0, 20.0  # how long an agent waits for a sheet that is being made
 WAITS_FROM = timedelta(minutes=10)  # after a crash; twice as long each time
 WAITS_TO = timedelta(hours=6)
 AT_ONCE = 4  # projects made side by side
@@ -168,7 +175,10 @@ class LaptopFactSheets:
         archived: Callable[[], Awaitable[Sequence[WorkspaceRow]]] | None = None,
         check_every_s: float = CHECK_EVERY_S,
         settle_s: float = SETTLE.total_seconds(),
+        wait_s: float = WAIT_S,
+        wait_person_s: float = WAIT_PERSON_S,
     ) -> None:
+        self._wait_s, self._wait_person_s = wait_s, wait_person_s
         self._control = control
         self._directory = directory
         self._from = sources
@@ -192,26 +202,53 @@ class LaptopFactSheets:
         ``None`` when there is none and none could be made: then a reader must be told that the facts are
         not known, never that there are none.
         """
-        async with self._lock(workspace):
-            try:
-                control = await self._control()
-                row = None if asked else await self._tonights(control, workspace)
-                if row is None:
-                    newest = await control.newest(workspace)
-                    if not self._fresh(newest):
-                        await self._settle()
-                        await self._tried(control, workspace, newest)
-                        newest = await control.newest(workspace)
-                    row = newest if newest and self._clock() - newest.made_at < TOO_OLD else None
-                if row is not None:
-                    row = await control.use(workspace, row.sheet_id, at=self._clock(), night=not asked)
-            except StoreError as exc:
-                say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
-                return None
+        try:
+            control = await self._control()
+            row = await self._kept(control, workspace, FRESH) if asked else None
+            if row is None:
+                try:
+                    async with asyncio.timeout(self._wait_person_s if asked else self._wait_s):
+                        row = await self._newly(control, workspace, asked=asked)
+                except TimeoutError:
+                    say(self._log, "fact_sheet_waited", workspace=workspace.slug)
+                    row = await self._kept(control, workspace, TOO_OLD)
+        except StoreError as exc:
+            say(self._log, "fact_sheet_failed", workspace=workspace.slug, code=exc.code.value)
+            return None
         sheet = None if row is None else read_sheet(row.sheet)
         if sheet is not None:
             say(self._log, "fact_sheet_used", workspace=workspace.slug, entries=len(sheet.facts))
         return sheet
+
+    async def _newly(
+        self, control: FactSheetControl, workspace: WorkspaceRow, *, asked: bool
+    ) -> SheetRow | None:
+        """Tonight's sheet, or the newest, made now when the last one is no longer fresh."""
+        async with self._lock(workspace):
+            row = None if asked else await self._tonights(control, workspace)
+            if row is None:
+                newest = await control.newest(workspace)
+                if not self._fresh(newest):
+                    await self._settle()
+                    await self._tried(control, workspace, newest)
+                    newest = await control.newest(workspace)
+                row = newest if newest and self._clock() - newest.made_at < TOO_OLD else None
+            if row is None:
+                return None
+            return await control.use(workspace, row.sheet_id, at=self._clock(), night=not asked)
+
+    async def _kept(
+        self, control: FactSheetControl, workspace: WorkspaceRow, most: timedelta
+    ) -> SheetRow | None:
+        """The last sheet there is, handed out as it is if it is not older than ``most``; waits for nobody."""
+        for _ in range(2):  # the job may put a newer one in its place between the two calls
+            row = await control.newest(workspace)
+            if row is None or self._clock() - row.made_at >= most or read_sheet(row.sheet) is None:
+                return None
+            used = await control.use(workspace, row.sheet_id, at=self._clock(), night=False)
+            if used is not None:
+                return used
+        return None
 
     async def on(self, workspace: WorkspaceRow, sheet_id: UUID) -> FactSheet | None:
         """Exactly the sheet an agent was given; ``None`` if it is not there or cannot be read."""

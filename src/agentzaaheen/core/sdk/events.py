@@ -2374,9 +2374,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Nothing to do for one run. If it repeats, look for fact_sheet_failed or fact_sheet_crashed "
         "before it.",
     ),
+    "facts_past_unread": LogEvent(
+        "warning",
+        what="It could not be read whether the {role} agent's earlier tries had internal facts: {said}",
+        explains="code",
+        next="Nothing to do: its run was closed to the web to be safe. If it repeats, check the database.",
+    ),
+    "fact_sheet_waited": LogEvent(
+        "info",
+        what="A new fact sheet of the {workspace} project was not ready in time for an agent.",
+        why="It is being made, or the connected services are still read after a start. The agent is given "
+        "the last one, which says how old it is, or is told that there is none.",
+    ),
     "fact_sheet_late": LogEvent(
         "warning",
-        what="The fact sheet of the {workspace} project was not there for an agent's task ({kind}).",
+        what="The fact sheet of the {workspace} project could not be handed to an agent's task ({kind}).",
         why="It took too long, or something unexpected went wrong. The task goes on without it.",
         next="If it repeats, look for fact_sheet_failed or fact_sheet_crashed before it.",
     ),

@@ -542,20 +542,29 @@ class Runner:
         """Its role's part of the fact sheet, once the task (whose id the run shares) keeps which sheet it is.
 
         A sheet that is not kept is not given: the Board could not check against it. ``None``: a job that
-        was not asked about sheets at all (a built-in one).
+        was not asked about sheets at all (a built-in one). Work sent back holds its last result and the
+        Board's points: once a run of it had internal facts, this one is closed too, whatever it is given.
         """
         collected = getattr(work, "facts", None)
         if not isinstance(collected, Collected):
             return None
+        tasks = AgentTasks(self._db.scoped(self._tenant, workspace_id))
+        carried = False
+        if getattr(work, "untrusted_input", False) is True:
+            try:
+                carried = await tasks.inside(run_id)
+            except StoreError as exc:  # not known is closed
+                carried = True
+                say(self._log, "facts_past_unread", role=who.role_id, run_id=str(run_id), code=exc.code.value)
         sheet, code = collected.sheet, "sheet.none"
         if sheet is not None:
             view = role_view(
                 sheet, who.role_id, tools=tools_of(card), card=card, now=now, gives_out=gives_out
             )
-            given = FactsGiven(view)
-            tasks = AgentTasks(self._db.scoped(self._tenant, workspace_id))
+            given = FactsGiven.of(sheet, view, now=now, carried=carried)
+            parts = [section.value for section in view.sections] if given.told else []
             try:
-                kept = await tasks.give_sheet(run_id, sheet.id, public=not given.inside)
+                kept = await tasks.give_sheet(run_id, sheet.id, public=not given.inside, parts=parts)
             except StoreError as exc:
                 kept, code = False, exc.code.value
             if kept:
@@ -563,7 +572,7 @@ class Runner:
                     count=view.left_out, outcome="internal" if given.inside else "public")  # fmt: skip
                 return given
         say(self._log, "facts_not_given", role=who.role_id, run_id=str(run_id), code=code)
-        return FactsGiven(None)
+        return FactsGiven(None, carried=carried)
 
     async def _granted(self, workspace_id: UUID, agent_id: UUID) -> frozenset[str]:
         """The tools that need a person's yes this agent was given; none if they cannot be read."""

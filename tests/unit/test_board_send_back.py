@@ -82,6 +82,9 @@ class Store:
     async def get(self, task_id: UUID) -> AgentTask | None:
         return self.tasks.get(task_id)
 
+    async def inside(self, task_id: UUID) -> bool:
+        return False
+
     async def chain_busy(self, chain_id: UUID) -> bool:
         return self.busy
 
@@ -549,7 +552,11 @@ def _handed(world: World) -> Handed:
 
 def test_the_new_try_reads_its_last_result_and_the_points_as_untrusted_and_starts_untrusted() -> None:
     handed = _handed(World())
-    assert handed.sent_back == SentBack("Status pages\nThree pages [1].", ("Cite page two.",))
+    assert handed.sent_back is not None
+    assert replace(handed.sent_back, at=None) == SentBack(
+        "Status pages\nThree pages [1].", ("Cite page two.",)
+    )
+    assert handed.sent_back.at is not None
     assert handed.customer_side is False
     assert ToolLoopWork("writer", "x", handed=handed).untrusted_input
     assert not ToolLoopWork("writer", "x", handed=replace(handed, sent_back=None)).untrusted_input

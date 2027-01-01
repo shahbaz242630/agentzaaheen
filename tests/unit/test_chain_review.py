@@ -94,6 +94,9 @@ class Tasks:
     async def get(self, task_id: UUID) -> AgentTask | None:
         return replace(ended(1), run_id=self.run_id)
 
+    async def inside(self, task_id: UUID) -> bool:
+        return False
+
     async def chain_untrusted(self, chain_run: UUID) -> bool:
         return True  # the fakes' answers came from the web
 

@@ -22,7 +22,7 @@ from agentzaaheen.core.runner.board_decide import BoardCode
 from agentzaaheen.core.runner.chain_review import _WAITS
 from agentzaaheen.core.runner.chains import FIX_STOPPED, STOP_CODES
 from agentzaaheen.core.runner.connections import READ_CRASHED, READ_FAILED
-from agentzaaheen.core.runner.email_poll import REFRESH_REFUSED
+from agentzaaheen.core.runner.email_poll import NO_MAILBOX, NO_TOKEN, REFRESH_REFUSED
 from agentzaaheen.core.runner.tool_loop import DECLINED_AGAIN, MODEL_FAILED, MODEL_TIMEOUT
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
 from agentzaaheen.core.sdk import KNOWN_CODES, RequestRule, SourceError, SourceErrorCode, explain
@@ -43,7 +43,15 @@ RAISED = sorted(
     | {SOURCE_FAILED, NOT_SAVED, KEY_UNOPENED}  # the customer-name check (G24)
     | {r.value for r in Refusal}
     | {UNREACHABLE, DECLINED}  # the model gate and the models' answers
-    | {READ_FAILED, READ_CRASHED, REFRESH_REFUSED, RECONNECT_CODE, WIDENED_CODE}  # a connection's last read
+    | {
+        READ_FAILED,
+        READ_CRASHED,
+        REFRESH_REFUSED,
+        NO_TOKEN,
+        NO_MAILBOX,
+        RECONNECT_CODE,
+        WIDENED_CODE,
+    }  # a connection's last read
     | {SendCode.SHARED_MAILBOX.value}  # a reply to a shared mailbox's email, refused (ADR-SEC-020)
     # how an agent's run or task ended without an answer (its "blocked" note on the board, ADR-049)
     | {c.value for c in RunCode}

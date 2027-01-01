@@ -14,8 +14,9 @@ line naming all four, and "a 100% increase" could leave out the number it grew f
   from, there or in the sentence before.
 
 A line with source numbers is left to the citation checks. Dates, times, spans ("30 days"),
-versions, issue numbers and code are not figures. These read words only: a wrong tool named for a
-number is not noticed here.
+versions, issue numbers and code are not figures. A number of the project's fact sheet is named
+``(facts, 2026-12-31)``: accepted for a run that was given a sheet, and never asked for.
+These read words only: a wrong tool named for a number is not noticed here.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ _NOT_FIGURES = re.compile(
     r"|\b\d+[- ]?(?:minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|years?)\b",
     re.IGNORECASE,
 )
+_FACTS = re.compile(r"\(facts\b[^)\n]*\)", re.IGNORECASE)  # how an agent is told to name its fact sheet
 _LIST_MARK = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 _HEADING = re.compile(r"^\s*#{1,6}\s|:\W*$")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -106,8 +108,11 @@ def _figures(text: str) -> str:
     return _NOT_FIGURES.sub(" ", _LIST_MARK.sub("", text))
 
 
-def unplaced(body: str, read: Iterable[str]) -> int:
-    """How many lines with a figure do not say which of the places read it came from."""
+def unplaced(body: str, read: Iterable[str], *, facts: bool = False) -> int:
+    """How many lines with a figure do not say which of the places read it came from.
+
+    ``facts``: the run was given a fact sheet, so a line may name that as its place.
+    """
     known = places(read)
     if len(known) < 2 or known == ("web",):  # one place: nothing to mix up
         return 0
@@ -115,10 +120,11 @@ def unplaced(body: str, read: Iterable[str]) -> int:
     for line in body.splitlines():
         if not line.strip():
             continue
-        named = _names(line, known)
+        named = _names(line, known) or (facts and _FACTS.search(line) is not None)
         if _HEADING.search(line):
             under = named
-        if not under and not MARKER.search(line) and re.search(r"\d", _figures(_beside_team(line, known))):
+        placed = under or (facts and named)
+        if not placed and not MARKER.search(line) and re.search(r"\d", _figures(_beside_team(line, known))):
             missing += 1
     return missing
 
@@ -141,11 +147,11 @@ def unstarted_changes(body: str) -> int:
     return missing
 
 
-def faults(bodies: Sequence[str], read: Sequence[str]) -> tuple[bool, bool]:
+def faults(bodies: Sequence[str], read: Sequence[str], *, facts: bool = False) -> tuple[bool, bool]:
     """(some figure names no place, some change has no start) over an answer's findings."""
     if set(places(read)) <= {"web"}:  # nothing of its own read: a web claim has its source number
         return False, False
-    return any(unplaced(b, read) for b in bodies), any(unstarted_changes(b) for b in bodies)
+    return any(unplaced(b, read, facts=facts) for b in bodies), any(unstarted_changes(b) for b in bodies)
 
 
 def ask(found: tuple[bool, bool], read: Sequence[str]) -> str:

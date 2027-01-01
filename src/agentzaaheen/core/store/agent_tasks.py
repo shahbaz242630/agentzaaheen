@@ -98,12 +98,13 @@ class AgentTask:
     chain: ChainLink | None = None  # the chain run it is a step of (ADR-049 slice b), if any
     again: Again | None = None  # a scheduled task the Board sent back, done again (0079)
     sheet_id: UUID | None = None  # the fact sheet its agent was given (0083); none: it had none
-    sheet_public: bool | None = None  # only the public-safe part of it: the agent kept its web tools
+    sheet_public: bool | None = None  # false: its agent read internal facts, so nothing may leave its run
+    sheet_parts: tuple[str, ...] | None = None  # the parts of it that its role was given
 
 
 _COLUMNS = """task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome,
     code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round, again_of, again_round, sheet_id,
-    sheet_public"""
+    sheet_public, sheet_parts"""
 _ADD = """
 INSERT INTO agentzaaheen.agent_tasks
     (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state, chain_id, chain_run,
@@ -141,7 +142,7 @@ UPDATE agentzaaheen.agent_tasks SET state = $4, finished_at = $5, run_id = $6, o
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state IN ('queued', 'running')
 """
 _GIVE_SHEET = """
-UPDATE agentzaaheen.agent_tasks SET sheet_id = $4, sheet_public = $5
+UPDATE agentzaaheen.agent_tasks SET sheet_id = $4, sheet_public = $5, sheet_parts = $6
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state = 'running' AND sheet_id IS NULL
 RETURNING task_id
 """
@@ -155,6 +156,14 @@ SELECT {_WHY} = 0 AS person, (
 ) AS sheet_id
 FROM agentzaaheen.agent_tasks AS t WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.task_id = $3
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# Whether this task, or another try or round of the same piece of work, was given internal facts.
+_INSIDE = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
+    JOIN agentzaaheen.agent_tasks AS s ON s.tenant_id = t.tenant_id AND s.project_id = t.project_id
+    WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.task_id = $3 AND s.sheet_public = false
+        AND (s.task_id = t.task_id OR (s.chain_run = t.chain_run AND s.chain_step = t.chain_step)
+            OR s.task_id = t.again_of OR s.again_of = t.again_of OR s.again_of = t.task_id))
+"""
 _INTERRUPT = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'failed', finished_at = $3, code = $4
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'running'
@@ -271,6 +280,8 @@ def _task(row: asyncpg.Record) -> AgentTask:
     chain = None if chain_id is None else ChainLink(chain_id, run, step, after, turn)
     first, again_round = values.pop("again_of"), values.pop("again_round")
     again = None if first is None else Again(first, again_round)
+    parts = values.pop("sheet_parts")
+    values["sheet_parts"] = None if parts is None else tuple(parts)
     return AgentTask(**{**values, "state": TaskState(values["state"]), "chain": chain, "again": again})
 
 
@@ -409,16 +420,25 @@ class AgentTasks:
         async with self._scope.write("an agent task ended") as conn:
             await conn.execute(_END, *self._key, task_id, state.value, now, run_id, outcome, code)
 
-    async def give_sheet(self, task_id: UUID, sheet_id: UUID, *, public: bool) -> bool:
+    async def give_sheet(
+        self, task_id: UUID, sheet_id: UUID, *, public: bool, parts: Sequence[str] = ()
+    ) -> bool:
         """Keep which fact sheet the running task's agent is given, once. ``False``: it was not kept."""
         async with self._scope.write("a task's fact sheet") as conn:
-            return written(await conn.fetchval(_GIVE_SHEET, *self._key, task_id, sheet_id, public))
+            return written(
+                await conn.fetchval(_GIVE_SHEET, *self._key, task_id, sheet_id, public, list(parts))
+            )
 
     async def work_sheet(self, task_id: UUID) -> tuple[bool, UUID | None]:
         """Whether a person waits for the task, and the sheet its piece of work was given before, if any."""
         async with self._scope.connection() as conn:
             row = await conn.fetchrow(_WORK_SHEET, *self._key, task_id)
         return (False, None) if row is None else (row["person"], row["sheet_id"])
+
+    async def inside(self, task_id: UUID) -> bool:
+        """Whether the task's piece of work was given internal facts, in this try or round or another."""
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_INSIDE, *self._key, task_id))
 
     async def interrupt(self, now: datetime) -> list[AgentTask]:
         """Mark every running task failed (the dashboard stopped while it ran); those tasks, as they ended."""

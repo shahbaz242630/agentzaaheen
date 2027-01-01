@@ -117,9 +117,7 @@ from tools.dashboard_turns import Turns
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
 _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
 _ADDRESS = re.compile(r"https://\w")  # a page the task or the brief gives
-# After a start the first sheet waits some minutes for the connected services. Longer than this, no task waits
-# for it, and one a person waits for much shorter.
-FACTS_WAIT_S, FACTS_WAIT_PERSON_S = 420.0, 45.0
+FACTS_WAIT_S = 120.0  # the sheets' job waits less by itself: this only guards against one that hangs
 UNSAID = "unsaid"  # behind the code of a task whose note on what to connect was not kept
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
@@ -473,7 +471,7 @@ class LaptopAsk:
             return None
         try:
             person, before = await tasks.work_sheet(task.task_id)
-            async with asyncio.timeout(FACTS_WAIT_PERSON_S if person else FACTS_WAIT_S):
+            async with asyncio.timeout(FACTS_WAIT_S):
                 if before is not None:
                     return Collected(await self._sheets.on(workspace, before))
                 return Collected(await self._sheets.for_run(workspace, asked=person))

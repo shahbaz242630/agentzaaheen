@@ -61,7 +61,7 @@ from agentzaaheen.core.policy.data_sources import SourceFacts
 from agentzaaheen.core.runner.board_decide import FixStep, board_note, sent_back_note
 from agentzaaheen.core.runner.board_rounds import to_fix
 from agentzaaheen.core.runner.brief import ProjectBrief
-from agentzaaheen.core.runner.chain_review import review_note
+from agentzaaheen.core.runner.chain_review import given_inside, review_note
 from agentzaaheen.core.runner.shape import needed_a_look
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed, SentBack
 from agentzaaheen.core.runner.work_posts import WorkBoard, WorkNote, WorkStep
@@ -201,7 +201,8 @@ def handed_from(runs: Sequence[AgentRun], *, customer_side: bool) -> Handed:
     findings = [f for run in runs for f in run.findings]
     text = _as_text(findings)[:MAX_HANDED_CHARS]
     data_class = max_data_class(DataClass.INTERNAL, *(f.data_class for f in findings))
-    return Handed(text, customer_side=customer_side, data_class=data_class)
+    at = max((run.started_at for run in runs), default=None)
+    return Handed(text, customer_side=customer_side, data_class=data_class, at=at)
 
 
 class ChainData(Protocol):
@@ -630,7 +631,8 @@ class ChainRuns:
             return
         if review is None:
             return
-        await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
+        inside = await given_inside(self._data, workspace, end.task.task_id)
+        await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review, inside=inside))
         if review.decided_by != BOARD_ACTOR:
             return
         if review.decision is ResultDecision.SENT_BACK:  # its last step is queued again already (ADR-051)
@@ -701,7 +703,11 @@ class ChainRuns:
             handed,
             customer_side=handed.customer_side or customer_side,
             data_class=max_data_class(handed.data_class, *(f.data_class for f in findings)),
-            sent_back=SentBack(_as_text(findings), to_fix(rounds, link.round)),
+            sent_back=SentBack(
+                _as_text(findings),
+                to_fix(rounds, link.round),
+                max((r.started_at for r in runs), default=None),
+            ),
         )
 
     # ---- helpers

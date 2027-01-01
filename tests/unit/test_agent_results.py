@@ -82,6 +82,9 @@ class Store:
     async def get(self, task_id: UUID) -> AgentTask | None:
         return self.tasks.get(task_id)
 
+    async def inside(self, task_id: UUID) -> bool:
+        return False
+
     async def result_tasks(self, first: UUID) -> list[AgentTask]:
         mine = [
             t for t in self.tasks.values()

@@ -436,6 +436,16 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "Agent Zaaheen reads mail with read-only access and deletes any wider access at once.",
         "Take the extra permissions off the app at {vendor}, then connect the mailbox again.",
     ),
+    "email.no_token": (
+        "{vendor} can not be read: a part of its sign-in is missing here.",
+        "The mailbox's saved sign-in is gone or can not be opened.",
+        "Connect the mailbox again on the Connectors tab.",
+    ),
+    "email.no_mailbox": (
+        "{vendor} can not be read: it is connected, but no mailbox is kept for it here.",
+        "The connection and its mailbox no longer belong together.",
+        "Connect the mailbox again on the Connectors tab.",
+    ),
     # ---- email: an approved reply to an email that came to a shared mailbox (ADR-SEC-020)
     "email.shared_mailbox_reply": (
         "The reply was not sent: the email came to a shared mailbox that cannot reply from here yet.",
