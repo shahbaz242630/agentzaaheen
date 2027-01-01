@@ -25,11 +25,32 @@ const APPROVE = { name: "Approve with Windows Hello" };
 
 function serve(routes: Record<string, [number, unknown]>) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
-    const [status, body] = routes[`${init?.method ?? "GET"} ${path}`] ?? [404, { detail: "nope" }];
+    const key = `${init?.method ?? "GET"} ${path}`;
+    const signed = typeof init?.body === "string" && init.body.includes('"credential"');
+    const [status, body] = (signed ? routes[`${key} signed`] : undefined) ?? routes[key] ?? [404, { detail: "nope" }];
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
+}
+
+// A pretend Windows Hello at localhost, and a server that keeps nothing without its answer.
+const ASKS: Record<string, [number, unknown]> = {
+  [`PUT ${SETUP}`]: [409, { detail: "setup.needs_passkey" }],
+  [`POST ${SETUP}/options`]: [200, { options: { challenge: "abc" } }],
+};
+function windowsHello() {
+  class FakeCredential {
+    toJSON() {
+      return { id: "signed" };
+    }
+  }
+  vi.stubGlobal("PublicKeyCredential", Object.assign(FakeCredential, {
+    parseCreationOptionsFromJSON: (o: unknown) => o,
+    parseRequestOptionsFromJSON: (o: unknown) => o,
+  }));
+  vi.stubGlobal("navigator", { credentials: { get: vi.fn(() => Promise.resolve(new FakeCredential())) } });
+  vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
 }
 
 function sent(fetch: ReturnType<typeof serve>): unknown {
@@ -186,6 +207,161 @@ describe("setting a project up with one approval", () => {
     expect(screen.getByText(/The agents Sage already has stay as they are/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Use the scout's new draft" }));
     expect(brief).toHaveValue("Sage helps people plan meals.");
+  });
+
+  it("says beside the button that it is saved, until something changes", async () => {
+    const approved = { brief: "The approved words.", documents: ["README.md"], set_at: "2026-12-23T08:00:00Z" };
+    const fetch = serve({ [`GET ${SETUP}`]: [200, { ...OPEN, approved }], [`PUT ${SETUP}`]: [200, OPEN] });
+    show({ agents: [] });
+    const brief = await screen.findByRole("textbox", { name: "Project brief" });
+    expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    await userEvent.type(brief, " More.");
+    expect(screen.getByText(/^Not approved yet: the agents keep reading/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    expect(await screen.findByText(/^Approved and saved\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    expect(screen.queryByRole("button", APPROVE)).not.toBeInTheDocument();
+    expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    expect(sent(fetch)).toMatchObject({ setup: { brief: "The approved words. More." } });
+    await userEvent.type(brief, " Again.");
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    expect(screen.queryByText(/^Approved and saved\./)).not.toBeInTheDocument();
+  });
+
+  it("an agent ticked after the approval needs one of its own", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const props = { slug: "sage", name: "Sage", brief: "Meals.", documents: [], capMinor: null, busy: false, onApproved: vi.fn() };
+    const { rerender } = render(<ProjectSetup {...props} agents={[WRITER]} />);
+    await userEvent.click(await screen.findByRole("button", APPROVE));
+    expect(await screen.findByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} agents={[]} />);
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} agents={[RESEARCH]} />);
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+  });
+
+  describe("after an approval that failed", () => {
+    const X = { brief: "Words X.", documents: [], set_at: "2026-12-23T08:00:00Z" };
+    const NEXT = { brief: "Words X. And Y.", documents: [], set_at: "2026-12-24T08:00:00Z" };
+    const AGAIN = /^We could not check which brief is saved now\. Approve again/;
+
+    // Approve X, change it to Y, have that approval fail, then go back to X.
+    async function failThenUndo(fails: Record<string, [number, unknown]>) {
+      const routes: Record<string, [number, unknown]> = { [`GET ${SETUP}`]: [200, { ...OPEN, approved: X }], [`PUT ${SETUP}`]: [200, { ...OPEN, approved: X }] };
+      serve(routes);
+      show({ agents: [] });
+      const brief = await screen.findByRole("textbox", { name: "Project brief" });
+      await userEvent.click(screen.getByRole("button", APPROVE));
+      await screen.findByRole("button", { name: "Approved" });
+      Object.assign(routes, fails);
+      await userEvent.type(brief, " And Y.");
+      await userEvent.click(screen.getByRole("button", APPROVE));
+      await screen.findByRole("alert");
+      const help = document.getElementById(brief.getAttribute("aria-describedby") ?? "")?.textContent;
+      fireEvent.change(brief, { target: { value: X.brief } });
+      expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+      expect(screen.queryByText(/^Approved and saved\./)).not.toBeInTheDocument();
+      return { help, routes, brief };
+    }
+
+    it("a part kept: the new brief is the one in use, and the old words can be approved again", async () => {
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [409, { detail: "setup.part_done" }] });
+      expect(help).toBe("The brief you approved. Every agent reads it first.");
+      expect(screen.getByText(/^Not approved yet: the agents keep reading/)).toBeInTheDocument();
+      expect(screen.queryByText(/Last approved/)).not.toBeInTheDocument();
+    });
+
+    it("no clear answer to the signed approval: the page does not guess, until one goes through", async () => {
+      windowsHello();
+      const { help, routes, brief } = await failThenUndo({ ...ASKS, [`PUT ${SETUP} signed`]: [503, { detail: "setup.store_unavailable" }] });
+      expect(help).toMatch(AGAIN);
+      expect(screen.getByText(AGAIN)).toBeInTheDocument();
+      routes[`PUT ${SETUP} signed`] = [200, { ...OPEN, approved: NEXT }];
+      await userEvent.click(screen.getByRole("button", APPROVE));
+      expect(await screen.findByText(/^Approved and saved\./)).toBeInTheDocument();
+      expect(screen.queryByText(AGAIN)).not.toBeInTheDocument();
+      await userEvent.type(brief, "!");
+      expect(screen.getByText(/^Last approved 24 Dec 2026, 12:00\. One approval/)).toBeInTheDocument();
+    });
+
+    it("the database did not answer before Windows Hello was asked: nothing can have been kept", async () => {
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [503, { detail: "setup.store_unavailable" }] });
+      expect(help).toMatch(/^Not approved yet: the agents keep reading/);
+      expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+    });
+
+    it("a new project whose first call was dropped still shows the scout's draft as not approved", async () => {
+      const answer = serve({ [`GET ${SETUP}`]: [200, OPEN] });
+      show();
+      const button = await screen.findByRole("button", APPROVE);
+      answer.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+      await userEvent.click(button);
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByText(/^Drafted by the scout\./)).toBeInTheDocument();
+      expect(screen.queryByText(AGAIN)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    });
+
+    it("refused: nothing was kept, so the brief from before is still the one in use", async () => {
+      const { help } = await failThenUndo({ [`PUT ${SETUP}`]: [409, { detail: "setup.passkey_failed" }] });
+      expect(help).toMatch(/^Not approved yet: the agents keep reading/);
+      expect(screen.getByText("The brief you approved. Every agent reads it first.")).toBeInTheDocument();
+      expect(screen.getByText(/^Last approved 23 Dec 2026, 12:00\./)).toBeInTheDocument();
+    });
+  });
+
+  it("says that an unticked Board box does not switch the Board off, and where to do that", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    show({ agents: [] });
+    const board = await screen.findByRole("checkbox", { name: /The Board checks the agents' work/ });
+    const note = /^Unticked, this leaves the Board as it is\. To switch it off, go to Customize, then Settings, then Board approvals\.$/;
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    await userEvent.click(board);
+    expect(screen.getByText(note)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    expect(await screen.findByText(/^Approved and saved\./)).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
+  it("follows a cap changed elsewhere on the page, but never over one the person typed", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const props = { slug: "sage", name: "Sage", brief: "Meals.", documents: [], agents: [], busy: false, onApproved: vi.fn() };
+    const { rerender } = render(<ProjectSetup {...props} capMinor={null} />);
+    const cap = await screen.findByLabelText("Most it may spend a month (USD)");
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "20.00");
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    expect(await screen.findByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} capMinor={2000} />); // the approval's own cap, read back
+    expect(cap).toHaveValue("20.00");
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    rerender(<ProjectSetup {...props} capMinor={5000} />);
+    expect(cap).toHaveValue("50");
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    await userEvent.type(cap, "5");
+    rerender(<ProjectSetup {...props} capMinor={3000} />);
+    expect(cap).toHaveValue("505");
+  });
+
+  it.each([
+    ["the box followed it", ""],
+    ["another number stood in the box", "30"],
+  ])("a cap changed elsewhere needs a new approval, also when the approved one is typed back: %s", async (_, other) => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const props = { slug: "sage", name: "Sage", brief: "Meals.", documents: [], agents: [], busy: false, onApproved: vi.fn() };
+    const { rerender } = render(<ProjectSetup {...props} capMinor={null} />);
+    const cap = await screen.findByLabelText("Most it may spend a month (USD)");
+    fireEvent.change(cap, { target: { value: "20" } });
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    await screen.findByRole("button", { name: "Approved" });
+    rerender(<ProjectSetup {...props} capMinor={2000} />);
+    expect(screen.getByRole("button", { name: "Approved" })).toBeDisabled();
+    if (other !== "") fireEvent.change(cap, { target: { value: other } });
+    rerender(<ProjectSetup {...props} capMinor={5000} />);
+    expect(cap).toHaveValue(other === "" ? "50" : other);
+    fireEvent.change(cap, { target: { value: "20" } });
+    expect(screen.getByRole("button", APPROVE)).toBeEnabled();
+    expect(screen.queryByText(/^Approved and saved\./)).not.toBeInTheDocument();
   });
 
   it("says what is missing before it can be approved", async () => {
@@ -348,10 +524,18 @@ describe("what may not work yet", () => {
     show({ planned: ["Phone desk"], unclear: ["Answers calls"], claims: [claim] });
     expect(await screen.findByLabelText("Coming, not available yet")).toHaveValue("Maps");
     expect(screen.getByLabelText("Not clear if it works yet")).toHaveValue("");
-    expect(screen.getByText(/These notes belong to the scout's new draft/)).toBeVisible();
+    expect(screen.getByText(/These notes belong to the scout's draft/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Use the scout's new draft" }));
     expect(screen.getByLabelText("Coming, not available yet")).toHaveValue("Phone desk");
     expect(screen.getByLabelText("Not clear if it works yet")).toHaveValue("Answers calls");
     expect(screen.queryByText(/These notes belong to/)).toBeNull();
+  });
+
+  it("does not say that the brief differs when only a list does", async () => {
+    const approved = { brief: "Same words.", documents: [], planned: [], unclear: [], set_at: "2026-12-18T09:00:00Z" };
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, approved }] });
+    show({ brief: "Same words.", unclear: ["Answers calls"], claims: [claim] });
+    expect(await screen.findByText(/What is shown above, the brief or its lists, is not exactly the same\./)).toBeVisible();
+    expect(screen.queryByText(/brief shown above/)).toBeNull();
   });
 });
