@@ -28,7 +28,7 @@ from agentzaaheen.core.runner.chain_review import (
     capped,
     read_review,
 )
-from agentzaaheen.core.runner.tool_loop import NOTHING_READ, PLACE_RULE
+from agentzaaheen.core.runner.tool_loop import GIVEN_ONLY, NOTHING_READ, PLACE_RULE
 from agentzaaheen.core.sdk import Evidence, Finding
 from agentzaaheen.core.store import ChainReview, ReviewVerdict
 from agentzaaheen.plugins.roles import STARTER_ROLES
@@ -110,6 +110,10 @@ def test_an_outside_fact_without_its_link_is_always_lowered_also_beside_other_li
 def test_none_excuses_no_result_that_read_nothing_or_only_restates() -> None:
     unread = made(body=f"All fine.\n\n({NOTHING_READ})")
     assert capped(READY, 1, [unread], brief=True).points == (UNREAD_POINT,)
+    given = made(
+        body=f"All fine.\n\n({GIVEN_ONLY.format(day='2027-01-01')})"
+    )  # the facts alone: no tool used
+    assert capped(READY, 1, [given], brief=True).points == (UNREAD_POINT,)
     assert capped(READY, 2, [post()], brief=True).points == (RESTATED_POINT,)
 
 

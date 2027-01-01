@@ -19,6 +19,7 @@ from agentzaaheen.core.policy.fact_sheets import FactSheetControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner.agent import AgentResult, RunTicket
 from agentzaaheen.core.runner.today_facts import BOARD_HEADING, HEADING, NOT_COLLECTED, Collected
+from agentzaaheen.core.runner.tool_loop import GIVEN_ONLY, NOTHING_READ
 from agentzaaheen.core.sdk.fact_sheet import FactSheet
 from agentzaaheen.core.store import (
     AgentChain,
@@ -37,10 +38,18 @@ from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import Rig, rig
 from tests.integration.test_board_send_back import NEEDS, READY
 from tests.integration.test_chain_runs import notes
-from tests.integration.test_check_before_work import CARD, READ, SAID, Claude, Nights, Project, nights
+from tests.integration.test_check_before_work import (
+    CARD,
+    READ,
+    SAID,
+    Claude,
+    Nights,
+    Project,
+    nights,
+)
 from tests.integration.test_dashboard_ask import ME, WORKSPACE
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
-from tests.integration.test_tool_loop import ScriptedModel
+from tests.integration.test_tool_loop import ScriptedModel, findings
 from tests.unit.test_connector_reads import github_card
 from tests.unit.test_fact_sections import FINE, count, live, sheet
 from tests.unit.test_fact_sections import card as fact_card
@@ -371,6 +380,27 @@ def test_a_task_keeps_one_sheet_of_its_own_workspace_while_it_runs(
         with pytest.raises(StoreError):
             async with r.db.scoped(TENANT, EVA).connection() as conn:
                 await conn.execute("UPDATE agentzaaheen.agent_tasks SET sheet_public = true")
+
+    rig(test_db, library, use)
+
+
+def test_an_answer_from_the_facts_alone_says_so_and_not_that_nothing_was_checked(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    """A person's task of 1 Jan 2027: true numbers from the sheet, under a note that none was checked."""
+    said = SAID.format("Subscribers", f"Subscribers: {NUMBER} (facts, {{day}}).")
+
+    async def use(r: Rig) -> None:
+        day = r.clock().date().isoformat()
+        model = ScriptedModel([said.replace("{day}", day)])
+        n, _desk = await ready(r, "coder", model, Claude())
+        await n.asking.ask(WORKSPACE, n.agent, "How many subscribers?", actor=ME)
+        await n.asking.wait()
+        (found,) = await findings(r)
+        assert GIVEN_ONLY.format(day=day) in found["body"]
+        assert NOTHING_READ not in found["body"]
+        assert "rests on no source" not in found["body"]
+        assert f"only on the facts code collected on {day}" in found["body"]
 
     rig(test_db, library, use)
 

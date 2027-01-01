@@ -95,11 +95,12 @@ class FactsGiven:
     now: datetime | None = None
     old: bool = False  # the sheet is no longer today's
     carried: bool = False
+    day: str = ""  # the sheet's own day, by the owner's clock: the one its lines count from
 
     @classmethod
     def of(cls, sheet: FactSheet, view: SheetView, *, now: datetime, carried: bool = False) -> FactsGiven:
         """The run's part of ``sheet``, as it stands at ``now``."""
-        return cls(view, sheet.made_at, now, is_old_sheet(sheet, now), carried)
+        return cls(view, sheet.made_at, now, is_old_sheet(sheet, now), carried, sheet.day.isoformat())
 
     @property
     def told(self) -> bool:
@@ -112,13 +113,9 @@ class FactsGiven:
         return self.carried or self.told
 
 
-def _day(made_at: datetime) -> str:
-    return made_at.date().isoformat()
-
-
 def facts_day(given: FactsGiven | None) -> str:
     """The day of the facts the run may name as the place of a number; "" when it was given none."""
-    return "" if given is None or not given.told or given.made_at is None else _day(given.made_at)
+    return "" if given is None or not given.told else given.day
 
 
 def _time(at: datetime) -> str:
@@ -144,7 +141,7 @@ def facts_section(given: FactsGiven | None, closed: Sequence[str] = ()) -> str:
     if given.old:
         head += f", collected {age_text(given.made_at, given.now)}"
     dated = DATED.format(time=_time(given.made_at))
-    place = f" {NAMED.format(day=_day(given.made_at))}" if given.told else ""
+    place = f" {NAMED.format(day=given.day)}" if given.told else ""
     return f"{head}\n{given.view.text}\n{dated}{place}\n{shut}\n"
 
 
@@ -177,9 +174,9 @@ def board_facts(sheet: FactSheet | None, *, began: datetime, given: Collection[s
         return BoardFacts(PromptPart(f"{BOARD_HEADING}\n{BOARD_NONE} {NO_APPROVAL}", DataClass.INTERNAL))
     parts = [section for section in Section if section.value in given]
     view = board_view(sheet, parts, now=began) if parts else public_view(sheet)
-    use = BOARD_USE.format(time=_time(sheet.made_at), day=_day(sheet.made_at))
+    use = BOARD_USE.format(time=_time(sheet.made_at), day=sheet.day.isoformat())
     text = f"{BOARD_HEADING}\n{use}\n{NO_APPROVAL}\n{view.text}"
-    day = _day(sheet.made_at) if parts else ""
+    day = sheet.day.isoformat() if parts else ""
     return BoardFacts(PromptPart(text, DataClass.INTERNAL), view.ours, day)
 
 

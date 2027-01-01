@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -697,11 +698,13 @@ def test_an_address_sends_only_so_many_files_an_hour() -> None:
 
 def test_files_are_read_one_at_a_time_and_a_long_queue_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     at_work, most, real = [0], [0], files.parsed
+    full = threading.Event()  # nothing is read before the queue was seen full, however slow the computer is
 
     def slow(name: str, raw: bytes) -> files.Parsed:
         at_work[0] += 1
         most[0] = max(most[0], at_work[0])
-        time.sleep(0.2)
+        assert full.wait(30)
+        time.sleep(0.02)
         at_work[0] -= 1
         return real(name, raw)
 
@@ -711,7 +714,10 @@ def test_files_are_read_one_at_a_time_and_a_long_queue_is_refused(monkeypatch: p
         judge = at(world, "203.0.113.99", organiser=True)
         sent = [pool.submit(send, one) for one in guests]
         until(lambda: parts(world).reading.waiting("guest") == WAITING_IN_ALL)
-        assert send(judge).status_code == 200
+        until(lambda: sum(one.done() for one in sent) == 3)  # refused at once: the others still wait
+        for_judge = pool.submit(send, judge)
+        full.set()
+        assert for_judge.result().status_code == 200
         answers = [one.result() for one in sent]
         assert sorted(a.status_code for a in answers) == [200] * 7 + [503] * 3
         assert {a.json()["detail"] for a in answers if a.status_code == 503} == {"file.busy"}
