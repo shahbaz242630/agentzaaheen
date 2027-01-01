@@ -16,8 +16,12 @@ are): each earlier point ``settled`` or ``open``, each new point's kind from a c
   serious. An answer that contradicts itself is no review either, in both directions: it is asked for once
   more, then a person decides. It is never read as a yes, and never mended by code;
 - the points kept (what the agent gets, and the next round checks) are the serious new ones and the open
-  earlier ones **in their first words**, so an old number can not grow into a new demand;
+  earlier ones **in their first words**, so an old number can not grow into a new demand. The row holds five;
+  any more that stand go on beside it, to every check and to the Board's own version (``Review.more``);
 - a small remark is never a point. It is only told to the owner, behind the summary.
+
+``why`` in an earlier point's answer is not read by code, on purpose: it makes the reviewer look at the new
+result for each point before it gives the verdict, and the trial with the real model was run with it.
 
 The caps of :func:`~agentzaaheen.core.runner.chain_review.capped`, two send-backs at most, the daily cap, the
 spend and the matters that are always a person's hold as in the first round.
@@ -40,7 +44,10 @@ from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SUM
 
 MAX_BEFORE_CHARS = 6_000  # of the version before, sent only to compare with: half of what one review may read
 EARLIER_HEAD = "## Your earlier points"
-REMARK = "Small remark, no reason to send it back:"
+# One sentence for the end of the first round's rules. It makes nothing a fault that was none.
+FIRST_WORDS = (
+    "If you send the result back, name every fault now: in a later round only a serious new one still counts."
+)
 # The tags of every block the reviewer reads, which no text inside a block may open or close.
 BLOCK_TAG = re.compile(r"</?\s*(?:chain_result|reviewer_notes|previous_result)", re.IGNORECASE)
 _KEYS = frozenset({"earlier", "new", "verdict", "summary"})
@@ -74,11 +81,11 @@ class Later:
 
     verdict: ReviewVerdict
     summary: str = field(repr=False)
-    points: tuple[str, ...] = field(repr=False)
+    points: tuple[str, ...] = field(repr=False)  # every one that stands, also more than a row holds
+    remarks: tuple[str, ...] = field(default=(), repr=False)
     settled: int = 0
     open: int = 0
     serious: int = 0
-    minor: int = 0
 
 
 LATER_RULES = (
@@ -87,9 +94,11 @@ LATER_RULES = (
     "fault stays as said above. What may send the result back NOW, and the shape of your answer, are only "
     "what this section says.\n"
     "1. First your earlier points, one by one, each by its number. Look in the new result itself. "
-    "settled: the change is there, or the words at fault are gone, or code's sections show that it was "
-    "not possible. open: the fault is still there. Judge each point as it was written: never ask for more "
-    "under an old number.\n"
+    "settled: the change is there, or the words at fault are gone, or the fault it names is no longer "
+    "there (a figure now has its right source, for example), or code's sections show that it was not "
+    "possible or never was a fault. open: the fault is still there. A source settles a point only when "
+    "code's record of the run, a web link or the project's brief backs it: one that the result only names "
+    "settles nothing. Judge each point as it was written: never ask for more under an old number.\n"
     "2. Then new points. The time for small ones was the first round. A new point sends the result back "
     "only when it is serious, and its kind says why:\n"
     "- untrue: it states as fact something untrue, made up or not backed by any source, says that a "
@@ -125,8 +134,13 @@ LATER_RETRY = (
 )
 
 
+def first_rules(rules: str) -> str:
+    """The reviewer's system words in the first round: its rules, then to say everything at once."""
+    return f"{rules}\n{FIRST_WORDS}"
+
+
 def later_rules(rules: str) -> str:
-    """The reviewer's system words in a later round: the first round's, unchanged, then what differs."""
+    """The reviewer's system words in a later round: the same rules, unchanged, then what differs."""
     return f"{rules}\n\n{LATER_RULES}"
 
 
@@ -197,7 +211,9 @@ class Earlier:
             return RoundFault.VERDICT
         if not isinstance(summary, str) or not summary.strip():
             return RoundFault.SUMMARY
-        serious = [p for kind, p in new if kind is not NewKind.MINOR]
+        serious = list({_same(p): p for kind, p in new if kind is not NewKind.MINOR}.values())
+        if len(serious) > MAX_POINTS:  # a row could not hold them all, so the next round would not know them
+            return RoundFault.NEW
         minor = [p for kind, p in new if kind is NewKind.MINOR]
         still = {_same(p) for p in open_points}
         settled = {_same(p) for _, p in self.points} - still
@@ -206,21 +222,23 @@ class Earlier:
             return RoundFault.CONTRADICTS
         if any(_same(p) in settled for p in serious):
             return RoundFault.CONTRADICTS
-        # The new ones first: when there is no room for all, the next round still checks each earlier one.
+        # The new ones first: they are kept nowhere else, and the next round has each earlier one anyway.
         points = [*(p for p in serious if _same(p) not in still), *open_points]
-        said = " ".join([summary.strip(), *([REMARK, *minor] if minor else [])])
         return Later(
             ReviewVerdict(verdict),
-            said,
+            summary.strip(),
             tuple(points),
+            tuple(minor),
             settled=len(settled),
             open=len(open_points),
             serious=len(serious),
-            minor=len(minor),
         )
 
     def _open(self, answers: object) -> list[str] | None:
-        """The earlier points still open, in their first words; ``None`` unless each is answered once."""
+        """The earlier points still open, the newest round's first, in their first words.
+
+        ``None`` unless each is answered, once.
+        """
         if not isinstance(answers, list) or len(answers) != len(self.points):
             return None
         states: dict[int, str] = {}
@@ -233,7 +251,29 @@ class Earlier:
             if state not in ("settled", "open"):
                 return None
             states[n] = state
-        return [point for n, (_, point) in enumerate(self.points, start=1) if states[n] == "open"]
+        standing = [said for n, said in enumerate(self.points, start=1) if states[n] == "open"]
+        return [point for _, point in sorted(standing, key=lambda said: -said[0])]
+
+
+def to_fix(rounds: Sequence[ChainReview], now: int) -> tuple[str, ...]:
+    """What the agent is told to fix in round ``now``: the points of the round before.
+
+    A row holds five. When it is full, points of a still earlier round may stand beside it, and no row says
+    which. So each of those goes along, to be checked: nothing the Board will look at is left unsaid.
+    """
+    last = next((r for r in rounds if r.round == now - 1), None)
+    if last is None:
+        return ()
+    if len(last.points) < MAX_POINTS:
+        return last.points
+    told = {_same(p) for p in last.points}
+    more = []
+    for review in sorted((r for r in rounds if r.round < now - 1), key=lambda r: -r.round):
+        for point in review.points:
+            if _same(point) not in told:
+                told.add(_same(point))
+                more.append(f"From round {review.round}, make sure that it is settled: {point}")
+    return (*last.points, *more)
 
 
 def _new(found: object) -> list[tuple[NewKind, str]] | None:
@@ -263,13 +303,15 @@ def _same(text: str) -> str:
 __all__ = [
     "BLOCK_TAG",
     "EARLIER_HEAD",
+    "FIRST_WORDS",
     "LATER_RETRY",
     "LATER_RULES",
     "MAX_BEFORE_CHARS",
-    "REMARK",
     "Earlier",
     "Later",
     "NewKind",
     "RoundFault",
+    "first_rules",
     "later_rules",
+    "to_fix",
 ]

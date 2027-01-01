@@ -6,6 +6,7 @@ given in the later round's real shape.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Sequence
 from dataclasses import replace
@@ -13,16 +14,21 @@ from uuid import UUID
 
 import pytest
 
-from agentzaaheen.core.llm_gateway.board_review import ReviewSkip
+from agentzaaheen.core.llm_gateway import PromptPart
+from agentzaaheen.core.llm_gateway.board_review import ReviewReply, ReviewSkip
+from agentzaaheen.core.policy.board_list import BoardDecision
+from agentzaaheen.core.runner.board_decide import BoardCode, BoardDecider, BoardLook
 from agentzaaheen.core.runner.board_rounds import (
     EARLIER_HEAD,
+    FIRST_WORDS,
     LATER_RETRY,
     LATER_RULES,
     MAX_BEFORE_CHARS,
-    REMARK,
     Earlier,
     NewKind,
     RoundFault,
+    first_rules,
+    to_fix,
 )
 from agentzaaheen.core.runner.chain_review import (
     MAX_REVIEWED_CHARS,
@@ -37,7 +43,7 @@ from agentzaaheen.core.store import AgentRun, ChainReview, ResultDecision, Revie
 from agentzaaheen.core.store.chain_reviews import MAX_POINTS, MAX_SUMMARY
 from tests.fixtures.later_rounds import asked_about
 from tests.unit.test_agent_results import FIRST, WORDS, Claude, World
-from tests.unit.test_board_decide import MODEL, NOW
+from tests.unit.test_board_decide import MODEL, NOW, BoardData, kept
 from tests.unit.test_board_fix import found, written
 from tests.unit.test_board_send_back import World as ChainWorld
 from tests.unit.test_chain_review import PACK, SPACE
@@ -135,8 +141,8 @@ def test_the_later_rules_come_after_the_unchanged_first_ones() -> None:
     (again,) = world.queued()
     world.end(runs, again)
     (first, _), (second, parts) = claude.asked
-    assert first == rules_text(PACK)
-    assert second == f"{first}\n\n{LATER_RULES}"
+    assert first == first_rules(rules_text(PACK)) == f"{rules_text(PACK)}\n{FIRST_WORDS}"
+    assert second == f"{rules_text(PACK)}\n\n{LATER_RULES}"  # it is not told to name every fault now
     assert asked_about(parts) == [DATE, PRICE]
     assert world.decisions() == [(1, "sent_back"), (2, "accepted")]
     hashes = [d.details["rules_hash"] for d in world.audit if d.action.startswith("board.")]
@@ -161,7 +167,9 @@ def test_settled_with_only_small_new_remarks_passes_and_the_owner_reads_them() -
     assert world.decisions() == ["sent_back", "accepted"]
     kept = world.store.kept[-1]
     assert (kept.verdict, kept.points) == (ReviewVerdict.READY, ())
-    assert kept.summary == f"Looked again. {REMARK} Shorten the title. Add an example."
+    assert kept.summary == (
+        "Looked again. Small remarks (2), no reason to send it back: Shorten the title. Add an example."
+    )
 
 
 def test_small_remarks_beside_an_open_point_never_reach_the_agent() -> None:
@@ -317,6 +325,7 @@ def test_more_points_than_fit_keep_the_new_serious_ones_first_and_lose_no_earlie
     read = read_later(later([OPEN] * 5, *new), _earlier(*old))
     assert isinstance(read, Review)
     assert read.points == ("New A.", "New B.", "Old 0.", "Old 1.", "Old 2.")
+    assert read.more == ("Old 3.", "Old 4.")
     assert len(read.points) == MAX_POINTS
     third = Earlier.of([_review(2, *read.points), _review(1, *old)], 3, [], customer_side=False)
     assert third is not None
@@ -329,11 +338,93 @@ def test_an_open_point_said_again_as_new_counts_once() -> None:
     assert read.points == (DATE,)
 
 
-def test_long_remarks_never_break_the_summarys_limit() -> None:
-    read = read_later(later([OK], ("minor", "word " * 90), summary="s " * 100), _earlier(DATE))
+@pytest.mark.parametrize("count", [1, 2, 5])
+def test_a_long_summary_never_hides_the_small_remarks(count: int) -> None:
+    remarks = [("minor", f"Remark{n} " + "word " * 30) for n in range(count)]
+    read = read_later(later([OK], *remarks, summary="long " * 60), _earlier(DATE))
     assert isinstance(read, Review)
     assert len(read.summary) <= MAX_SUMMARY
+    assert f"Small remarks ({count}), no reason to send it back:" in read.summary
+    assert all(f"Remark{n}" in read.summary for n in range(count))  # each is at least begun
     assert (read.verdict, read.points) == (ReviewVerdict.READY, ())
+
+
+def test_an_answer_cut_off_in_a_later_round_is_logged_as_cut_off(capsys: pytest.CaptureFixture[str]) -> None:
+    class Cut(Claude):
+        async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+            return replace(await super().ask(system, parts), cut_off=len(self.asked) == 2)
+
+    world = played(Cut(ROUND_1, later([OK, OK])[:60], later([OK, OK])))
+    (line,) = lines(capsys, "board_review_bad_shape")
+    assert line["reason"] == "review_shape.cut_off"
+    assert world.decisions() == ["sent_back", "accepted"]
+
+
+# ---- more points than a row can hold
+
+OLD = ("Take the phone number out.", "Old B.", "Old C.", "Take the home address out.")
+NEW = ("Take 'certified' out.", "Take 'guaranteed' out.")
+
+
+def _six(*third: str) -> tuple[Versions, Claude]:
+    """Four points in round 1, two new untrue ones in round 2; all six stand in round 3."""
+    first = json.dumps({"verdict": "needs_changes", "summary": "Four faults.", "points": OLD})
+    second = later([OPEN] * 4, *(("untrue", p) for p in NEW))
+    claude = Claude(first, second, *(third or (later([OPEN] * 6),)), own=[written()])
+    return Versions(claude, found().body), claude
+
+
+def test_the_boards_own_version_is_written_with_every_point_that_stands() -> None:
+    world, claude = _six()
+    world.play()
+    assert world.decisions() == ["sent_back", "sent_back", "fixed"]
+    assert [len(r.points) for r in world.store.kept] == [4, 5, 5]  # a row never holds more
+    assert world.store.kept[-1].points == (*NEW, *OLD[:3])  # the newest round's first
+    (wrote,) = claude.wrote
+    notes = wrote.split('<reviewer_notes trust="untrusted">\n')[1].split("\n</reviewer_notes>")[0]
+    assert notes.splitlines() == [f"- {p}" for p in (*NEW, *OLD)]  # also the one the row dropped
+    fixed = next(d for d in world.audit if d.action == "board.fixed")
+    assert fixed.details["points"] == 6
+
+
+def test_in_round_three_the_agent_is_told_the_points_the_row_dropped() -> None:
+    world, _ = _six()
+    world.end(world.first())
+    world.end(world.again())
+    handed = asyncio.run(world.results.handed(SPACE, world.again()))
+    assert handed is not None
+    assert handed.sent_back is not None
+    assert handed.sent_back.points == (
+        *NEW, *OLD[:3], f"From round 1, make sure that it is settled: {OLD[3]}",
+    )  # fmt: skip
+
+
+def test_only_a_full_row_brings_points_of_older_rounds_along() -> None:
+    rounds = [_review(2, NAME), _review(1, DATE, PRICE)]
+    assert to_fix(rounds, 3) == (NAME,)  # there was room for every open one: the others are settled
+    assert to_fix(rounds, 2) == (DATE, PRICE)
+    assert to_fix([], 2) == ()
+
+
+def test_a_name_in_a_point_the_row_dropped_still_stops_the_board() -> None:
+    data = BoardData()
+    look = BoardLook(SPACE, kept(ReviewVerdict.NEEDS_CHANGES, NEW), (found(),), False, "rules")
+
+    def code(more: tuple[str, ...]) -> object:
+        judged = BoardDecider(data, clock=lambda: NOW)._judged(
+            replace(look, more=more), BoardDecision.SEND_BACK
+        )
+        return asyncio.run(judged)
+
+    assert code(("Take the address out.",)) is None
+    assert code(("Take Fatima Example out.",)) is BoardCode.LEAK
+
+
+def test_more_new_serious_points_than_a_row_holds_do_not_count() -> None:
+    made = _earlier(DATE)
+    six = [("untrue", f"New {n}.") for n in range(6)]
+    assert read_later(later([OK], *six), made) is RoundFault.NEW
+    assert isinstance(read_later(later([OK], *six[:5], six[0]), made), Review)  # one said twice is one
 
 
 # ---- hostile words

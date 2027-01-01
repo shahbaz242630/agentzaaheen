@@ -84,6 +84,7 @@ from agentzaaheen.core.runner.board_rounds import (
     LATER_RETRY,
     Earlier,
     RoundFault,
+    first_rules,
     later_rules,
 )
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
@@ -216,6 +217,7 @@ class Review:
     summary: str
     points: tuple[str, ...]
     outside: OutsideFacts = OutsideFacts.UNLINKED
+    more: tuple[str, ...] = ()  # in a later round: points that stand too, beyond those a row can hold
 
 
 class ShapeFault(StrEnum):
@@ -262,9 +264,26 @@ def read_later(text: str, earlier: Earlier) -> Review | ShapeFault | RoundFault:
         return later
     say(get_logger("agentzaaheen.chains"), "board_later_round_judged", attempt=earlier.round,
         points_settled=later.settled, points_open=later.open, points_serious=later.serious,
-        points_minor=later.minor)  # fmt: skip
-    review = _shaped(later.verdict.value, later.summary, list(later.points))
-    return review if isinstance(review, ShapeFault) else _with_outside(review, found)
+        points_minor=len(later.remarks))  # fmt: skip
+    summary = _with_remarks(later.summary, later.remarks)
+    review = _shaped(later.verdict.value, summary, list(later.points))
+    if isinstance(review, ShapeFault):  # pragma: no cover  # each part was checked above
+        return review
+    more = tuple(shortened(p, MAX_POINT) for p in later.points[MAX_POINTS:])
+    return _with_outside(replace(review, more=more), found)
+
+
+def _with_remarks(summary: str, remarks: Sequence[str]) -> str:
+    """The summary, then the small remarks: each is at least begun, whatever the length of the rest."""
+    if not remarks:
+        return summary
+    head = (
+        f"{shortened(summary, MAX_SUMMARY // 2)} Small remarks ({len(remarks)}), no reason to send it back:"
+    )
+    room = MAX_SUMMARY - len(head)
+    if sum(len(r) + 1 for r in remarks) > room:
+        remarks = [shortened(r, room // len(remarks) - 1) for r in remarks]
+    return " ".join([head, *remarks])
 
 
 def _object(text: str) -> dict[str, object] | ShapeFault:
@@ -665,7 +684,8 @@ class BoardReviewer:
         if self._board is None:
             return review
         rules = rules_hash(self._system(earlier))
-        look = BoardLook(workspace, review, findings, customer_side, rules, fix)
+        more = () if asked.review is None else asked.review.more
+        look = BoardLook(workspace, review, findings, customer_side, rules, fix, more=more)
         return await self._decided(self._board, look, before)
 
     async def _decided(self, board: BoardDecider, look: BoardLook, before: BoardCode | None) -> ChainReview:
@@ -734,9 +754,9 @@ class BoardReviewer:
                 facts=_facts(done.sources, findings),
             )  # fmt: skip
         persons = persons_matter(done.task, every, proposed=await tasks.proposed(run_ids))
-        look = BoardLook(
-            workspace, review, findings, customer_side, rules_hash(self._system(earlier)), fix, own, persons
-        )
+        more = () if asked.review is None else asked.review.more
+        rules = rules_hash(self._system(earlier))
+        look = BoardLook(workspace, review, findings, customer_side, rules, fix, own, persons, more)
         decided = await self._decided(self._board, look, before)
         if own is None:
             return AgentReviewed(decided)
@@ -764,7 +784,9 @@ class BoardReviewer:
 
     def _system(self, earlier: Earlier | None) -> str | None:
         """The reviewer's rules for this round."""
-        return self._rules if self._rules is None or earlier is None else later_rules(self._rules)
+        if self._rules is None:
+            return None
+        return first_rules(self._rules) if earlier is None else later_rules(self._rules)
 
     async def _asked(  # noqa: PLR0913  # what is judged, what the project has, and what was said before
         self,

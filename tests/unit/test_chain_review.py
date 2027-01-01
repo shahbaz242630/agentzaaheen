@@ -19,6 +19,7 @@ import pytest
 from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import AuditDraft
+from agentzaaheen.core.runner.board_rounds import first_rules
 from agentzaaheen.core.runner.chain_review import (
     ANSWER_SHAPE,
     MAX_REVIEWED_CHARS,
@@ -250,7 +251,7 @@ def test_a_finished_run_is_reviewed_once_kept_and_audited() -> None:
     )
     assert (kept.chain_run, kept.last_task) == (RUN, TASK)
     system, parts = claude.asked[0]
-    assert system == rules_text(PACK)
+    assert system == first_rules(rules_text(PACK))
     heads = [p.text.split("\n")[0] for p in parts]
     assert heads == ["## The owner's task", "## The project's name", "## The result to review"]
     [audit] = data.audit
