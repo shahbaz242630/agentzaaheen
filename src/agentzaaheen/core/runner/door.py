@@ -37,6 +37,7 @@ from pydantic import ValidationError
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.policy import (
     AgentPolicy,
+    DenyReason,
     Effect,
     ProjectPolicy,
     RunState,
@@ -53,6 +54,7 @@ from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
     Action,
     ActionLevel,
+    RequestRule,
     SourceError,
     ToolLevel,
     ToolSpec,
@@ -65,11 +67,13 @@ from agentzaaheen.core.store import Database
 
 MAX_ARGUMENT_BYTES = 8 * 1024
 MAX_ANSWER_CHARS = 200_000  # an answer longer than this is cut before it enters the run
+WRONG_CALLS_WARNED = 3  # an agent this often wrong in one run is not learning from what it is told
 MAX_PROPOSALS = 20  # per run: more than this is not working
 
 # Runs one read tool: (its arguments, its checked target) -> its answer as text. Fails as ``SourceError``.
 ToolRun = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
-# Checks one tool's arguments: None if they fit, else a short safe reason (never the words).
+# Checks one tool's arguments: None if they fit, else a short safe reason (never the words). It raises
+# ``WrongRequestError`` instead when the agent can put them right.
 ArgsCheck = Callable[[Mapping[str, object]], str | None]
 # Whether a target of one kind exists and belongs to the workspace.
 TargetOwner = Callable[[UUID, Target], bool]
@@ -112,13 +116,34 @@ class DoorChecks:
     def validate_args(self, spec: ToolSpec, args: Mapping[str, object]) -> str | None:
         """Plain data under the size cap, then the tool's own check if it has one."""
         try:
+            return self._problem(spec, args)
+        except WrongRequestError as exc:
+            return exc.reason_code
+
+    def wrong_request(self, spec: ToolSpec, args: Mapping[str, object]) -> WrongRequestError | None:
+        """How to put right arguments the gate refused; ``None`` when that is not for the agent to know."""
+        try:
+            self._problem(spec, args)
+        except WrongRequestError as exc:
+            return exc
+        return None
+
+    def _problem(self, spec: ToolSpec, args: Mapping[str, object]) -> str | None:
+        try:
             sent = json.dumps(dict(args), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             return "the arguments are not plain data"
-        if len(sent.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-            return "the arguments are too big"
         check = self._args.get(spec.name)
-        return None if check is None else check(args)
+        problem = None if check is None else check(args)
+        if problem is None and len(sent.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+            raise WrongRequestError(
+                RequestRule.TOO_LONG,
+                f"The arguments are too long together: at most {MAX_ARGUMENT_BYTES:,} bytes, and you sent "
+                f"{len(sent.encode('utf-8')):,} (a letter outside English takes 2 or more). Send less text.",
+                sent=len(args),
+                chars=len(sent),
+            )
+        return problem
 
     def owns_target(self, project_id: UUID, target: Target) -> bool:
         """Only a kind with a known owner check, and only when it says yes."""
@@ -163,6 +188,7 @@ class ToolDoor:
         self._clock = clock
         self._ledger = Ledger(db, tenant_id)
         self._proposals: list[Action] = []
+        self._wrong_calls = 0  # calls in this run whose own arguments were wrong
         self._log = get_logger("agentzaaheen.runner")
 
     @property
@@ -219,6 +245,11 @@ class ToolDoor:
         await self._ledger.record(audit_draft(decision, call, self._state, now=now, correlation_id=uuid4()))
         if not decision.allowed or spec is None:
             reason = decision.reason.value if decision.reason is not None else "door.refused"
+            wrong = None
+            if decision.reason is DenyReason.BAD_ARGS and spec is not None:
+                wrong = self._checks.wrong_request(spec, call.args)
+            if wrong is not None:
+                return self._wrong(call.tool, wrong, reason)
             say(self._log, "tool_call_refused", tool=call.tool, reason=reason)
             return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE)
         if decision.effect is Effect.EXECUTE:
@@ -231,18 +262,8 @@ class ToolDoor:
             return await self._said(spec.name, "door.no_runner")
         try:
             said = await run(call.args, call.target)
-        except WrongRequestError as exc:  # nothing was sent: the log gets the rule and sizes, never the words
-            say(
-                self._log,
-                "tool_call_wrong_request",
-                tool=spec.name,
-                code=exc.rule.value,
-                count=exc.sent,
-                chars=exc.chars,
-                limit=exc.limit,
-            )
-            reason = f"door.failed.{exc.rule.value}"
-            return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE, advice=exc.advice)
+        except WrongRequestError as exc:
+            return self._wrong(spec.name, exc, f"door.failed.{exc.rule.value}")
         except SourceError as exc:
             refused = await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
             return replace(refused, failed=call_code(spec.name, exc.reason_code))
@@ -299,6 +320,24 @@ class ToolDoor:
         if not check.passed:
             note = "Held: it would carry something that must not leave, so it can never be approved."
         return ToolAnswer(allowed=True, text=note, proposal_id=action.id)
+
+    def _wrong(self, tool: str, wrong: WrongRequestError, reason: str) -> ToolAnswer:
+        """The call itself was wrong, so nothing ran: the log gets the rule and sizes, never the words."""
+        run_id = str(self._state.run_id)
+        say(
+            self._log,
+            "tool_call_wrong_request",
+            tool=tool,
+            run_id=run_id,
+            code=wrong.rule.value,
+            count=wrong.sent,
+            chars=wrong.chars,
+            limit=wrong.limit,
+        )
+        self._wrong_calls += 1
+        if self._wrong_calls == WRONG_CALLS_WARNED:  # once in a run
+            say(self._log, "tool_calls_keep_going_wrong", run_id=run_id, tool=tool, count=self._wrong_calls)
+        return ToolAnswer(allowed=False, reason=reason, failed=NO_OUTAGE, advice=wrong.advice)
 
     async def _said(self, tool: str, reason: str) -> ToolAnswer:
         say(self._log, "tool_call_refused", tool=tool[:80], reason=reason)

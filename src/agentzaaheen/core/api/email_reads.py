@@ -36,6 +36,7 @@ from agentzaaheen.core.policy.email_drafts import (
     EMAIL_DRAFT_SPEC,
     EMAIL_THREAD,
     args_problem,
+    check_args,
     greeting_name,
 )
 from agentzaaheen.core.sdk import (
@@ -200,7 +201,7 @@ class EmailReads:
         return RunTools(
             runs={EMAIL_READ: run},
             owners={EMAIL_THREAD: owns},
-            args={EMAIL_DRAFT: lambda args: args_problem(args, hosts)},
+            args={EMAIL_DRAFT: lambda args: check_args(args, hosts)},
             drafters={EMAIL_DRAFT: drafter},
             stands={EMAIL_READ: await self._stands(workspace, stored=bool(answerable))},
         )

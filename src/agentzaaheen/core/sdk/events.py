@@ -751,9 +751,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "tool_call_wrong_request": LogEvent(
         "info",
-        what="An agent's call to {tool} was not made, its request was wrong ({code}). Arguments sent: "
-        "{count}. Characters sent: {chars}. Most allowed: {limit}.",
+        what="An agent's call to {tool} in run {run_id} was not made, its request was wrong ({code}). "
+        "Arguments sent: {count}. Characters sent: {chars}. Most allowed: {limit}.",
         explains="code",
+    ),
+    "tool_calls_keep_going_wrong": LogEvent(
+        "warning",
+        what="An agent's run {run_id} has now made {count} wrong tool calls, the last to {tool}.",
+        why="Each time it was told the rule and a right example, and it still did not get it right.",
+        next="Read this run's tool_call_wrong_request lines for the rules it broke and report them to "
+        "Claude: the tool's description or the agent's instructions may mislead it.",
     ),
     "agent_tools_cannot_run": LogEvent(
         "warning",

@@ -332,6 +332,8 @@ def test_a_granted_run_proposes_a_reply_frozen_to_the_emails_own_sender(
             assert (shaped.allowed, shaped.reason) == (False, "gate.bad_args")
             assert (foreign.allowed, foreign.reason) == (False, "gate.target_not_owned")
             assert (linked.allowed, linked.reason) == (False, "gate.bad_args")
+            assert "Send only email and body" in shaped.advice
+            assert linked.advice == ""  # a link that is not allowed: no help to get one through
             records = Records(db.scoped(TENANT, SHOP))
             first, other = (
                 await records.get_action(ready.proposal_id),

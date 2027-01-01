@@ -9,6 +9,7 @@ tools are refusals with a code, each written to the audit chain, never a crash.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
@@ -23,7 +24,7 @@ from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, RunTicket
 from agentzaaheen.core.runner import door as door_module
 from agentzaaheen.core.runner.door import DoorChecks, ToolAnswer, wrapped
-from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust
+from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust, one_text
 from agentzaaheen.core.store import AuditRows, Database, KillSwitchRows, SwitchScope
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_policy_agents import ME
@@ -291,6 +292,31 @@ def test_a_failing_tool_is_a_code_never_a_crash(test_db: ScratchDb, library: Rol
     answers, during = calls(("uptime.read", {}), ("uptime.read", {}))
     go(test_db, library, FakeAgent(during=during), ran)
     assert [a.reason for a in answers] == ["door.failed.net.timeout"] * 2
+
+
+def test_the_third_wrong_call_of_a_run_is_a_warning_once(
+    test_db: ScratchDb, library: RoleLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def check(args: Mapping[str, object]) -> str | None:
+        one_text(args, "q", limit=5, example='{"q": "word"}')
+        return None
+
+    wrong = ("uptime.read", {"q": "purple-walrus"})
+    answers, during = calls(wrong, ("uptime.read", {"q": "fine"}), wrong, wrong, wrong)
+    audited = go(
+        test_db, library, FakeAgent(during=during), Ran(), checks=DoorChecks(args={"uptime.read": check})
+    )
+    assert [a.reason for a in answers] == ["gate.bad_args", None, *["gate.bad_args"] * 3]
+    assert "at most 5 are allowed" in answers[0].advice
+    assert [code for _, code in audited] == ["gate.bad_args", "gate.allowed", *["gate.bad_args"] * 3]
+    out = capsys.readouterr()
+    lines = [json.loads(x) for x in (out.out + out.err).splitlines() if x.startswith("{")]
+    single = [x for x in lines if x["event"] == "tool_call_wrong_request"]
+    (warned,) = [x for x in lines if x["event"] == "tool_calls_keep_going_wrong"]
+    assert [(x["code"], x["chars"], x["limit"]) for x in single] == [("args.too_long", 13, 5)] * 4
+    assert (warned["level"], warned["count"]) == ("warning", 3)
+    assert {x["run_id"] for x in single} == {warned["run_id"]}
+    assert "purple-walrus" not in json.dumps([*single, warned])
 
 
 def test_a_read_tool_with_no_way_to_run_is_refused(test_db: ScratchDb, library: RoleLibrary) -> None:

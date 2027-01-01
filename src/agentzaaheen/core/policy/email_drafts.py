@@ -39,7 +39,7 @@ import re
 from collections.abc import Collection, Mapping
 from urllib.parse import urlsplit
 
-from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust
+from agentzaaheen.core.sdk import DataClass, RequestRule, ToolLevel, ToolSpec, Trust, WrongRequestError
 
 EMAIL_DRAFT = "email.draft"
 EMAIL_THREAD = "email_thread"  # the target kind: the stored email the draft answers
@@ -173,6 +173,47 @@ def args_problem(args: Mapping[str, object], link_hosts: Collection[str] = ()) -
     return body_problem(args["body"], link_hosts)
 
 
+def check_args(args: Mapping[str, object], link_hosts: Collection[str] = ()) -> str | None:
+    """:func:`args_problem` for an agent's own call: raises ``WrongRequestError`` for what it can put right.
+
+    A link that is not allowed stays a plain refusal: nobody is told how to get one through.
+    """
+    problem = args_problem(args, link_hosts)
+    if problem not in _PUT_RIGHT:
+        return problem
+    body = args.get("body")
+    rule, why = _PUT_RIGHT[problem]
+    if problem == BAD_SHAPE:
+        rule, why = _shape(args)
+    chars = len(body) if isinstance(body, str) else None
+    if problem == TOO_LONG:
+        why = f"{why} You sent {chars} characters."
+    raise WrongRequestError(rule, f"{why} {_TAKES}", sent=len(args), chars=chars, limit=MAX_DRAFT_CHARS)
+
+
+_TAKES = (
+    f"Send only email and body, the body as plain text of 1 to {MAX_DRAFT_CHARS} characters, like "
+    '{"email": "<the email id from email.read>", "body": "Hello, thank you for your message."}.'
+)
+_PUT_RIGHT: Mapping[str | None, tuple[RequestRule, str]] = {
+    BAD_SHAPE: (RequestRule.WRONG_TYPE, "The body must be one text in quotes."),
+    EMPTY: (RequestRule.EMPTY, "The body is empty."),
+    TOO_LONG: (RequestRule.TOO_LONG, "The body is too long."),
+    NOT_PLAIN_TEXT: (RequestRule.BAD_CHARACTERS, "The body holds HTML tags or hidden characters."),
+}
+
+
+def _shape(args: Mapping[str, object]) -> tuple[RequestRule, str]:
+    """What is wrong with arguments that are not exactly one text ``body`` (``email`` is out already)."""
+    if not args:
+        return RequestRule.MISSING, "The body is missing."
+    if "body" not in args:
+        return RequestRule.WRONG_NAME, "The reply's text must be called body."
+    if len(args) > 1:
+        return RequestRule.EXTRA, "You sent an argument this tool does not take."
+    return _PUT_RIGHT[BAD_SHAPE]
+
+
 __all__ = [
     "EMAIL_DRAFT",
     "EMAIL_DRAFT_SPEC",
@@ -185,5 +226,6 @@ __all__ = [
     "THREAD_ARG",
     "args_problem",
     "body_problem",
+    "check_args",
     "greeting_name",
 ]

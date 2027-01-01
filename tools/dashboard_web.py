@@ -23,7 +23,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from agentzaaheen.core.net import NetError
 from agentzaaheen.core.net.model import MAX_QUERY_CHARS, SearchResult, check_query
-from agentzaaheen.core.net.web_read import MAX_URL, Page, check_page_url, read_page
+from agentzaaheen.core.net.web_read import (
+    MAX_URL,
+    BadlyWrittenAddressError,
+    Page,
+    check_page_url,
+    read_page,
+)
 from agentzaaheen.core.policy import Target
 from agentzaaheen.core.sdk import (
     DataClass,
@@ -104,8 +110,8 @@ def web_runs(reader: Reader = read_page, searcher: Searcher | None = None) -> di
     async def read(args: Mapping[str, object], _target: Target | None) -> str:
         url = one_text(args, "url", limit=MAX_URL, example=_READ_EXAMPLE)
         try:
-            check_page_url(url)  # only how it is written; the reader checks it again, and where it leads
-        except NetError as exc:
+            check_page_url(url)
+        except BadlyWrittenAddressError as exc:
             raise WrongRequestError(
                 RequestRule.BAD_ADDRESS,
                 f"This url cannot be read: {exc.plain}. Send one public https address, like {_READ_EXAMPLE}.",
@@ -113,6 +119,8 @@ def web_runs(reader: Reader = read_page, searcher: Searcher | None = None) -> di
                 chars=len(url),
                 limit=MAX_URL,
             ) from None
+        except NetError:  # it breaks a safety rule: the reader refuses and logs it, with no help to repair it
+            pass
         return page_answer(await reader(url))
 
     runs: dict[str, ToolRun] = {WEB_READ: read}

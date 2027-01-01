@@ -5,14 +5,22 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from urllib.parse import urlsplit
 
 import pytest
 
 from agentzaaheen.core.api.email_reads import limit_of
+from agentzaaheen.core.net import NetError
 from agentzaaheen.core.net.model import SearchResult
-from agentzaaheen.core.net.web_read import Page
+from agentzaaheen.core.net.web_read import BadlyWrittenAddressError, Page, read_page
 from agentzaaheen.core.policy.data_sources import NO_OUTAGE, call_code
-from agentzaaheen.core.runner.door import ToolAnswer
+from agentzaaheen.core.policy.email_drafts import (
+    EMAIL_DRAFT,
+    EMAIL_DRAFT_SPEC,
+    LINK_NOT_ALLOWED,
+    check_args,
+)
+from agentzaaheen.core.runner.door import DoorChecks, ToolAnswer
 from agentzaaheen.core.runner.tool_loop import _refused
 from agentzaaheen.core.sdk import RequestRule, WrongRequestError, explain, one_text
 from tools.dashboard_web import READ_SPEC, SEARCH_SPEC, WEB_READ, WEB_SEARCH, web_runs
@@ -87,7 +95,10 @@ def test_only_the_spaces_around_the_words_go() -> None:
         ({"url": "https://example.com/" + "x" * 500}, RequestRule.TOO_LONG),
         ({"url": f"http://{SECRET}.example/"}, RequestRule.BAD_ADDRESS),
         ({"url": f"{SECRET}.example"}, RequestRule.BAD_ADDRESS),
-        ({"url": "https://127.0.0.1/"}, RequestRule.BAD_ADDRESS),
+        ({"url": "https://intranet/"}, RequestRule.BAD_ADDRESS),
+        ({"url": "https://a..com/"}, RequestRule.BAD_ADDRESS),
+        ({"url": "https://example.com:port/"}, RequestRule.BAD_ADDRESS),
+        ({"url": "https://example.com/a b"}, RequestRule.BAD_ADDRESS),
         ({"url": "https://[not-closed/"}, RequestRule.BAD_ADDRESS),
     ],
 )
@@ -96,6 +107,47 @@ def test_a_wrong_page_address_says_which_rule(args: dict[str, object], rule: Req
     assert error.rule is rule
     assert '{"url": "https://www.example.com/page"}' in error.advice
     assert SECRET not in f"{error} {error.advice}"
+
+
+FORBIDDEN = (
+    "https://169.254.169.254/latest",
+    "http://169.254.169.254/latest",  # never told to write it with https
+    "https://127.0.0.1/",
+    "https://[::1]/",
+    "https://127.1/",
+    "https://2130706433/",
+    "https://0x7f000001/",
+    "https://localhost/",
+    "https://localhost./",
+    "http://localhost:3000/",
+    "https://db.internal/",
+    "http://printer.local/",
+    "https://user:pw@example.com/",
+    "https://example.com:8443/",
+    "http://example.com:8443/",
+)
+
+
+@pytest.mark.parametrize("url", FORBIDDEN)
+def test_an_address_that_breaks_a_safety_rule_is_refused_with_no_help_to_repair_it(
+    url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def never(host: str) -> Sequence[str]:
+        raise AssertionError(host)
+
+    async def reader(address: str) -> Page:
+        return await read_page(address, resolver=never)
+
+    with pytest.raises(NetError) as caught:
+        asyncio.run(web_runs(reader)[WEB_READ]({"url": url}, None))  # type: ignore[arg-type]
+    assert caught.value.reason_code == "net.blocked"
+    assert not isinstance(caught.value, (WrongRequestError, BadlyWrittenAddressError))
+    out = capsys.readouterr()
+    (line,) = [x for x in (out.out + out.err).splitlines() if "web_read_failed" in x]
+    said = json.loads(line)
+    assert (said["level"], said["code"]) == ("warning", "net.blocked")
+    assert said["host"] == urlsplit(url).hostname
+    assert "pw" not in line
 
 
 def test_an_address_that_is_not_https_says_so() -> None:
@@ -117,6 +169,45 @@ def test_the_email_tool_uses_the_same_rules(args: dict[str, object], rule: Reque
         limit_of(args)
     assert caught.value.rule is rule
     assert '{"limit": 5}' in caught.value.advice
+
+
+@pytest.mark.parametrize(
+    ("args", "rule"),
+    [
+        ({}, RequestRule.MISSING),
+        ({SECRET: "Hi"}, RequestRule.WRONG_NAME),
+        ({"body": "Hi", "cc": SECRET}, RequestRule.EXTRA),
+        ({"body": [SECRET]}, RequestRule.WRONG_TYPE),
+        ({"body": "  "}, RequestRule.EMPTY),
+        ({"body": SECRET + "x" * 8_000}, RequestRule.TOO_LONG),
+        ({"body": "x" * 9_000}, RequestRule.TOO_LONG),
+        ({"body": f"<b>{SECRET}</b>"}, RequestRule.BAD_CHARACTERS),
+    ],
+)
+def test_a_wrong_email_draft_is_told_what_to_put_right(args: dict[str, object], rule: RequestRule) -> None:
+    checks = DoorChecks(args={EMAIL_DRAFT: check_args})
+    assert checks.validate_args(EMAIL_DRAFT_SPEC, args) == rule.value
+    error = checks.wrong_request(EMAIL_DRAFT_SPEC, args)
+    assert error is not None
+    assert error.rule is rule
+    assert "at most" in error.advice or "1 to 8000 characters" in error.advice
+    assert SECRET not in f"{error} {error.advice}"
+
+
+def test_a_link_in_a_draft_is_refused_with_no_help_to_get_it_through() -> None:
+    checks, args = DoorChecks(args={EMAIL_DRAFT: check_args}), {"body": "See https://evil.example/x"}
+    assert checks.validate_args(EMAIL_DRAFT_SPEC, args) == LINK_NOT_ALLOWED
+    assert checks.wrong_request(EMAIL_DRAFT_SPEC, args) is None
+
+
+def test_a_draft_over_the_byte_cap_says_so() -> None:
+    error = DoorChecks(args={EMAIL_DRAFT: check_args}).wrong_request(
+        EMAIL_DRAFT_SPEC,
+        {"body": "\u0645" * 5_000},  # 5,000 Arabic letters: 10,000 bytes
+    )
+    assert error is not None
+    assert error.rule is RequestRule.TOO_LONG
+    assert "at most 8,192 bytes" in error.advice
 
 
 def test_the_model_is_told_to_repair_a_wrong_request_and_to_leave_any_other_refusal() -> None:
