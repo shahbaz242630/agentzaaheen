@@ -20,6 +20,9 @@ import {
   settingProblem,
 } from "./ConnectorsPanel";
 
+// Long walks through the connect form take 4 to 5 s on a busy computer; the usual limit is 5.
+vi.setConfig({ testTimeout: 15_000 });
+
 // Never a real key, in no vendor's shape.
 const KEY = "zk_live_" + "Q7".repeat(12);
 // Another vendor's shape, made up, split so no secret scanner trips on it.
