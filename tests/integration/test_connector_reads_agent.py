@@ -285,5 +285,5 @@ def test_each_workspaces_connections_are_read_behind_its_own_wall(
         return await reads.newest(rows[EVA]), await reads.newest(rows[ZAAHEEN])
 
     mine, theirs = rig(test_db, library, use)
-    assert "No payment service is connected for Eva" in mine
+    assert "No payment service is connected to this app for Eva" in mine
     assert "Stripe is connected, but there are no numbers from it now" in theirs

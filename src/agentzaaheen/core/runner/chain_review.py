@@ -133,6 +133,13 @@ NOT_YET = (
     "work yet. A result that says or implies that a thing on either list works, or promises it, is at "
     "fault: at most needs_changes, and the point names the thing. It may call a planned thing planned."
 )
+USES = (
+    "What the product uses and what is connected to this app are two separate facts. 'The brief lists it' "
+    "and 'it is not connected' are both true together: never a contradiction, never a fault. Read 'no "
+    "payment service is connected' as 'connected to this app'. It is a fault to say that the product does "
+    "not use a service because it is not connected, to call one connected because the product uses it, or "
+    "to give numbers of one that is not connected when nothing that was read holds them."
+)
 ANSWER_SHAPE = (
     "## Your answer\n"
     "Answer with one JSON object and nothing else, in exactly this shape:\n"
@@ -157,6 +164,7 @@ ANSWER_SHAPE = (
     "Never ask for the numbers such a source could not give. A number the source itself gave is not unknown: "
     "'it reports 0 requests, and it is paused' is right. It is a fault to use that number as proof that all "
     "is well or that usage or demand fell, or to give it without the pause.\n"
+    f"- {USES}\n"
     "- The project's brief, when it is shown, is the owner's approved text about the product. What a result "
     "says of the product itself needs no other source where the brief supports it. A claim that goes beyond "
     f"the brief needs its source like any other. {NOT_YET}\n"

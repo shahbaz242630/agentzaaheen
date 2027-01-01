@@ -15,6 +15,11 @@ agent's tools says how it stands in the workspace (:class:`SourceState`, given w
 :attr:`~SourceState.PAUSED` or :attr:`~SourceState.TROUBLED`: news the agent reports. What could not be looked
 at is :attr:`~SourceState.UNCHECKED`. None of them ever stops a run.
 
+**Connected here is not the same as used by the product.** The reader is told both apart (:data:`TWO_FACTS`):
+which services are connected to this app (:attr:`SourceFacts.linked`, each source's own word for it, whatever
+tools the agent holds), and which of those not connected the brief's own list of services names
+(:attr:`SourceFacts.listed`). Neither is ever worked out from the other.
+
 **What happened while it worked** is recorded too: a tool that failed, or answered that it could not read all
 of its source (:class:`PartlyRead`), is kept with the finding (:func:`call_mark`) and shown to the reviewer
 (:class:`RunRecord`), so an honest "it could not be read" is told apart from an excuse. Only a real outage
@@ -127,7 +132,7 @@ _STATE_WORDS: Mapping[SourceState, str] = {
         "report; what it would say is unknown, never zero, and it is not the same as not set up"
     ),
     SourceState.UNCHECKED: "it could not be checked whether this is connected, so do not say that it is not",
-    SourceState.NOT_SET_UP: "NOT SET UP in this project, so it has no data here",
+    SourceState.NOT_SET_UP: "NOT SET UP in this app for this project, so it has no data here",
     SourceState.NOT_HERE: "NOT AVAILABLE in this app, so it has no data here",
 }
 
@@ -139,6 +144,21 @@ _NO_TOOL = (
     "Not one of your tools has anything to answer from here: call none of them, say what is missing, and "
     "claim nothing else."
 )
+
+# For the agent, whatever is connected. The reviewer's rules say the same (``chain_review.USES``).
+TWO_FACTS = (
+    "What the product uses and what is connected to this app are two separate facts. A service the product "
+    "uses may not be connected here, and one that is not connected may still be used: never take one for "
+    "the other. Name one only where the task needs it, as 'not connected to this app', never only "
+    "'not connected'."
+)
+
+
+def linked(state: SourceState) -> bool | None:
+    """Whether a service that stands so is connected to this app; ``None``: that could not be checked."""
+    if state is SourceState.UNCHECKED:
+        return None
+    return state not in _MISSING and state is not SourceState.KEPT
 
 
 def absent(tool: str) -> SourceState:
@@ -163,6 +183,10 @@ class SourceFacts:
     custom: bool = False
     # The task or the project's brief gives an https address, so a page can be opened without a search.
     address: bool = False
+    # Each service this app can connect, by our own name for it, and whether this project connected it
+    # (``None``: could not be checked), also those that none of the agent's tools reads.
+    linked: Mapping[str, bool | None] = field(default_factory=dict)
+    listed: frozenset[str] = frozenset()  # those of them that the brief's own list of services names
 
     @property
     def _no_search(self) -> bool:
@@ -224,7 +248,7 @@ class SourceFacts:
             )
         missing = _either([one.none for one in found])
         ways = _either([one.connect for one in found])
-        return f"No {missing} is connected in this project. Connect {ways} and I can do this."
+        return f"No {missing} is connected to this app for this project. Connect {ways} and I can do this."
 
     def _words(self, tool: str, state: SourceState) -> str:
         if tool == "web.read" and state is SourceState.READY and self._no_search:
@@ -247,6 +271,35 @@ class SourceFacts:
             )
         return "\n".join(said)
 
+    def _services(self) -> str:
+        """Which services are connected to this app, and which the brief lists that are not; "" if not known.
+
+        It ends with a line break.
+
+        Only our own names of services stand here, never a word of the brief.
+        """
+        groups = (
+            ("connected", True),
+            ("NOT connected, so the app's own tools cannot read them", False),
+            ("could not be checked", None),
+        )
+        said = [
+            f"- {words}: {', '.join(names)}."
+            for words, state in groups
+            if (names := sorted(name for name, found in self.linked.items() if found is state))
+        ]
+        both = sorted(name for name in self.listed if self.linked.get(name) is False)
+        if both:
+            said.append(
+                f"- used by the product, as its brief lists them, and NOT connected here: {', '.join(both)}. "
+                "Both are true."
+            )
+        return (
+            "\n".join(["Which services are connected to this app for this project:", *said, ""])
+            if said
+            else ""
+        )
+
     def for_agent(self) -> str:
         """The prompt's section on what can be read here; "" when there is nothing to say."""
         lines = self._lines(agent=True)
@@ -256,6 +309,8 @@ class SourceFacts:
             "## What can be read in this project\n"
             "Worked out by the system just now, so it counts over older notes and findings:\n"
             f"{lines}\n"
+            f"{self._services()}"
+            f"{TWO_FACTS}\n"
             "Do every part of the task these sources allow. For what is not set up or not available, say so "
             "in one line, in plain words, and go on: never guess it, and never call it zero. What is "
             "connected but paused, unwell or silent now is news: report it, and never call it not connected. "
@@ -271,8 +326,8 @@ class SourceFacts:
         return (
             "## What this project can supply\n"
             "Worked out by code just before the agent worked, not written by the agent. Judge the result "
-            f"against what was possible:\n{lines}"
-        )
+            f"against what was possible:\n{lines}\n{self._services()}"
+        ).rstrip()
 
 
 class PartlyRead(str):
@@ -400,6 +455,7 @@ __all__ = [
     "OUTAGES",
     "OWN_TOOLS",
     "RUN_MARKS",
+    "TWO_FACTS",
     "PartlyRead",
     "RunRecord",
     "SourceFacts",
@@ -407,4 +463,5 @@ __all__ = [
     "absent",
     "call_code",
     "call_mark",
+    "linked",
 ]

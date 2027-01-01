@@ -2313,6 +2313,7 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
         args: dict[str, ArgsCheck] = {}
         drafters: dict[str, Drafter] = {}
         stands: dict[str, SourceState] = {}
+        linked: dict[str, bool | None] = {}
         unsure = False
         for source in sources:
             try:
@@ -2324,13 +2325,21 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
                 continue
             unsure = unsure or found.unsure
             stands |= found.stands  # how the sources behind the tools stand in this workspace
+            linked |= found.linked  # and which outside services are connected here
             specs |= found.specs
             runs |= found.runs
             owners |= found.owners  # e.g. which emails a draft may answer (ADR-045 E4)
             args |= found.args
             drafters |= found.drafters
         return RunTools(
-            specs, runs, owners=owners, args=args, drafters=drafters, stands=stands, unsure=unsure
+            specs,
+            runs,
+            owners=owners,
+            args=args,
+            drafters=drafters,
+            stands=stands,
+            linked=linked,
+            unsure=unsure,
         )
 
     return tools_for

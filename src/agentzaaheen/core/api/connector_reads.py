@@ -61,7 +61,7 @@ from agentzaaheen.core.api.running_totals import is_running_total, running_lines
 from agentzaaheen.core.api.summary import DailySummary, read_summary
 from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown, Percent
 from agentzaaheen.core.policy import RunTools, Target
-from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState
+from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState, linked
 from agentzaaheen.core.sdk import (
     CodeFileRead,
     DataClass,
@@ -198,8 +198,8 @@ def stand_of(card: Card) -> SourceState:
 def not_connected(vendor: str, project: str) -> str:
     """What the agent is told when a project has no live card for that connector."""
     return (
-        f"{vendor} is not connected for {project}: there are no real {vendor} numbers for this project. "
-        "Say so; never guess them."
+        f"{vendor} is not connected to this app for {project}: there are no real {vendor} numbers here. Say "
+        "so; never guess them. Whether the product itself uses it is a separate fact."
     )
 
 
@@ -571,7 +571,9 @@ class ConnectorReads:
         if workspace is None:
             return RunTools()
         runs = {name: self._run(name, workspace) for name in _CARDS}
-        return RunTools(runs=runs, stands=await self._stands(workspace))
+        stands = await self._stands(workspace)
+        services = {_CARDS[tool][1]: linked(state) for tool, state in stands.items()}
+        return RunTools(runs=runs, stands=stands, linked=services)
 
     def _real_card(self, tool: str, workspace: WorkspaceRow) -> Card | None:
         """The tool's live card, or ``None`` when the project has no real one."""
