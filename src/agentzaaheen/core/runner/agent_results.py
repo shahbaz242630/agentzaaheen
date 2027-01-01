@@ -35,6 +35,7 @@ from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
 from agentzaaheen.core.runner.board_decide import FixStep
+from agentzaaheen.core.runner.board_rounds import to_fix
 from agentzaaheen.core.runner.chain_review import (
     VERDICT_WORDS,
     AgentReviewed,
@@ -309,7 +310,9 @@ class AgentResults:
         runs = await self._data.runs_by_id(workspace.workspace_id, [last.run_id])
         customer_side = await self._data.run_customer_side(workspace.workspace_id, last.run_id)
         before = handed_from(runs, customer_side=customer_side)
-        return replace(before, text="", sent_back=SentBack(before.text, sent.points), step=False)
+        first = task.again.first_task
+        points = to_fix((await reviews.rounds([first])).get(first, []), task.again.round)
+        return replace(before, text="", sent_back=SentBack(before.text, points), step=False)
 
     # ---- helpers
 

@@ -59,6 +59,7 @@ from uuid import UUID, uuid4
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.data_sources import SourceFacts
 from agentzaaheen.core.runner.board_decide import FixStep, board_note, sent_back_note
+from agentzaaheen.core.runner.board_rounds import to_fix
 from agentzaaheen.core.runner.brief import ProjectBrief
 from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.shape import needed_a_look
@@ -694,12 +695,13 @@ class ChainRuns:
             return replace(handed, customer_side=True, sent_back=SentBack("", ()))
         runs = await self._data.runs_by_id(workspace.workspace_id, [last.run_id])
         findings = [f for r in runs for f in r.findings]
+        rounds = (await reviews.rounds([link.chain_run])).get(link.chain_run, [])
         customer_side = await self._data.run_customer_side(workspace.workspace_id, last.run_id)
         return replace(
             handed,
             customer_side=handed.customer_side or customer_side,
             data_class=max_data_class(handed.data_class, *(f.data_class for f in findings)),
-            sent_back=SentBack(_as_text(findings), sent.points),
+            sent_back=SentBack(_as_text(findings), to_fix(rounds, link.round)),
         )
 
     # ---- helpers
