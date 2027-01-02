@@ -38,9 +38,10 @@ from agentzaaheen.core.runner.chain_review import (
     read_later,
     rules_text,
 )
+from agentzaaheen.core.runner.tool_loop import Handed, SentBack, sent_back_text
 from agentzaaheen.core.sdk import DataClass, Finding
 from agentzaaheen.core.store import AgentRun, ChainReview, ResultDecision, ReviewVerdict
-from agentzaaheen.core.store.chain_reviews import MAX_POINTS, MAX_SUMMARY
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT, MAX_POINTS, MAX_SUMMARY
 from tests.fixtures.later_rounds import asked_about
 from tests.unit.test_agent_results import FIRST, WORDS, Claude, World
 from tests.unit.test_board_decide import MODEL, NOW, BoardData, kept
@@ -385,6 +386,22 @@ def test_the_boards_own_version_is_written_with_every_point_that_stands() -> Non
     assert notes.splitlines() == [f"- {p}" for p in (*NEW, *OLD)]  # also the one the row dropped
     fixed = next(d for d in world.audit if d.action == "board.fixed")
     assert fixed.details["points"] == 6
+
+
+def test_a_point_of_500_characters_reaches_the_agent_the_next_round_and_the_board_whole() -> None:
+    long = [f"{n} " + ("Say that the trend is not known. " * 20)[: KEPT_POINT - 3] + "." for n in range(6)]
+    assert {len(p) for p in long} == {KEPT_POINT}
+    first = json.dumps({"verdict": "needs_changes", "summary": "Four faults.", "points": long[:4]})
+    second = later([OPEN] * 4, *(("untrue", p) for p in long[4:]))
+    claude = Claude(first, second, later([OPEN] * 6), own=[written()])
+    world = Versions(claude, found().body)
+    world.play()
+    assert world.decisions() == ["sent_back", "sent_back", "fixed"]
+    assert all(f"(round 1) {p}\n" in claude.asked[1] for p in long[:4])  # its own earlier points
+    assert world.store.kept[-1].points == (*long[4:], *long[:3])
+    assert all(f"- {p}\n" in claude.wrote[0] for p in long)
+    told = sent_back_text(Handed("", sent_back=SentBack("Mine.", tuple(long)), step=False))
+    assert all(f"- {p}\n" in told for p in long)
 
 
 def test_in_round_three_the_agent_is_told_the_points_the_row_dropped() -> None:

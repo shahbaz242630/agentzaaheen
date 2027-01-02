@@ -149,9 +149,10 @@ def facts_section(given: FactsGiven | None, closed: Sequence[str] = ()) -> str:
 class BoardFacts:
     """What the Board is sent of the sheet.
 
-    ``ours``: code's own words in it, with no quote of anybody. ``day``: the sheet's, when the agent was given
-    internal parts of it, so it may have named them as the place of a number. ``sent``: false when the review
-    had to go without it.
+    ``ours``: what a version of the Board's own may take its figures from: code's own words in it, and the
+    few pieces of quotes that are safe (:mod:`~agentzaaheen.core.sdk.fact_figures`), never another quote.
+    ``day``: the sheet's, when the agent was given internal parts of it, so it may have named them as the
+    place of a number. ``sent``: false when the review had to go without it.
     """
 
     part: PromptPart
@@ -177,7 +178,8 @@ def board_facts(sheet: FactSheet | None, *, began: datetime, given: Collection[s
     use = BOARD_USE.format(time=_time(sheet.made_at), day=sheet.day.isoformat())
     text = f"{BOARD_HEADING}\n{use}\n{NO_APPROVAL}\n{view.text}"
     day = sheet.day.isoformat() if parts else ""
-    return BoardFacts(PromptPart(text, DataClass.INTERNAL), view.ours, day)
+    ours = "\n".join([use, view.ours, *view.figures])
+    return BoardFacts(PromptPart(text, DataClass.INTERNAL), ours, day)
 
 
 __all__ = [

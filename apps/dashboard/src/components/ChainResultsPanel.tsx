@@ -218,7 +218,7 @@ export function ReviewNote({ review }: { review: ReviewOut }) {
         </div>
       )}
       {review.points.length > 0 && (
-        <ul aria-label="The reviewer's points" className="list-disc pl-5 text-[13px] text-body">
+        <ul aria-label="The reviewer's points" className="list-disc pl-5 text-[13px] wrap-anywhere text-body">
           {review.points.map((point, n) => (
             <li key={n}>
               <ChatMarkdown text={point} />

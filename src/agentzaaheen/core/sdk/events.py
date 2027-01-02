@@ -983,6 +983,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="It is asked once more, then a person decides. If it repeats with 'cut_off', the reviewer's "
         "output cap is too small; with 'contradicts', its verdict did not follow from its own points.",
     ),
+    "board_points_cut": LogEvent(
+        "warning",
+        what="The Board reviewer wrote {count} point(s) longer than {limit} characters; each lost its end.",
+        why="The reviewer is asked for short points, and a much longer one does not fit in the database.",
+        next="Read the point under Results on the Proposals tab: if the end of an instruction is missing, "
+        "the agent did not get it. If this repeats, raise the kept length.",
+    ),
     "board_later_round_judged": LogEvent(
         "info",
         what="The Board looked at a changed result (round {attempt}): of its earlier points "
@@ -1082,6 +1089,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The Board wrote its own version of a result of {workspace} (run {run_id}); the checks said "
         "{reason}.",
         explains="code",
+    ),
+    "board_fix_new_figures": LogEvent(
+        "info",
+        what="The Board's own version of a result holds figures it was not shown: {new_numbers} number(s), "
+        "{new_dates} date(s), {new_times} time(s), {new_identifiers} identifier(s) such as a commit id.",
+        why="Every figure must stand in the agent's result, the task or the facts code collected. One that "
+        "was worked out from others counts as new.",
+        next="Compare the version with the agent's last result on the Proposals tab.",
     ),
     "board_fix_crashed": LogEvent(
         "warning",
