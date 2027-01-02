@@ -110,9 +110,7 @@ def test_p1_needs_a_cited_source_link_or_it_is_kept_as_p2() -> None:
     assert backed.severity is Severity.P1
     bare = checked("title: Outage\nkind: incident\nseverity: P1\nsources: none\nThe site is down.")
     assert (bare.kind, bare.severity) == (FindingKind.INCIDENT, Severity.P2)
-    assert (
-        bare.notes[-1] == "It was rated P1, but P1 needs at least one cited source link: it was kept as P2."
-    )
+    assert bare.notes[-1].startswith("The agent rated it P1. Code keeps P1 only with a cited source link")
 
 
 def test_rating_on_its_own() -> None:

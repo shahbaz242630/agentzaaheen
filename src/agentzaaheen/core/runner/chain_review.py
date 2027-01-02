@@ -71,6 +71,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.llm_gateway import PromptPart
@@ -117,6 +118,7 @@ from agentzaaheen.core.store.chain_reviews import (
 )
 
 BOARD_REVIEWER = "board-reviewer"  # the starter role pack holding the reviewer's rules
+MAX_SITE = 60  # characters of a site's name shown to the reviewer
 MAX_REVIEWED_CHARS = 12_000  # of the last step's answers sent for review
 REVIEW_TRIES = 2  # an answer of the wrong shape is asked for once more
 # The parts that are left out when the gate would refuse them.
@@ -427,6 +429,16 @@ def _web_links(finding: Finding) -> int:
     return sum(1 for e in finding.evidence if e.url is not None)
 
 
+def _sites(finding: Finding) -> str:
+    """Whose page each source number of an answer is: its site only, as the whole link stays here.
+
+    Without it a reviewer read "[1]" as a source that is not named. Code keeps each link with the result.
+    """
+    sites = [urlsplit(e.url).hostname or "" for e in finding.evidence if e.url is not None]
+    named = ", ".join(f"[{n}] {site[:MAX_SITE]}" for n, site in enumerate(sites, start=1) if site)
+    return f", kept beside it and shown to its reader: {named}" if named else ""
+
+
 def _record(findings: Sequence[Finding]) -> RunRecord:
     """How the calls of the run went, as code kept it with its findings."""
     return RunRecord.of(e.metric_id for f in findings for e in f.evidence)
@@ -461,7 +473,8 @@ def reviewed_parts(
     """
     answers = [
         f"### Answer {n}: {f.title} ({f.kind.value}, {f.severity.value}; it cites {_web_links(f)} web "
-        f"link{'s' if _web_links(f) != 1 else ''}; tools it read: {_tools_read(f)})\n{f.body.strip()}"
+        f"link{'s' if _web_links(f) != 1 else ''}{_sites(f)}; tools it read: {_tools_read(f)})\n"
+        f"{f.body.strip()}"
         for n, f in enumerate(findings, start=1)
     ]
     steps = len(chain.steps)

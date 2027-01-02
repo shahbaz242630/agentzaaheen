@@ -720,7 +720,10 @@ def rating(
         notes.append("Its severity was not one we know (P1, P2 or P3), so it was kept as P3.")
     if severity is Severity.P1 and not cited:
         severity = Severity.P2
-        notes.append("It was rated P1, but P1 needs at least one cited source link: it was kept as P2.")
+        notes.append(
+            "The agent rated it P1. Code keeps P1 only with a cited source link, so it stands as P2 here: a "
+            "stronger word in the text is the agent's own rating."
+        )
     return kind, severity, tuple(notes)
 
 
