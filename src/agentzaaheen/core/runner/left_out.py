@@ -38,10 +38,10 @@ _LEFT = re.compile(
     # "I did not read 2 open pull requests", "I have not reviewed the other 12"
     rf"\b(?:i|we)\b[^.;\n]{{0,20}}{_NOT}\s+(?:yet\s+)?(?:able to\s+)?"
     r"(?:review|read|open|check|look at|get to)\w*\b"
-    r"[^.;\n]{0,40}\b(?:others|(?:the )?other (?!field)\w+|remaining|rest|\d{1,3}\s+"
+    r"[^.;\n]{0,40}\b(?:others|(?:the )?other (?!field)\w+|remaining|rest|(?<!#)\d{1,3}\s+"
     rf"{_THINGS})\b"
-    # "12 were not reviewed"
-    rf"|\b\d{{1,3}}\s+(?:\w+\s+){{0,3}}(?:were|was)\s+not\s+(?:yet\s+)?{_DONE}\b"
+    # "12 were not reviewed", never "#38 was not read": that is one change's own number
+    rf"|(?<!#)(?<!PR )(?<!request )\b\d{{1,3}}\s+(?:\w+\s+){{0,3}}(?:were|was)\s+not\s+(?:yet\s+)?{_DONE}\b"
     # "the remaining pages were not opened"
     rf"|\b(?:others?|remaining|rest)\b[^.;\n]{{0,60}}\b(?:(?:were|was)\s+not|(?:have|has)\s+not\s+been)\s+(?:yet\s+)?{_DONE}\b",
     re.IGNORECASE,
