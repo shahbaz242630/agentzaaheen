@@ -18,6 +18,7 @@ from agentzaaheen.core.runner.door import ToolAnswer
 from agentzaaheen.core.runner.passed_on import as_team, ask, faults, notes, shown_findings, tidy
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.sdk.own_notes import NOTES_HEAD
 from agentzaaheen.core.store import TeamFinding
 from tests.unit.test_agent_quality import _spec
 from tests.unit.test_source_prices import Door, Scripted
@@ -336,7 +337,7 @@ def test_a_second_finding_is_tidied_and_noted_too() -> None:
     two = f"{DISK} (cost-watcher).\n---\ntitle: Services\nsources: none\n- \n{UP}"
     result, _ = run([CALL, answer(two), answer(two)])
     assert len(result.findings) == 2
-    assert result.findings[1].body.startswith(f"{UP}\n\n(Unconfirmed, because")
+    assert result.findings[1].body.startswith(f"{UP}\n\n{NOTES_HEAD}\n(Unconfirmed, because")
     assert "Unconfirmed, because" not in result.findings[0].body
 
 
