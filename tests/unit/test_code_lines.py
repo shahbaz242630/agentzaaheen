@@ -89,3 +89,9 @@ def test_odd_text_is_fast() -> None:
         numbered(text, 24_000)
         is_test_file(text)
     assert time.perf_counter() - began < 0.3
+
+
+def test_the_remark_on_a_missing_last_line_break_is_no_line_of_the_file() -> None:
+    remark = "\\ No newline at end of file"
+    patch = f"@@ -3,1 +3,1 @@\n-old\n{remark}\n+new\n{remark}"
+    assert numbered(patch, 500) == (f"@@ -3,1 +3,1 @@\n-old\n{remark}\n3 +new\n{remark}", False)
