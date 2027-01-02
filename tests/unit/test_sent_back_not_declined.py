@@ -61,6 +61,7 @@ def run(
     handed: Handed | None = None,
     scheduled: bool = False,
     facts: SourceFacts | None = CODE,
+    brief: str = "",
 ) -> tuple[AgentResult, Scripted]:
     model = Scripted(replies)
     ticket = SimpleNamespace(
@@ -68,7 +69,9 @@ def run(
         seat=SYSTEM_SEAT, lessons=(), past=(), facts=None, started_at=datetime(2026, 12, 31, tzinfo=UTC),
         run_id=UUID(int=1),
     )  # fmt: skip
-    work = ToolLoopWork("code-reviewer", "Review it.", handed=handed, only_new=scheduled, sources=facts)
+    work = ToolLoopWork(
+        "code-reviewer", "Review it.", handed=handed, only_new=scheduled, sources=facts, brief=brief
+    )
     return asyncio.run(work.run(ticket)), model  # type: ignore[arg-type]
 
 

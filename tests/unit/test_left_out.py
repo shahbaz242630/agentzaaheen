@@ -1,0 +1,105 @@
+"""An answer that leaves work out with calls left, and a writer that gives up on its own product."""
+
+from __future__ import annotations
+
+import pytest
+
+from agentzaaheen.core.policy.data_sources import RunRecord
+from agentzaaheen.core.runner.door import ToolAnswer
+from agentzaaheen.core.runner.left_out import (
+    FROM_BRIEF,
+    go_on,
+    leaves_out,
+    limit_note,
+    not_found_on_web,
+    says_limit,
+)
+from tests.unit.test_sent_back_not_declined import BACK, CALL, CodeDoor, run
+
+LEFT = (
+    "```answer\ntitle: One read\nsources: none\nI read one change (GitHub). I could not review the remaining "
+    "ones because I have reached the limit of 6 tool calls.\n```"
+)
+FULL = "```answer\ntitle: Two read\nsources: none\nBoth changes are fine (GitHub).\n```"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "because I have reached the limit of 6 tool calls per response",
+        "The tool call limit was reached, and I hit the tool-call limit.",
+        "I ran out of tool calls.",
+        "There are no more tool calls available.",
+        "I have used all of my tool calls",
+    ],
+)
+def test_a_limit_of_tool_calls_is_read(text: str) -> None:
+    assert says_limit(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The backend reached its limit of 10,000 API calls.",
+        "Due to a failed call the number is not known.",
+        "No limit was reached.",
+        "I made 6 tool calls.",
+    ],
+)
+def test_other_limits_are_not(text: str) -> None:
+    assert not says_limit(text)
+
+
+def test_work_left_out_is_read() -> None:
+    assert leaves_out("I have not reviewed the other 12 open pull requests.")
+    assert leaves_out("The remaining pages were not opened.")
+    assert not leaves_out("Every open change was reviewed. No other service is connected.")
+
+
+def test_the_run_goes_on_once_and_the_board_sees_its_calls() -> None:
+    result, model = run([CALL, LEFT, CALL, FULL], handed=BACK)
+    told = model.told[2]
+    assert told.startswith("No limit stopped you. You made 1 of your 6 tool calls, so 5 can still be made")
+    assert "up to 2 of them" in told
+    assert result.findings[0].title == "Two read"
+    assert RunRecord.of(e.metric_id for e in result.findings[0].evidence).calls == (2, 6)
+
+
+def test_a_limit_still_claimed_is_noted_and_the_answer_kept() -> None:
+    result, _ = run([CALL, LEFT, LEFT], handed=BACK)
+    assert "That is not so: it made 1 of 6." in result.findings[0].body
+
+
+def test_nothing_is_asked_when_no_call_is_left() -> None:
+    assert go_on("I have reached the limit of 6 tool calls.", 6, 6) == ""
+    assert limit_note("I have reached the limit of 6 tool calls.", 6, 6) == ""
+
+
+def test_what_a_tool_gave_is_kept_with_the_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def use(*_: object, **__: object) -> ToolAnswer:
+        return ToolAnswer(allowed=True, text="coverage 91.25")
+
+    monkeypatch.setattr(CodeDoor, "use", use)
+    said = "```answer\ntitle: Cover\nsources: none\nCoverage is 91.25%, not 64% (GitHub).\n```"
+    result, _ = run([CALL, said], scheduled=True)
+    record = RunRecord.of(e.metric_id for e in result.findings[0].evidence)
+    assert record.figures == {"github.read": ("91.25%",)}
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("the search results provided do not contain information about the product", True),
+        ("I cannot find the product on the public web to verify it", True),
+        ("Writing emails is not my job; the support agent should do it.", False),
+    ],
+)
+def test_a_product_not_found_on_the_web_is_told_apart(reason: str, expected: bool) -> None:
+    assert not_found_on_web(reason) is expected
+
+
+def test_a_writer_that_does_not_find_its_product_is_sent_to_the_brief() -> None:
+    gone = "```answer\ndeclined: The search results do not contain the product Blue Lamp.\n```"
+    result, model = run([CALL, gone, FULL], scheduled=True, brief="Blue Lamp is a reading app.")
+    assert model.told[2] == FROM_BRIEF
+    assert not result.declined

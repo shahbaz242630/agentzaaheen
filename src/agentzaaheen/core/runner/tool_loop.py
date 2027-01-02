@@ -100,6 +100,12 @@ Rules held in code, not by asking nicely:
   does, code says so on the finding (30 Dec 2026: Monitoring wrote "all operational" and read nothing).
 - **A schedule names no topic.** A scheduled run that declines is asked once to choose its own work, or,
   when it says that access is missing which code knows is there, told once what it can read.
+- **Calls left are calls to use.** An answer that leaves work out, or says that its calls were used up when
+  they were not, is asked once to go on (:mod:`~agentzaaheen.core.runner.left_out`). A limit that was not
+  reached is noted on the finding.
+- **What a tool gave is kept.** The answer's figures that stand in a tool's own answer go with the finding
+  (:mod:`~agentzaaheen.core.policy.read_figures`), so the Board does not take a newer number
+  for a made-up one.
 - **Work sent back is never declined.** The agent did the same task before: one that declines is told so
   once; a second time the run fails (:data:`DECLINED_AGAIN`), so nobody reads it as finished.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
@@ -160,9 +166,11 @@ from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.data_sources import NO_OUTAGE, OWN_TOOLS, SourceFacts, call_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
+from agentzaaheen.core.policy.read_figures import calls_mark, figure_marks
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
+from agentzaaheen.core.runner.left_out import FROM_BRIEF, go_on, limit_note, not_found_on_web
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
@@ -1480,6 +1488,7 @@ class ToolLoopWork:
         seen = ""
         tries = 0  # every call it asked for, also a wrong one: at most MAX_CALLS
         called: list[str] = []  # the tools it called, also one that failed, was refused or only proposed
+        shown: dict[str, str] = {}  # what each tool answered: which figures of the answer stand in it
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         failed: dict[str, str] = {}  # each tool with a call that failed: the outage's code if one was
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
@@ -1523,7 +1532,7 @@ class ToolLoopWork:
                         asked,
                         about=about,
                         called=called,
-                        calls_left=tries < MAX_CALLS,
+                        tries=tries,
                         given_facts=facts_day(ticket.facts),
                     )
                     if own or tries < MAX_CALLS
@@ -1539,7 +1548,7 @@ class ToolLoopWork:
                     continue
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
-                    covers=covers, called=called, failed=failed,
+                    covers=covers, called=called, failed=failed, shown=shown, tries=tries,
                 )  # fmt: skip
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1553,6 +1562,7 @@ class ToolLoopWork:
             if said.allowed and said.proposal_id is None and not said.nothing_read:
                 seen += "\n" + said.text
                 read.append(step.tool)
+                shown[step.tool] = f"{shown.get(step.tool, '')}\n{said.text}"
                 if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
                     covers += covers_in(said.text)
                 if step.tool == FINDINGS_READ:
@@ -1581,12 +1591,12 @@ class ToolLoopWork:
         *,
         about: Sequence[str],
         called: Sequence[str],
-        calls_left: bool,
+        tries: int,
         given_facts: str = "",
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
-            return self._decline_refused(step, tools, asked, calls_left=calls_left)
+            return self._decline_refused(step, tools, asked, calls_left=tries < MAX_CALLS)
         said = "\n".join(a.body for a in step.findings)
         idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)
@@ -1599,6 +1609,7 @@ class ToolLoopWork:
             (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
+            ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
         )
         for name, words in reasons:
@@ -1617,6 +1628,8 @@ class ToolLoopWork:
             return ""
         if own or (readable and claims_no_access(step.body, readable)):
             why, words = "declined", not_declined(readable, own=own, calls_left=calls_left)
+        elif brief_text(self.brief) and not_found_on_web(step.body):
+            why, words = "not_found", FROM_BRIEF
         else:
             why, words = "topic", CHOOSE_TOPIC
         if why in asked:
@@ -1661,6 +1674,8 @@ class ToolLoopWork:
         covers: Sequence[DayCover] = (),
         called: Sequence[str] = (),
         failed: Mapping[str, str] | None = None,
+        shown: Mapping[str, str] | None = None,
+        tries: int = 0,
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1714,20 +1729,32 @@ class ToolLoopWork:
             if ticket.door is not None and ticket.door.cannot_run:
                 gone = f"It could not use {', '.join(ticket.door.cannot_run)} in this run: not checked."
                 answers = (replace(answers[0], notes=(*answers[0].notes, gone)), *answers[1:])
+            answers = tuple(
+                replace(a, notes=(*a.notes, note)) if (note := limit_note(a.body, tries, MAX_CALLS)) else a
+                for a in answers
+            )
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
-        found = tuple(self._finding(ticket, a, read, frozenset(opened), failed or {}) for a in answers)
+        calls = (calls_mark(tries, MAX_CALLS),) if tools else ()
+        found = tuple(
+            self._finding(
+                ticket, a, read, frozenset(opened), failed or {},
+                (*figure_marks(f"{a.title}\n{a.body}", shown or {}), *calls),
+            )
+            for a in answers
+        )  # fmt: skip
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
-    def _finding(
+    def _finding(  # noqa: PLR0913, PLR0917  # the answer, and what the run read, opened and noted
         self,
         ticket: RunTicket,
         answer: Answer,
         read: Sequence[str] = (),
         opened: frozenset[str] = frozenset(),
         failed: Mapping[str, str] = NO_FAILURES,
+        marks: Sequence[str] = (),
     ) -> FindingDraft:
         # The links first, in their [n] order (the shape check renumbered them), then the run and tools.
         evidence = [Evidence(url=s) for s in answer.sources[:MAX_SOURCES]]
@@ -1735,6 +1762,7 @@ class ToolLoopWork:
         tools = list(dict.fromkeys(read))[:MAX_TOOL_EVIDENCE]  # each tool once, e.g. github.read
         evidence += [Evidence(metric_id=f"tool:{name}") for name in tools]
         evidence += [Evidence(metric_id=call_mark(name, code)) for name, code in failed.items()]
+        evidence += [Evidence(metric_id=mark) for mark in marks]
         body = answer.body
         notes = list(answer.notes)
         down = [name for name, code in failed.items() if code != NO_OUTAGE]
