@@ -38,9 +38,8 @@ _RUN = rf"{MARK}(?:(?:\s?,?\s?|\s(?:and|or|&)\s){MARK})*"
 _MARKS = re.compile(rf"(?P<code>``[^\n]{{1,200}}?``|`[^`\n]+`)|[ \t]?(?P<marks>\({_RUN}\)|{_RUN})(?!\()")
 _APART = re.compile(r"\]\s?(?:,|\s(?:and|or|&)\s)")  # two numbers with a comma or a word between them
 _FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")  # "```npm install```" on one line is no fence
-_INDENTED = re.compile(r" {0,3}\t| {4}")
-_DEEP = re.compile(r" {0,3}\t\s*\t| {8}")  # code also under a list; less than this is the point's own text
-_POINT = re.compile(r"\s*(?:[-*\u2022]|\d{1,2}[.)])\s+\S")
+_CODE = 4  # spaces more than the text around it that make a line code
+_POINT = re.compile(r"((?:[-*\u2022]|\d{1,2}[.)])\s{1,4})\S")
 _OPENS = re.compile(r"\W*(?:\d{1,2}\W*)?")  # nothing yet but a list, heading or quote mark
 _LAST_WORDS = re.compile(r"(?:(\w+)[*_]*\s+)?[*_]*(\w+)[*_]*\Z")
 _ENDS = re.compile(r"[\w)\"'\u2019\u201d%.!?\u2026`*]\Z")  # what a claim may end with
@@ -100,8 +99,11 @@ def _goes(found: re.Match[str]) -> bool:
 
 
 def _prose(text: str) -> Iterator[tuple[str, bool]]:
-    """Each line, and whether it is the writer's prose: not in a code block of any kind."""
-    fence, listed = "", False
+    """Each line, and whether it is the writer's prose: not in a code block of any kind.
+
+    Four spaces more than the text around it make code; under a list, that text starts after the point's sign.
+    """
+    fence, column = "", 0  # where the text of the list stands; 0: in no list
     for line in text.split("\n"):
         mark = _FENCE.match(line)
         if fence:
@@ -109,11 +111,12 @@ def _prose(text: str) -> Iterator[tuple[str, bool]]:
             if mark and mark[1].startswith(fence) and not line.strip().strip(fence[0]):
                 fence = ""
             continue
-        point = _POINT.match(line) is not None
-        inside = _INDENTED.match(line) is not None
-        code = inside and not (listed and (point or _DEEP.match(line) is None))
-        if line.strip():
-            listed = point or (listed and inside)
+        words = line.strip()
+        indent = len((line[: len(line) - len(line.lstrip())]).expandtabs(4)) if words else 0
+        code = indent >= column + _CODE
+        if words and not code:
+            point = _POINT.match(words)
+            column = indent + len(point[1]) if point else column if indent >= column else 0
         fence = mark[1] if mark else ""
         yield line, not code and not mark
 

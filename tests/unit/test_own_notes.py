@@ -258,6 +258,8 @@ def test_a_marker_the_sentence_needs_stays_and_is_shown(text: str) -> None:
         ("Keep a list [1]. It has its own section [2].", "Keep a list. It has its own section."),
         ("**Lists help** [1].", "**Lists help**."),
         ("- Lists:\n    - Keep one [1].", "- Lists:\n    - Keep one."),
+        ("- Lists.\n\n  They help [1].", "- Lists.\n\n  They help."),
+        ("- One.\n  - Two.\n    - Keep three [1].", "- One.\n  - Two.\n    - Keep three."),
     ],
 )
 def test_a_marker_after_a_claim_goes(text: str, expected: str) -> None:
@@ -269,6 +271,7 @@ def test_a_marker_after_a_claim_goes(text: str, expected: str) -> None:
 @pytest.mark.parametrize(
     "code",
     ["Run this:\n\n    total [1]\n\tnext [1]", "~~~\nx [1]\n```\ny [1]\n~~~",
+     "- Do this:\n\n      echo rows [1]", "1. Do this:\n\n       test left [1] && go",
      "Use ``a ` b [1]`` here.", "````\n```\nx [1]\n````"],
 )  # fmt: skip
 def test_code_of_every_kind_stays(code: str) -> None:

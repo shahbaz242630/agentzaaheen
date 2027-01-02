@@ -40,9 +40,9 @@ _LISTED_ONE = re.compile(r"^- #(\d{1,8}) \(updated ", re.MULTILINE)
 _FILES = re.compile(r"^Changed files: \d+ \((all listed)?", re.MULTILINE)
 _FILE = re.compile(r"--- (\S[^\n]*) \(\w+, \+\d+ -\d+\)")
 _LINE = re.compile(r"(\d{1,9}) [+ ](.*)")
-_PLAIN_PATH = re.compile(
-    r"[\w@.+~/()\[\]$-]{1,120}"
-)  # a name with spaces could be a sentence of its author's
+# A name with spaces, or of many words, could be a sentence of its author's.
+_PLAIN_PATH = re.compile(r"[\w@.+~/()\[\]$-]{1,120}")
+MAX_WORDS = 8  # in one part of a path that a note of ours repeats
 
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
 _NUMBER = re.compile(
@@ -53,9 +53,11 @@ _JUDGES = re.compile(
     r"|\b(?:exposes?|leaks?|breaks?|suffers?)\b"
     r"|\b(?:same|contains?|introduces?|has|have) (?:\w+ ){0,3}"
     r"(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)\b"
-    r"|\b(?:contains?|introduces?|adds?|has|have|creates?) (?:\w+[ -]){0,3}"
-    r"(?:injections?|passwords?|secrets?|tokens?|credentials?|backdoors?|holes?|leaks?|weakness(?:es)?"
-    r"|errors?|mistakes?|regressions?|races?)\b"
+    r"|\b(?:contains?|introduces?|has|have) (?:\w+[ -]){0,3}"
+    r"(?:injections?|backdoors?|(?:security )?holes?|leaks?"
+    r"|weakness(?:es)?|regressions?|race conditions?)\b"
+    r"|\b(?:hard-?coded|leaked|exposed|plain[- ]?text) (?:\w+ )?"
+    r"(?:passwords?|secrets?|tokens?|credentials?|keys?)\b"
     r"|\bvulnerable\b|\bsafe to merge\b|\b(?:is|are|looks?) (?:safe|fine|good|correct|ok(?:ay)?)\b"
     r"|\b(?:can|should|must) be (?:merged|approved|blocked|fixed)\b"
     r"|\b(?:no|missing|lacks?|without) (?:\w+ )?(?:tests?|bugs?|issues?|problems?|flaws?)\b",
@@ -69,7 +71,8 @@ _COMPARED = re.compile(
 )
 # "The same flaws as #41" is a verdict on both.
 _SHARED = re.compile(
-    r"\b(?:same|similar|identical)\b|\b(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)"
+    r"\b(?:same|similar|identical) (?:\w+ ){0,3}"
+    r"(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)\b|\b(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)"
     r" (?:like|as)\b",
     re.IGNORECASE,
 )
@@ -304,7 +307,8 @@ def _guess_note(finding: Told, seen: Changes) -> list[str]:
 
 def _shown_path(path: str) -> str:
     """``path`` as a note of ours may say it: anybody may name a file, also with a whole sentence."""
-    return path if _PLAIN_PATH.fullmatch(path) else "a changed file"
+    words = max(len(re.findall(r"[^\W_]+", part)) for part in path.split("/"))
+    return path if words <= MAX_WORDS and _PLAIN_PATH.fullmatch(path) else "a changed file"
 
 
 def _line_note(finding: Told, seen: Changes) -> list[str]:

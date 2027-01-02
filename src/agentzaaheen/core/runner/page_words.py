@@ -22,12 +22,12 @@ from urllib.parse import urlsplit
 from agentzaaheen.core.runner.source_prices import MARKER, has_amount, marker_numbers
 
 MAX_SITES = 4  # named when asked
-_BESIDE = 3  # words before "(verified)" that may say whose it is: "212 reviews (verified)"
+_BESIDE = 3  # words on each side of "(verified)" that may say whose it is: "212 reviews (verified)"
 _MARKS = r"[\s*_#>\-\u2022]{0,12}"
 _RATED = r"(?P<word>verified|confirmed|strong)"
 _KIND = (
     r"(?:\s(?:claims?|facts?|findings?|information|news|evidence|sources?"
-    r"|prices?|pricing|plans?|figures?|numbers?))?"
+    r"|(?<!strong\s)(?:prices?|pricing|plans?|figures?|numbers?)))?"
 )
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s|:[\s*_]{0,6}$|^\s{0,3}\*\*[^*\n]{1,80}\*\*\s{0,3}$")
 _LABEL = re.compile(  # the rating itself is the label: "Verified: ...", never "Verified badge: ..."
@@ -88,8 +88,9 @@ def unopened_label(body: str, sources: Sequence[str], is_open: Callable[[str], b
             under = found["word"].lower() if found and not _DENIED.search(line) else ""
             continue
         own = _LABEL.search(line)
-        if own and not own["word"] and _THEIRS.search(" ".join(line[: own.start()].split()[-_BESIDE:])):
-            own = None
+        if own and not own["word"]:
+            beside = (*line[: own.start()].split()[-_BESIDE:], *line[own.end() :].split()[:_BESIDE])
+            own = None if _THEIRS.search(" ".join(beside)) else own
         word = (own["word"] or own["word2"] or own["word3"]).lower() if own else under
         if not word or not behind or _DENIED.search(line) or any(is_open(link) for link in behind):
             continue

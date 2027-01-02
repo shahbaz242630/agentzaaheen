@@ -183,7 +183,7 @@ def _unnamed(one: Written, task: str) -> str:
         return ""
     draft = split_claims(one.body, bare=True)[0]
     said = (one for line in draft.replace("*", "").splitlines() for one in _SENTENCE.split(line))
-    if any(_NAMED.search(one) and not _INVITES.match(one) for one in said):
+    if any(_NAMED.search(one) and (MARKER.search(one) or not _INVITES.match(one)) for one in said):
         return ""  # a name is there: perhaps the site's, which need not be its address
     site = _site(draft if MARKER.search(draft) else one.body, one.sources)
     return "" if not site or names(f"{one.title}\n{draft}", site) else site

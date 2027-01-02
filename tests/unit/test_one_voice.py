@@ -170,6 +170,11 @@ def test_an_invitation_names_no_source(line: str) -> None:
     assert ask([one(f"Keep a list of your papers [1]. {line}", GUIDE)], "Write a blog post.")
 
 
+def test_an_invitation_with_its_source_number_names_it() -> None:
+    line = "See the Care Board's checklist for the full list [1]."
+    assert ask([one(line, GUIDE)], "Write a blog post.") == ""
+
+
 def test_a_name_only_in_the_list_of_claims_is_not_in_the_text() -> None:
     body = "Keep a list of accounts.\n\nClaims and sources:\n- The Lantern Family Guide suggests a list [1]."
     assert "never says so" in ask([one(body)], POST)
