@@ -171,4 +171,5 @@ def test_a_version_before_a_colon_is_read_whole() -> None:
 
 def test_the_board_is_told_that_it_sees_no_words_of_a_tool() -> None:
     assert "shows you no words a tool said" in RunRecord.of(["tool:github.read", calls_mark(2, 6)]).text()
-    assert "shows you no words" not in RunRecord.of([calls_mark(0, 6)]).text()
+    for none in ([], ["tool:web.read"], ["tool:findings.read"], ["tool:mcp.shop.stock"]):
+        assert "shows you no words" not in RunRecord.of([*none, calls_mark(1, 6)]).text()

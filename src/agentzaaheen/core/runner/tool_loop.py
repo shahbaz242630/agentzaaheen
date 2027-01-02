@@ -127,6 +127,9 @@ Rules held in code, not by asking nicely:
   for a made-up one.
 - **Work sent back is never declined.** The agent did the same task before: one that declines is told so
   once; a second time the run fails (:data:`DECLINED_AGAIN`), so nobody reads it as finished.
+- **The answer it has is never lost to time.** Questions that only add something are at most
+  :data:`MAX_ADDS` a run, none comes late in it, and a model that fails or is slow after one ends the run
+  with the answer it gave before.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -171,11 +174,13 @@ and its answers are at least as private as what it was handed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from time import monotonic
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -341,6 +346,9 @@ WORDS = "words"  # sent back for how it words its numbers and sources
 # Reasons an answer is sent back for that find no fault in what it says: it is to add something
 # (or, for "passed_on", a fault that code notes on the finding when it stays).
 ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", "one_voice", "change", WORDS})
+MAX_ADDS = 2  # such questions in one run: each costs a slow model a minute or more
+ASK_UNTIL = 0.6  # of the run's time: an answer that comes later is taken as it is
+ANSWER_BY = 0.95  # of the run's time: then the answer it has is taken, before the run is stopped with none
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -1594,6 +1602,7 @@ class ToolLoopWork:
         about: list[str] = []  # the team's findings about the task that findings.read showed
         team_ids: list[UUID] = []  # the findings of the team that it was shown
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
+        began = monotonic()
         while True:
             shape = StepShape(
                 specs,
@@ -1608,12 +1617,16 @@ class ToolLoopWork:
                 cannot_run=ticket.door.cannot_run,
                 read=read,
             )
+            ended = False
+            last = began + self.budget.seconds * ANSWER_BY - monotonic()
             try:
-                step = await _asked(ticket.model, talk, shape)
-            except AgentFailedError:
+                async with asyncio.timeout(None if kept is None else max(last, 0.0)):
+                    step = await _asked(ticket.model, talk, shape)
+            except (AgentFailedError, TimeoutError):
                 if kept is None:
                     raise
-                step = kept  # asking for more never costs a run the answer it had
+                step, ended = kept, True  # asking for more never costs a run the answer it had
+                read, shown = whole or (read, shown)
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
@@ -1623,6 +1636,7 @@ class ToolLoopWork:
                     read, shown = whole  # ... on what it had read when it wrote it
                 own = step.declined and self.untrusted_input  # sent back to it: never right to decline
                 before = frozenset(asked)
+                late = ended or monotonic() - began > self.budget.seconds * ASK_UNTIL
                 more = (
                     self._ask_more(
                         step,
@@ -1636,12 +1650,12 @@ class ToolLoopWork:
                         shown=shown,
                         given_facts=facts_day(ticket.facts),
                     )
-                    if own or tries < MAX_CALLS
+                    if own or (tries < MAX_CALLS and not late)
                     else ""
                 )
-                if (
-                    not more and not step.declined and WORDS not in asked
-                ):  # needs no call, so also asked at the last
+                room = len(asked & ONLY_ADDS) < MAX_ADDS and not late
+                # It needs no call, so it is also asked at the last.
+                if room and not more and not step.declined and WORDS not in asked:
                     more = self._words(step, specs, read, prices, covers=covers, shown=shown)
                     asked |= {WORDS} if more else set()
                 step = _kept_or_failed(kept) if own and not more else step
@@ -1729,8 +1743,9 @@ class ToolLoopWork:
             ("one_voice", one_voice.ask(web, self.task, brief=bool(brief_text(self.brief)))),
             ("change", change_review.ask(_told(step.findings), self._changes(shown))),
         )
+        full = len(asked & ONLY_ADDS) >= MAX_ADDS
         for name, words in reasons:
-            if words and name not in asked:
+            if words and name not in asked and not (full and name in ONLY_ADDS):
                 asked.add(name)
                 return words
         return ""
