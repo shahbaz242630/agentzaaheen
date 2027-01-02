@@ -820,18 +820,24 @@ class StepShape:
             return earlier
 
     def _earlier(self) -> Answer | None:
-        """The newest refused answer of this step that passes by the rules of the last try, if any."""
+        """The newest refused answer of this step that passes by the rules of the last try, if any.
+
+        A price's source number is then a note, as nothing can be asked any more.
+        """
+        asked, self.asked_for_source = self.asked_for_source, True
+        found = None
         for text in reversed(self._refused):
             try:
                 found = self._checked(text)
             except ShapeRefusal:
                 continue
             if isinstance(found, Answer):
-                return found
-        return None
+                break
+        self.asked_for_source = asked
+        return found if isinstance(found, Answer) else None
 
     def _checked(self, answer: str) -> Call | Answer:
-        step = answer_form.joined(answer_form.blocks(answer))
+        step = answer_form.step_of(answer)
         if step is None:
             raise ShapeRefusal("loop.one_block", "write exactly one ```tool block or one ```answer block.")
         kind, body = step
@@ -1671,7 +1677,9 @@ class ToolLoopWork:
             if said.allowed and said.proposal_id is None and not said.nothing_read:
                 seen += "\n" + said.text
                 read.append(step.tool)
-                shown[step.tool] = f"{shown.get(step.tool, '')}\n{said.text}"
+                shown[step.tool] = (
+                    f"{shown.get(step.tool, '')}\n{change_review.called(step.tool, step.args, said.text)}"
+                )
                 if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
                     covers += covers_in(said.text)
                 if step.tool == FINDINGS_READ:
@@ -1723,7 +1731,7 @@ class ToolLoopWork:
             (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
-            ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
+            ("left_out", go_on(said, tries, MAX_CALLS) if called and "change" not in asked else ""),
             ("passed_on", passed_on.ask(passed)),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
             ("one_voice", one_voice.ask(web, self.task, brief=bool(brief_text(self.brief)))),

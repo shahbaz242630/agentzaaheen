@@ -10,8 +10,9 @@ import time
 
 import pytest
 
-from agentzaaheen.core.runner.answer_form import blocks, joined, named_tools, tidy, with_headings
+from agentzaaheen.core.runner.answer_form import blocks, named_tools, step_of, tidy, with_headings
 from agentzaaheen.core.runner.shape import ShapeRefusal
+from agentzaaheen.core.runner.source_prices import SourcePrices
 from agentzaaheen.core.runner.tool_loop import Answer, StepShape
 from tests.unit.test_agent_quality import _spec
 
@@ -60,10 +61,11 @@ def test_findings_in_blocks_of_their_own_are_one_answer() -> None:
     assert [a.title for a in said.findings] == ["Token in the log", "No test"]
 
 
-def test_two_versions_of_one_answer_or_a_call_beside_it_are_still_refused() -> None:
+def test_blocks_with_words_between_them_or_a_call_beside_one_are_still_refused() -> None:
     call = '```tool\nname: github.read\nargs: {"pr": 7}\n```'
     for text in (
-        f"```answer\n{ONE}\n```\n```answer\n{ONE} More.\n```",
+        f"```answer\n{ONE}\n```\nOr rather:\n```answer\n{TWO}\n```",
+        f"```answer\n{ONE}\n```\n```answer\nsources: none\nNo title.\n```",
         f"{call}\n```answer\n{ONE}\n```",
         f"{call}\n{call}",
         f"```answer\n{ONE}\n```\n```answer\ndeclined: not mine\n```",
@@ -79,7 +81,16 @@ def test_blocks_are_read_as_before_where_nothing_is_nested() -> None:
     assert blocks("words ```ts\nx\n``` words") == []
     assert blocks("```answer\na\n```answer") == [("answer", "a\n")]
     assert blocks("```answer\na\n```tool\nname: x\n```") == [("answer", "a\n"), ("tool", "name: x\n")]
-    assert joined([]) is None
+    assert step_of("words") is None
+
+
+def test_of_two_versions_of_one_answer_only_the_last_is_kept() -> None:
+    first = "title: Daily summary\nsources: none\nAll is fine."
+    last = "title: Daily summary (corrected)\nsources: none\nThe service is down."
+    for one, two in ((first, last), (last.replace("down", "up"), last), (last, first)):
+        said = good(f"```answer\n{one}\n```\n\n```answer\n{two}\n```")
+        assert said.more == ()
+        assert said.body == two.rpartition("\n")[2]
 
 
 # ---- a heading with no text
@@ -92,6 +103,18 @@ def test_a_finding_that_is_only_a_heading_gives_its_title_to_the_next_one() -> N
     assert said.body == "Review of PR #7\nLine 12 logs the token."
     assert said.board is not None
     assert said.board.body == "PR 7 needs work"
+
+
+@pytest.mark.parametrize(
+    "rated", ["kind: risk\nseverity: P3", "severity: P2", "kind: incident", "severity: P1"]
+)
+def test_a_title_alone_that_is_rated_stays_a_finding_of_its_own(rated: str) -> None:
+    said = good(f"```answer\ntitle: Token in the log\n{rated}\nsources: none\n---\n{TWO}\n```")
+    assert [(a.title, a.body) for a in said.findings] == [
+        ("Token in the log", "Token in the log"),
+        ("No test", "No test file is among them."),
+    ]
+    assert (said.kind.value, said.severity.value) != ("info", "P3")
 
 
 def test_a_heading_at_the_end_goes_to_the_finding_before_it() -> None:
@@ -217,3 +240,20 @@ def test_hostile_text_is_fast() -> None:
         with_headings(text.split("---"))
         named_tools(text, ["github.read"], text)
         assert time.perf_counter() - began < 0.3
+
+
+def test_an_earlier_answer_with_two_faults_is_used_too() -> None:
+    pages = ("https://alpha-teapots.com", "https://beta-teapots.com")
+    prices = SourcePrices()
+    prices.opened(pages[0], "Alpha costs $20.")
+    prices.opened(pages[1], "Beta costs $35.")
+    step = StepShape(TOOLS, " ".join(pages), calls_left=3, prices=prices)
+    faulty = f"```answer\ntitle: T\nsources: {', '.join(pages)}\nBeta: $35 [1].\nAlpha [2].\nMore [7].\n```"
+    for text in ("no block", faulty):
+        with pytest.raises(ShapeRefusal):
+            step.check(text)
+    last = step.check("no block")
+    assert isinstance(last, Answer)
+    assert last.body == "Beta: $35 [1].\nAlpha [2].\nMore ."
+    assert any("may be wrong for $35" in note for note in last.notes)
+    assert not step.asked_for_source  # it was never told of the price

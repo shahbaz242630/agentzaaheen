@@ -4,20 +4,21 @@ A run of the Code Reviewer ended with nothing though it had written its review: 
 blocks, once for ``sources: github.read`` and once for a first finding that was only a heading. So:
 
 - code quoted in fences inside an answer does not end it, and several ``answer`` blocks with a finding each
-  are one answer (:func:`blocks`, :func:`joined`);
+  are one answer (:func:`blocks`, :func:`step_of`);
 - a finding with a title and no text is a heading: its title goes on top of the next finding
   (:func:`with_headings`);
 - a sources line that names only tools the run read, which have no link, is ``none`` (:func:`named_tools`);
 - a line with only the word "block", and a rule at either end, go (:func:`tidy`).
 
-No claim is ever changed or left out here. What could be two versions of one answer, a call beside an answer
-or a source that was not read is still sent back.
+No claim is ever changed here, and only a version the model wrote again at once is left out. Answers with
+words between them, a call beside an answer or a source that was not read is still sent back.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 
 from agentzaaheen.core.runner.number_sources import place
 
@@ -48,9 +49,14 @@ SOURCES_WORDS = "Its sources line held words, not links, so it was left out."
 
 def blocks(text: str) -> list[tuple[str, str]]:
     """Each finished ``tool`` or ``answer`` block: its kind and what it holds, quoted code included."""
+    return [(kind, body) for kind, body, _, _ in _blocks(text)]
+
+
+def _blocks(text: str) -> list[tuple[str, str, int, int]]:
+    """The same, each with where it begins and ends in ``text``, its fences included."""
     fences = list(_FENCE.finditer(text))
     bare_after = _bare_runs(fences)
-    found: list[tuple[str, str]] = []
+    found: list[tuple[str, str, int, int]] = []
     n = 0
     while n < len(fences):
         kind = (fences[n][1] or "").lower()
@@ -60,9 +66,11 @@ def blocks(text: str) -> list[tuple[str, str]]:
         end = n if kind == "tool" else _end(fences, n, bare_after)
         if end >= len(fences):
             break
-        found.append((kind, text[fences[n - 1].end() + 1 : fences[end].start()]))
+        opens, ends = fences[n - 1], fences[end]
         # A fence that ends this block may begin the next one: "```tool" with lines after it.
-        begins = (fences[end][1] or "").lower() in _STEPS and _MORE.match(text, fences[end].end())
+        begins = (ends[1] or "").lower() in _STEPS and _MORE.match(text, ends.end())
+        stop = ends.start() if begins else ends.end()
+        found.append((kind, text[opens.end() + 1 : ends.start()], opens.start(), stop))
         n = end if begins else end + 1
     return found
 
@@ -101,15 +109,27 @@ def _fields(part: str) -> dict[str, str]:
     return found
 
 
-def joined(found: Sequence[tuple[str, str]]) -> tuple[str, str] | None:
-    """The one step ``found`` holds, or none: several answers are one when each has a title of its own."""
+def step_of(text: str) -> tuple[str, str] | None:
+    """The one step ``text`` holds (its kind and its words), or none.
+
+    Several answers with only blank space between them are one, each with its own title. Of two whose one
+    title contains the other ("Summary", "Summary (corrected)") only the last counts: it was written again.
+    """
+    found = _blocks(text)
     if len(found) < 2:
-        return found[0] if found else None
-    titles = [_fields(body).get("title", "").lower() for _, body in found]
-    declines = any("declined" in _fields(body) for _, body in found)
-    if declines or any(kind != "answer" for kind, _ in found) or len({*titles, ""}) != len(titles) + 1:
+        return found[0][:2] if found else None
+    apart = any(text[one[3] : two[2]].strip() for one, two in pairwise(found))
+    fields = [_fields(body) for _, body, _, _ in found]
+    if apart or any(kind != "answer" for kind, *_ in found):
         return None
-    return "answer", "\n---\n".join(body.strip("\n") for _, body in found)
+    if any("declined" in one or not one.get("title") for one in fields):
+        return None
+    kept: list[tuple[str, str]] = []
+    for one, (_, body, _, _) in zip(fields, found, strict=True):
+        title = one["title"].lower()
+        kept = [(was, words) for was, words in kept if was not in title and title not in was]
+        kept.append((title, body.strip("\n")))
+    return "answer", "\n---\n".join(words for _, words in kept)
 
 
 def _only_heading(part: str) -> bool:
@@ -117,14 +137,27 @@ def _only_heading(part: str) -> bool:
     return bool(lines) and all(_FIELD.match(line) for line in lines) and bool(_fields(part).get("title"))
 
 
+def _unrated(part: str) -> bool:
+    """Whether a finding is info and P3, said or left out."""
+    fields = _fields(part)
+    kind, severity = (fields.get(name, "").strip(_AROUND).lower() for name in ("kind", "severity"))
+    return kind in {"", "info"} and (not severity or severity.startswith("p3"))
+
+
 def with_headings(parts: Sequence[str]) -> list[str]:
     """The findings of an answer, each title that stands with no text put on top of the next finding.
 
-    The last one's goes under the finding before it. Its board note goes along when that one has none.
+    The last one's goes under the finding before it. Its board note goes along when that one has none. A
+    title rated as more than info and P3 is a finding of its own: its title is its text too.
     """
-    heads = [_only_heading(part) for part in parts]
-    if all(heads) or not any(heads):
+    bare = [_only_heading(part) for part in parts]
+    if all(bare) or not any(bare):
         return list(parts)
+    heads = [only and _unrated(part) for part, only in zip(parts, bare, strict=True)]
+    parts = [
+        f"{part.rstrip()}\n{_fields(part)['title']}" if only and not head else part
+        for part, only, head in zip(parts, bare, heads, strict=True)
+    ]
     kept: list[str] = []
     waiting: list[str] = []
     note = ""
@@ -185,9 +218,9 @@ __all__ = [
     "SOURCES_WORDS",
     "blocks",
     "hold_code",
-    "joined",
     "named_tools",
     "no_sources",
+    "step_of",
     "tidy",
     "with_headings",
 ]

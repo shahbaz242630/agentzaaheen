@@ -15,6 +15,7 @@ These read words only: whether a problem is real stays the reviewer's.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,11 +30,12 @@ MAX_PLACES = 4  # lines of quoted code given on one finding
 MAX_SAME = 2  # places the same code may stand in and still be told
 MAX_SPAN = 200  # lines of a span ("lines 12-14") that count as named
 MAX_QUOTE = 60  # of quoted code repeated in a note
+_CALL = "\ue001"  # around a call's arguments; taken out of every answer, so no text can hold it
 _OPENED = re.compile(r"Project: [^\n]{1,300}, pull request #(\d{1,8}): (?:open|closed|merged), from ")
 _LISTED = re.compile(r"Open pull requests, the last updated first \([^\n]{1,60}:((?:\n- #[^\n]*)+)")
 _LISTED_ONE = re.compile(r"^- #(\d{1,8}) \(updated ", re.MULTILINE)
-_FILES = re.compile(r"^Changed files: \d+ \(", re.MULTILINE)
-_FILE = re.compile(r"--- (\S+) \(\w+, \+\d+ -\d+\)")
+_FILES = re.compile(r"^Changed files: \d+ \((all listed)?", re.MULTILINE)
+_FILE = re.compile(r"--- (\S[^\n]*) \(\w+, \+\d+ -\d+\)")
 _LINE = re.compile(r"(\d{1,9}) [+ ](.*)")
 
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
@@ -42,11 +44,18 @@ _NUMBER = re.compile(
 )
 _JUDGES = re.compile(
     r"\b(?:appears?|seems?) to (?:also )?(?:contain|have|introduce|include|expose|break|leak|share|suffer)\b"
-    r"|\b(?:contains?|introduces?|exposes?|leaks?|breaks?|suffers?)\b"
-    r"|\bsame (?:\w+ ){0,3}(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)\b"
+    r"|\b(?:exposes?|leaks?|breaks?|suffers?)\b"
+    r"|\b(?:same|contains?|introduces?|has|have) (?:\w+ ){0,3}"
+    r"(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)\b"
     r"|\bvulnerable\b|\bsafe to merge\b|\b(?:is|are|looks?) (?:safe|fine|good|correct|ok(?:ay)?)\b"
     r"|\b(?:can|should|must) be (?:merged|approved|blocked|fixed)\b"
     r"|\b(?:no|missing|lacks?|without) (?:\w+ )?(?:tests?|bugs?|issues?|problems?|flaws?)\b",
+    re.IGNORECASE,
+)
+# "Like PR 40, this change ...": another change is named only to compare with it.
+_COMPARED = re.compile(
+    r"\b(?:like|unlike|than|as|similar to|compared (?:to|with)) (?:in )?(?:PRs?|pull requests?)?\s?#?\d{1,8}"
+    r"(?:(?:, | and | or )#?\d{1,8})*\b",
     re.IGNORECASE,
 )
 # It says that the change was not read, when it was, or what is to come: no verdict of this run.
@@ -65,6 +74,7 @@ _NO_LINE = re.compile(  # problems that stand in no changed line
     r"|not (?:read|opened|reviewed)|size|too (?:large|big))\b",
     re.IGNORECASE,
 )
+_MISSING = re.compile(r"\b(?:missing|no|lacks?|without)\b", re.IGNORECASE)  # it stands in no line
 _TESTS = re.compile(r"\b(?:un)?test(?:s|ed|ing)?\b|\bcoverage\b", re.IGNORECASE)
 # Short names too, or the next pair would be read from the wrong mark.
 _QUOTED = re.compile(r"`([^`\n]{1,300})`")
@@ -95,44 +105,61 @@ class Told:
     serious: bool
 
 
+def called(tool: str, args: Mapping[str, object], text: str) -> str:
+    """``text`` as the run keeps it, for the code host's tool under its call: which change that answer is of.
+
+    What a pull request says is anybody's words and could copy our own lines; its call can not be faked.
+    """
+    if tool != GITHUB_READ:
+        return text
+    return f"{_CALL}{json.dumps(dict(args))}{_CALL}\n{text.replace(_CALL, '')}"
+
+
 def changes_in(shown: Mapping[str, str]) -> Changes:
     """What the run was shown of proposed changes; nothing for a run that passes on others' findings."""
-    said = shown.get(GITHUB_READ, "")
-    heads = list(_OPENED.finditer(said))
-    if not heads or TEAM_READ in shown:
-        return Changes()
+    _, *parts = shown.get(GITHUB_READ, "").split(_CALL)
+    opened: list[int] = []
+    listed: list[int] = []
     lines: list[tuple[str, int, str]] = []
     untested: list[int] = []
-    for head, after in zip(heads, [*heads[1:], None], strict=True):
-        part = said[head.end() : None if after is None else after.start()]
-        paths, found = _changed(part)
+    for call, said in zip(parts[::2], parts[1::2], strict=True):
+        args = json.loads(call)
+        number = args.get("pr")
+        head = _OPENED.search(said)  # the first one is ours: it stands above what people wrote
+        if not args and (block := _LISTED.search(said)) is not None:
+            listed += [int(n) for n in _LISTED_ONE.findall(block[1])]
+        if head is None or int(head[1]) != number:  # the list, a file, or no such pull request
+            continue
+        opened.append(number)
+        paths, found, whole = _changed(said[head.end() :])
         lines += found
-        if any(map(is_code_file, paths)) and not any(map(is_test_file, paths)):
-            untested.append(int(head[1]))
-    listed = [int(n) for block in _LISTED.findall(said) for n in _LISTED_ONE.findall(block)]
+        if whole and any(map(is_code_file, paths)) and not any(map(is_test_file, paths)):
+            untested.append(number)
+    if not opened or TEAM_READ in shown:
+        return Changes()
     return Changes(
-        tuple(dict.fromkeys(int(head[1]) for head in heads)),
+        tuple(dict.fromkeys(opened)),
         tuple(dict.fromkeys(listed)),
         tuple(dict.fromkeys(lines)),
         tuple(dict.fromkeys(untested)),
     )
 
 
-def _changed(part: str) -> tuple[list[str], list[tuple[str, int, str]]]:
-    """The changed files of one pull request and their numbered lines.
+def _changed(part: str) -> tuple[list[str], list[tuple[str, int, str]], bool]:
+    """The changed files of one pull request, their numbered lines, and whether every file was listed.
 
     Only what follows the last "Changed files:": a description, which anyone may write, stands before it.
     """
-    starts = [found.end() for found in _FILES.finditer(part)]
+    starts = list(_FILES.finditer(part))
     paths: list[str] = []
     lines: list[tuple[str, int, str]] = []
-    for line in part[starts[-1] :].split("\n") if starts else ():
+    for line in part[starts[-1].end() :].split("\n") if starts else ():
         head = _FILE.match(line)
         if head is not None:
             paths.append(head[1])
         elif paths and (numbered := _LINE.match(line)) is not None:
             lines.append((paths[-1], int(numbered[1]), _plain(numbered[2])))
-    return paths, lines
+    return paths, lines, bool(starts and starts[-1][1])
 
 
 def _plain(code: str) -> str:
@@ -156,7 +183,7 @@ def judged(finding: Told, seen: Changes) -> tuple[int, ...]:
     found: list[int] = []
     for sentence in (finding.title, *_SENTENCE.split(finding.body)):
         if _JUDGES.search(sentence) and not _NO_VERDICT.search(sentence):
-            named = _numbers(sentence, seen.listed)
+            named = _numbers(_COMPARED.sub(" ", sentence), seen.listed)
             found += [n for n in named if n not in seen.opened]
             found += about if alone or not named else []  # "this one has the same flaws as #41"
     return tuple(dict.fromkeys(found))
@@ -186,12 +213,20 @@ def _lines_said(text: str) -> set[int]:
     return found
 
 
+def _names_file(text: str, seen: Changes) -> bool:
+    """Whether ``text`` names a changed file, by its path or its own name."""
+    names = {name for path, _, _ in seen.lines for name in (path, path.rpartition("/")[2])}
+    return any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text) for name in names)
+
+
 def _nowhere(finding: Told, seen: Changes) -> bool:
     """Whether ``finding`` is a problem in a change the run opened and does not say where it stands."""
     about = _numbers(finding.title, seen.listed)
     if not finding.serious or not seen.lines or _NO_LINE.search(finding.title):
         return False
     if about and not any(n in seen.opened for n in about):
+        return False
+    if _MISSING.search(finding.title) and _names_file(f"{finding.title}\n{finding.body}", seen):
         return False
     return _PLACED.search(finding.body) is None and not any(_places(q, seen) for q in _quotes(finding.body))
 
@@ -265,4 +300,4 @@ def _line_note(finding: Told, seen: Changes) -> list[str]:
     return [f"In the change, {'; '.join(told[:MAX_PLACES])}."] if told else []
 
 
-__all__ = ["Changes", "Told", "ask", "changes_in", "judged", "notes"]
+__all__ = ["Changes", "Told", "ask", "called", "changes_in", "judged", "notes"]

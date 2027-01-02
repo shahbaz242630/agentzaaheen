@@ -81,6 +81,10 @@ def test_work_left_out_is_read() -> None:
         "The other site is not open to visitors on Friday.",
         "The form does not check the other field.",
         "The other domains are not checked by our monitor.",
+        "#38 was not read.",
+        "PR 38 was not read.",
+        "Pull request 38 was not reviewed.",
+        "I did not read #38 changes.",
     ):
         assert not leaves_out(fine)
     assert not leaves_out("Every open change was reviewed. No other service is connected.")
