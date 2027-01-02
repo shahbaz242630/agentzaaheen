@@ -90,7 +90,7 @@ from agentzaaheen.core.runner.board_rounds import (
     later_rules,
 )
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
-from agentzaaheen.core.runner.team_shown import TEAM_HEAD, TeamReader, team_part
+from agentzaaheen.core.runner.team_shown import PASSED_LINKS, TEAM_HEAD, TeamReader, team_part
 from agentzaaheen.core.runner.today_facts import BOARD_HEADING, BoardFacts, board_facts
 from agentzaaheen.core.runner.tool_loop import PLACE_RULE, USED_NONE
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
@@ -375,8 +375,14 @@ OUTSIDE_POINT = "It may state a fact from outside the project without a link: li
 RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
 
 
-def capped(
-    review: Review, steps: int, findings: Sequence[Finding], *, unable: bool = False, brief: bool = False
+def capped(  # noqa: PLR0913  # the verdict, what it is about, and what the reviewer was shown
+    review: Review,
+    steps: int,
+    findings: Sequence[Finding],
+    *,
+    unable: bool = False,
+    brief: bool = False,
+    passed: bool = False,
 ) -> Review:
     """``review`` with a ``ready`` verdict lowered to ``needs_changes`` when its result rests on nothing.
 
@@ -387,7 +393,8 @@ def capped(
 
     A result that used the web and cites nothing passes only when the reviewer says it states no fact from
     outside the project and was shown the project's brief (``brief``), which such a text can rest on. One
-    with an outside fact and no link is always lowered.
+    with an outside fact and no link is always lowered, but for one whose facts the reviewer found linked in
+    the team's findings it was shown (``passed``): the agent is never given those links.
     """
     if review.verdict is not ReviewVerdict.READY or not findings:
         return review
@@ -405,7 +412,7 @@ def capped(
     elif steps > 1 and not read and not unable and not _record(findings).all_down:
         # A chain's later step: the one before it exists.
         point = RESTATED_POINT
-    elif not none:
+    elif not none and not (passed and review.outside is OutsideFacts.LINKED):
         point = OUTSIDE_POINT
     else:
         return review
@@ -956,7 +963,8 @@ class BoardReviewer:
             else:
                 unable = sources is not None and sources.unable
                 shown = any(p.text.startswith(_BRIEF_HEAD) for p in parts)  # the gate may have kept it here
-                kept = capped(found, len(chain.steps), findings, unable=unable, brief=shown)
+                passed = any(p.text.startswith(TEAM_HEAD) and PASSED_LINKS in p.text for p in parts)
+                kept = capped(found, len(chain.steps), findings, unable=unable, brief=shown, passed=passed)
                 if kept is not found:
                     say(self._log, "board_review_capped", verdict=kept.verdict.value, count=len(findings))
                 sent = any(p.text.startswith(BOARD_HEADING) for p in parts)
