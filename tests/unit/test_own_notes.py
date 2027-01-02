@@ -155,7 +155,8 @@ def test_anything_else_stays_in_the_text(text: str) -> None:
 def test_a_file_holds_the_text_only_and_the_person_is_told() -> None:
     body = with_notes(f"{DRAFT}\n\n{CLAIMS}", ["1 listed link(s) were left out."], 20_000)
     found = clean([("Papers in order [1]", body)])
-    assert found.left_out == (MARKS_OUT, CLAIMS_OUT, NOTES_OUT)
+    assert found.left_out[0].startswith(MARKS_OUT)
+    assert found.left_out[1:] == (CLAIMS_OUT, NOTES_OUT)
     assert found.parts == (("Papers in order", DRAFT.replace(" [1]", "")),)
     assert clean(found.parts).parts == found.parts  # the same every time
     built = build_file(found.parts, folder="blog", day=date(2027, 1, 2), review_id=UUID(int=1))
@@ -181,7 +182,13 @@ def test_a_file_holds_the_text_only_and_the_person_is_told() -> None:
 def test_only_source_numbers_go(text: str, expected: str) -> None:
     found = clean([("T", text)])
     assert found.parts == (("T", expected),)
-    assert found.left_out == ((MARKS_OUT,) if expected != text else ())
+    assert [words.startswith(MARKS_OUT) for words in found.left_out] == ([True] if expected != text else [])
+
+
+def test_each_number_taken_out_is_told_with_the_words_before_it() -> None:
+    [told] = clean([("T", "Lists help [1]. " * 40)]).left_out
+    assert '[1] after "Lists help"' in told
+    assert told.endswith("; and 10 more.")
 
 
 @pytest.mark.parametrize(
@@ -223,6 +230,14 @@ def test_hostile_text_is_read_quickly(hostile: str) -> None:
         "| a | [1] |",
         "The 1st[1]st row.",
         "Row [0] and row [12] stay.",
+        "It works [1], [2] says so.",
+        "Our plan covers [1] and [2].",
+        "Pick a whole number in the range [1, 5] and save.",
+        "The function returns [2, 4] for even input.",
+        "Go to gate [4].",
+        "Then tap [2] to continue.",
+        "```npm install``` adds it.\nAccording to [1], it is small.",
+        "- One.\n\n    According to [1], it is small.",
     ],
 )
 def test_a_marker_the_sentence_needs_stays_and_is_shown(text: str) -> None:

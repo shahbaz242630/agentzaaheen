@@ -93,6 +93,24 @@ def test_of_two_versions_of_one_answer_only_the_last_is_kept() -> None:
         assert said.body == two.rpartition("\n")[2]
 
 
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("Disk usage", "Disk usage alert fixed"),
+        ("SSL certificate", "SSL certificate updated on the blog"),
+        ("SSL certificate", "SSL certificate updated"),
+        ("Login page", "Login page not updated"),
+        ("Payments API", "Payments API v2 drops refunds"),
+        ("Backups fixed", "Backups"),
+        ("Backups", "Final backups"),
+    ],
+)
+def test_a_word_like_fixed_makes_no_later_version(one: str, two: str) -> None:
+    text = "".join(f"```answer\ntitle: {t}\nsources: none\nIt says so.\n```\n" for t in (one, two))
+    said = good(text)
+    assert [said.title, *(more.title for more in said.more)] == [one, two]
+
+
 # ---- a heading with no text
 
 

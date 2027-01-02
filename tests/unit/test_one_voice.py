@@ -161,6 +161,15 @@ def test_a_text_for_readers_names_its_only_website_at_least_once() -> None:
     assert ask([one("Teapot Vault keeps papers safe.")], POST) == ""
 
 
+def test_recent_studies_speak_for_a_crowd_too() -> None:
+    assert notes(one("Recent studies show that a list helps [1].", GUIDE), "Report on lists.")
+
+
+@pytest.mark.parametrize("line", ["Call us by Friday.", "Visit Teapot Vault's website."])
+def test_an_invitation_names_no_source(line: str) -> None:
+    assert ask([one(f"Keep a list of your papers [1]. {line}", GUIDE)], "Write a blog post.")
+
+
 def test_a_name_only_in_the_list_of_claims_is_not_in_the_text() -> None:
     body = "Keep a list of accounts.\n\nClaims and sources:\n- The Lantern Family Guide suggests a list [1]."
     assert "never says so" in ask([one(body)], POST)

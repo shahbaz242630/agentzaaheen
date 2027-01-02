@@ -246,6 +246,8 @@ def test_what_claims_nothing_is_taken_out(body: str) -> None:
         f"monitoring\n- {UP}\n\n{TEXT}",
         f"Quiet.\n\ngithub.read\n\n{TEXT}",
         "github.read",
+        "github.read\nsupabase.read\n\nBoth were down this morning.",
+        "Two need your attention today.\n\n- code-reviewer\n- cost-watcher",
         "- ",
         # A web address, a file or a custom server's tool only looks like a tool of ours.
         "Two sites did not answer this morning.\n\n- app.teapot.com\n- docs.teapot.com",

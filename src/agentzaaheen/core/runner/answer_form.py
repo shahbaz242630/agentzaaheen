@@ -75,7 +75,10 @@ def _blocks(text: str) -> list[tuple[str, str, int, int]]:
     return found
 
 
-_LATER = re.compile(r"\b(?:corrected|correction|updated?|revised|revision|final|fixed|new version|v\d)\b")
+# What a later version of an answer adds to its title, set apart: "(corrected)", ": revised". Never a
+# bare word: "Disk usage" and "Disk usage alert fixed" are two findings.
+_VERSION = r"(?:corrected|correction|updated?|revised|revision|final|new|v\d)(?: (?:version|answer|summary))?"
+_LATER = re.compile(rf"\s*(?:\({_VERSION}\)|\[{_VERSION}\]|\s[-\u2013\u2014] {_VERSION}|: {_VERSION})\s*")
 
 
 def _end(fences: Sequence[re.Match[str]], first: int, bare_after: Sequence[int]) -> int:
@@ -138,7 +141,7 @@ def step_of(text: str) -> tuple[str, str] | None:
 def _again(before: str, title: str) -> bool:
     """Whether the two are titles of one answer: the same, or one only adds that it is another version."""
     short, long = sorted((before, title), key=len)
-    return short == long or (short in long and _LATER.search(long.replace(short, " ", 1)) is not None)
+    return short == long or (long.startswith(short) and _LATER.fullmatch(long[len(short) :]) is not None)
 
 
 def _only_heading(part: str) -> bool:

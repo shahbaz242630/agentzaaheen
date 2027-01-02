@@ -71,6 +71,13 @@ def test_a_model_that_fails_after_a_question_is_not_asked_again() -> None:
     assert model.asked == 3
 
 
+def test_a_kept_answer_rests_only_on_what_was_read_before_it() -> None:
+    unread = "```answer\ntitle: No read\nsources: none\nAll changes are fine.\n```"
+    found = run(Model([unread, CALL])).findings[0]
+    assert found.title == "No read"
+    assert "rests on what github.read" not in found.body
+
+
 def test_a_run_with_no_answer_still_fails() -> None:
     with pytest.raises(AgentFailedError):
         run(Model([CALL]))

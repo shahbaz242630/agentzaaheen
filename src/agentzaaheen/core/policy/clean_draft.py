@@ -28,6 +28,7 @@ NOTES_OUT = "This app's own notes on the draft."
 MAX_SOURCE = (
     10  # links one finding may cite (core.runner.tool_loop's MAX_SOURCES): a higher number is no source
 )
+MAX_GONE = 30  # numbers taken out that are named to the person, each with the words before it
 MAX_SHOWN = 5  # of the source numbers still in the text
 _AROUND = 28  # characters shown on each side of one
 _ENOUGH = 2  # words before a marker in the middle of a sentence
@@ -35,8 +36,10 @@ _NEAR = 60  # characters read on each side of one
 _RUN = rf"{MARK}(?:(?:\s?,?\s?|\s(?:and|or|&)\s){MARK})*"
 # Code between backticks stays; so do a link's words ("[1](https://...").
 _MARKS = re.compile(rf"(?P<code>``[^\n]{{1,200}}?``|`[^`\n]+`)|[ \t]?(?P<marks>\({_RUN}\)|{_RUN})(?!\()")
-_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+_APART = re.compile(r"\]\s?(?:,|\s(?:and|or|&)\s)")  # two numbers with a comma or a word between them
+_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")  # "```npm install```" on one line is no fence
 _INDENTED = re.compile(r" {0,3}\t| {4}")
+_DEEP = re.compile(r" {0,3}\t\s*\t| {8}")  # code also under a list; less than this is the point's own text
 _POINT = re.compile(r"\s*(?:[-*\u2022]|\d{1,2}[.)])\s+\S")
 _OPENS = re.compile(r"\W*(?:\d{1,2}\W*)?")  # nothing yet but a list, heading or quote mark
 _LAST_WORDS = re.compile(r"(?:(\w+)[*_]*\s+)?[*_]*(\w+)[*_]*\Z")
@@ -45,16 +48,17 @@ _ENDS = re.compile(r"[\w)\"'\u2019\u201d%.!?\u2026`*]\Z")  # what a claim may en
 _NEEDS = frozenset(
     (  # noqa: SIM905
         "a about add after an and are as at because before between both but by check choose click compare "
-        "dial enter follow for from hit if in into is like of on open or per pick press read see select than "
-        "that the though to type under use via visit was were when where whereas which while with without"
+        "cover covers dial enter follow for from give gives hit if in into is like of on open or per pick "
+        "press range read return returns see select tap than that the though to type under use via visit "
+        "was were when where whereas which while with without"
     ).split()
 )
 _ARTICLES = frozenset({"a", "an", "the"})
 # These too, but only right after one of those, or first: "see section [3]", never "has its own section [3]".
 _LABELS = frozenset(
     (  # noqa: SIM905
-        "appendix button chapter column example figure footnote key line note number option page part point "
-        "ref reference row section source sources step table"
+        "appendix button chapter column example figure footnote gate key line note number option page "
+        "part point ref reference row section source sources step table"
     ).split()
 )
 
@@ -74,7 +78,9 @@ def _goes(found: re.Match[str]) -> bool:
     numbers = [int(n) for n in re.findall(r"\d+", found["marks"])]
     before, after = line[max(0, start - _NEAR) : start], line[end : end + _NEAR]  # enough, and never slow
     touches = before[-1:].isalnum() or before[-1:] in {"_", "*"} or after[:1].isalnum() or after[:1] == "_"
-    if touches or not all(1 <= n <= MAX_SOURCE for n in numbers):
+    # "It works [1], [2] says so": the last one may open the next sentence.
+    opens_next = after.lstrip()[:1].isalpha() and _APART.search(found["marks"]) is not None
+    if touches or opens_next or not all(1 <= n <= MAX_SOURCE for n in numbers):
         return False
     said = before.rstrip()
     opens = start <= _NEAR and _OPENS.fullmatch(said) is not None
@@ -104,16 +110,23 @@ def _prose(text: str) -> Iterator[tuple[str, bool]]:
                 fence = ""
             continue
         point = _POINT.match(line) is not None
-        code = _INDENTED.match(line) is not None and not (point and listed)
+        inside = _INDENTED.match(line) is not None
+        code = inside and not (listed and (point or _DEEP.match(line) is None))
         if line.strip():
-            listed = point
+            listed = point or (listed and inside)
         fence = mark[1] if mark else ""
         yield line, not code and not mark
 
 
-def _without_marks(text: str) -> str:
+def _without_marks(text: str, gone: list[str]) -> str:
+    """``text`` without the numbers behind its claims; each goes into ``gone`` with the words before it."""
+
     def kept(found: re.Match[str]) -> str:
-        return "" if found["marks"] and _goes(found) else found[0]
+        if not found["marks"] or not _goes(found):
+            return found[0]
+        before = found.string[max(0, found.start("marks") - _AROUND) : found.start("marks")].strip()
+        gone.append(f'{found["marks"]} after "{before}"')
+        return ""
 
     return "\n".join(_MARKS.sub(kept, line) if prose else line for line, prose in _prose(text))
 
@@ -130,18 +143,21 @@ def _still(text: str) -> Iterator[str]:
 def clean(parts: Sequence[tuple[str, str]]) -> CleanDraft:
     """Each (title, text) without source numbers, the list of claims, and this app's notes."""
     made, out, still = [], set(), dict[str, None]()
+    gone: list[str] = []
     for title, body in parts:
         noted, _ = split_notes(body)
         text, claims = split_claims(noted)
         bare, more = split_notes(text) if claims else (text, ())  # notes a model copied before its list
-        plain = _without_marks(title), _without_marks(bare)
+        plain = _without_marks(title, gone), _without_marks(bare, gone)
         out |= {NOTES_OUT} if more or noted != body else set()
         out |= {CLAIMS_OUT} if claims else set()
-        out |= {MARKS_OUT} if plain != (title, bare) else set()
         still |= dict.fromkeys(words for one in plain for words in _still(one))
         made.append(plain)
-    left = tuple(w for w in (MARKS_OUT, CLAIMS_OUT, NOTES_OUT) if w in out)
-    return CleanDraft(tuple(made), left, tuple(still)[:MAX_SHOWN])
+    left = [w for w in (CLAIMS_OUT, NOTES_OUT) if w in out]
+    if gone:
+        others = f"; and {len(gone) - MAX_GONE} more" if len(gone) > MAX_GONE else ""
+        left.insert(0, f"{MARKS_OUT} Each one: {'; '.join(gone[:MAX_GONE])}{others}.")
+    return CleanDraft(tuple(made), tuple(left), tuple(still)[:MAX_SHOWN])
 
 
 __all__ = ["CLAIMS_OUT", "MARKS_OUT", "NOTES_OUT", "CleanDraft", "clean"]

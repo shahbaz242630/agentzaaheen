@@ -1610,6 +1610,7 @@ class ToolLoopWork:
         kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
         # What ``kept`` had read, when it was only asked to add to it; none: it was sent back as unchecked.
         whole: tuple[list[str], dict[str, str]] | None = None
+        had: tuple[list[str], dict[str, str]] = ([], {})  # what ``kept`` had read when it was written
         about: list[str] = []  # the team's findings about the task that findings.read showed
         team_ids: list[UUID] = []  # the findings of the team that it was shown
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
@@ -1637,7 +1638,7 @@ class ToolLoopWork:
                 if kept is None:
                     raise
                 step, ended = kept, True  # asking for more never costs a run the answer it had
-                read, shown = whole or (read, shown)
+                read, shown = had  # and it rests on no more than it had read
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
@@ -1669,11 +1670,14 @@ class ToolLoopWork:
                 if room and not more and not step.declined and WORDS not in asked:
                     more = self._words(step, specs, read, prices, covers=covers, shown=shown)
                     asked |= {WORDS} if more else set()
-                step = _kept_or_failed(kept) if own and not more else step
+                if own and not more:
+                    step = _kept_or_failed(kept)
+                    read, shown = had
                 if more:
                     if not own:
                         kept = step
-                        whole = (list(read), dict(shown)) if asked - before <= ONLY_ADDS else None
+                        had = (list(read), dict(shown))
+                        whole = had if asked - before <= ONLY_ADDS else None
                     talk += [
                         {"role": "assistant", "content": _as_written(step)},
                         {"role": "user", "content": more},

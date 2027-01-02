@@ -33,6 +33,9 @@ def is_open(link: str) -> bool:
         ("- Verified: Attic closed [3].", "verified"),
         ("- **Strong evidence**: Attic closed [3].", "strong"),
         ("Attic closed [3] (confirmed).", "confirmed"),
+        ("Most customers pay USD 12 a month (verified) [3].", "verified"),
+        ("Verified price: USD 12 [3]", "verified"),
+        ("## Verified prices\n- USD 12 [3]", "verified"),
         ("Attic closed, verified by two sites [2, 3].", "verified"),
     ],
 )

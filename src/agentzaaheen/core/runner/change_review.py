@@ -15,7 +15,6 @@ These read words only: whether a problem is real stays the reviewer's.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -30,13 +29,20 @@ MAX_PLACES = 4  # lines of quoted code given on one finding
 MAX_SAME = 2  # places the same code may stand in and still be told
 MAX_SPAN = 200  # lines of a span ("lines 12-14") that count as named
 MAX_QUOTE = 60  # of quoted code repeated in a note
-_CALL = "\ue001"  # around a call's arguments; taken out of every answer, so no text can hold it
+_CALL = "\ue001"  # around what a call asked for; taken out of every answer, so no text can hold it
+_DIGITS = "\ue010\ue011\ue012\ue013\ue014\ue015\ue016\ue017\ue018\ue019"
+# The call's own number is no figure the tool answered with, so it is kept in signs that no check reads.
+_HIDE, _SHOW = str.maketrans("0123456789", _DIGITS), str.maketrans(_DIGITS, "0123456789")
+_OTHER = "-"  # a call for something else than the list or one pull request
 _OPENED = re.compile(r"Project: [^\n]{1,300}, pull request #(\d{1,8}): (?:open|closed|merged), from ")
 _LISTED = re.compile(r"Open pull requests, the last updated first \([^\n]{1,60}:((?:\n- #[^\n]*)+)")
 _LISTED_ONE = re.compile(r"^- #(\d{1,8}) \(updated ", re.MULTILINE)
 _FILES = re.compile(r"^Changed files: \d+ \((all listed)?", re.MULTILINE)
 _FILE = re.compile(r"--- (\S[^\n]*) \(\w+, \+\d+ -\d+\)")
 _LINE = re.compile(r"(\d{1,9}) [+ ](.*)")
+_PLAIN_PATH = re.compile(
+    r"[\w@.+~/()\[\]$-]{1,120}"
+)  # a name with spaces could be a sentence of its author's
 
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
 _NUMBER = re.compile(
@@ -47,6 +53,9 @@ _JUDGES = re.compile(
     r"|\b(?:exposes?|leaks?|breaks?|suffers?)\b"
     r"|\b(?:same|contains?|introduces?|has|have) (?:\w+ ){0,3}"
     r"(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)\b"
+    r"|\b(?:contains?|introduces?|adds?|has|have|creates?) (?:\w+[ -]){0,3}"
+    r"(?:injections?|passwords?|secrets?|tokens?|credentials?|backdoors?|holes?|leaks?|weakness(?:es)?"
+    r"|errors?|mistakes?|regressions?|races?)\b"
     r"|\bvulnerable\b|\bsafe to merge\b|\b(?:is|are|looks?) (?:safe|fine|good|correct|ok(?:ay)?)\b"
     r"|\b(?:can|should|must) be (?:merged|approved|blocked|fixed)\b"
     r"|\b(?:no|missing|lacks?|without) (?:\w+ )?(?:tests?|bugs?|issues?|problems?|flaws?)\b",
@@ -56,6 +65,12 @@ _JUDGES = re.compile(
 _COMPARED = re.compile(
     r"\b(?:like|unlike|than|as|similar to|compared (?:to|with)) (?:in )?(?:PRs?|pull requests?)?\s?#?\d{1,8}"
     r"(?:(?:, | and | or )#?\d{1,8})*\b",
+    re.IGNORECASE,
+)
+# "The same flaws as #41" is a verdict on both.
+_SHARED = re.compile(
+    r"\b(?:same|similar|identical)\b|\b(?:flaws?|issues?|vulnerabilit(?:y|ies)|problems?|risks?|bugs?|faults?)"
+    r" (?:like|as)\b",
     re.IGNORECASE,
 )
 # It says that the change was not read, when it was, or what is to come: no verdict of this run.
@@ -112,7 +127,8 @@ def called(tool: str, args: Mapping[str, object], text: str) -> str:
     """
     if tool != GITHUB_READ:
         return text
-    return f"{_CALL}{json.dumps(dict(args))}{_CALL}\n{text.replace(_CALL, '')}"
+    asked = str(args.get("pr", _OTHER)).translate(_HIDE) if args else ""
+    return f"{_CALL}{asked}{_CALL}\n{text.replace(_CALL, '')}"
 
 
 def changes_in(shown: Mapping[str, str]) -> Changes:
@@ -123,12 +139,13 @@ def changes_in(shown: Mapping[str, str]) -> Changes:
     lines: list[tuple[str, int, str]] = []
     untested: list[int] = []
     for call, said in zip(parts[::2], parts[1::2], strict=True):
-        args = json.loads(call)
-        number = args.get("pr")
+        number = int(asked) if (asked := call.translate(_SHOW)).isdecimal() else None
         head = _OPENED.search(said)  # the first one is ours: it stands above what people wrote
-        if not args and (block := _LISTED.search(said)) is not None:
+        if not call and (block := _LISTED.search(said)) is not None:
             listed += [int(n) for n in _LISTED_ONE.findall(block[1])]
-        if head is None or int(head[1]) != number:  # the list, a file, or no such pull request
+        if (
+            head is None or number is None or int(head[1]) != number
+        ):  # the list, a file, or no such pull request
             continue
         opened.append(number)
         paths, found, whole = _changed(said[head.end() :])
@@ -183,7 +200,8 @@ def judged(finding: Told, seen: Changes) -> tuple[int, ...]:
     found: list[int] = []
     for sentence in (finding.title, *_SENTENCE.split(finding.body)):
         if _JUDGES.search(sentence) and not _NO_VERDICT.search(sentence):
-            named = _numbers(_COMPARED.sub(" ", sentence), seen.listed)
+            own = sentence if _SHARED.search(sentence) else _COMPARED.sub(" ", sentence)
+            named = _numbers(own, seen.listed)
             found += [n for n in named if n not in seen.opened]
             found += about if alone or not named else []  # "this one has the same flaws as #41"
     return tuple(dict.fromkeys(found))
@@ -284,6 +302,11 @@ def _guess_note(finding: Told, seen: Changes) -> list[str]:
     return [f"It judges pull request {named}, which was not opened in this run: do not rely on that part."]
 
 
+def _shown_path(path: str) -> str:
+    """``path`` as a note of ours may say it: anybody may name a file, also with a whole sentence."""
+    return path if _PLAIN_PATH.fullmatch(path) else "a changed file"
+
+
 def _line_note(finding: Told, seen: Changes) -> list[str]:
     """The lines of quoted code that the finding gives no number for, or another one."""
     whole = _lines_said(finding.body)
@@ -295,7 +318,8 @@ def _line_note(finding: Told, seen: Changes) -> list[str]:
         if places and not any(number in near for _, number in places):
             short = quote if len(quote) <= MAX_QUOTE else f"{quote[:MAX_QUOTE]}..."
             told.append(
-                f"`{short}` is " + " and ".join(f"line {number} of {path}" for path, number in places)
+                f"`{short}` is "
+                + " and ".join(f"line {number} of {_shown_path(path)}" for path, number in places)
             )
     return [f"In the change, {'; '.join(told[:MAX_PLACES])}."] if told else []
 

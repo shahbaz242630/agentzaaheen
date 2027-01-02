@@ -475,7 +475,8 @@ def test_what_only_an_editor_needs_is_left_out_before_it_is_shown_and_signed(
             shown.plan.text
             == '---\ntitle: "Garden tips"\ndate: 2026-12-23\n---\n\nWater early. See [1] too.\n'
         )
-        assert shown.left_out == (MARKS_OUT, CLAIMS_OUT, NOTES_OUT)
+        assert shown.left_out[0].startswith(MARKS_OUT)
+        assert shown.left_out[1:] == (CLAIMS_OUT, NOTES_OUT)
         assert shown.still_in == ("Water early. See [1] too.",)
         done = await w.publishing.publish(SHOP, review, shown.plan.digest, SIGNED, principal=ADMIN)
         assert done.code == "publish.opened"

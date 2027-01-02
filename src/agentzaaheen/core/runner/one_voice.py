@@ -42,7 +42,9 @@ _CROWD = re.compile(
     rf"{_WISE}\b"
     r"|\baccording to "
     r"(?!(?:our|their|its|the|his|her)\b)(?:\w+\s+)?(?:experts|specialists|research|studies)\b"
-    r"|(?:(?<=\bthat )|(?<=\bas )|(?<=^as )|(?<=[.,;:] )|^\W*)(?P<work>(?:studies|research|surveys)\s+"
+    r"|(?:(?<=\bthat )|(?<=\bas )|(?<=^as )|(?<=[.,;:] )|^\W*)"
+    r"(?P<work>(?:(?:recent|new|many|several|some|most|multiple|various|scientific)\s+){0,2}"
+    r"(?:studies|research|surveys)\s+"
     r"(?:(?:\w+ly|also|often)\s+)?(?:shows?|suggests?|finds?|found|says?|proves?|indicates?|confirms?))\b"
     r"|\b(?:everybody|everyone) (?:knows|agrees)\b|\bwidely (?:recommended|advised)\b",
     re.IGNORECASE,
@@ -65,13 +67,16 @@ _TELLS = r"(?:suggests|recommends|advises|says|reports|found|warns|notes)\b"
 # Somebody is named: "According to the Care Board", "experts at Lantern", "the Lantern Family Guide suggests",
 # "the Care Board's checklist", "NHS advice". Its name need not be that of its address.
 _NAMED = re.compile(
-    r"\b[Aa]ccording to (?:the |an? )?[A-Z]|\bby (?:the )?[A-Z]"
+    r"\b[Aa]ccording to (?:the |an? )?[A-Z]"
+    r"|\bby (?!(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July"
+    r"|August|September|October|November|December)\b)(?:the )?[A-Z]"
     rf"|\b{_WISE} (?:at|from|of|with) (?:the )?[A-Z]"
     rf"|(?:\b[A-Z][\w&'\u2019-]{{0,30}} ){{2,5}}(?:\w+ )?{_TELLS}"
     r"|\b(?!(?:It|That|There|Here|What|Let)['\u2019])[A-Z][\w&-]{0,30}['\u2019]s? (?:\w{1,30} )?"
     r"(?:guide|advice|guidance|website|page|report|checklist|blog|study|survey|research|tips)\b"
     r"|\b[A-Z]{2,10} (?:advice|guidance)\b"
 )
+_INVITES = re.compile(r"\W*(?:visit|see|go to|open|try|browse|check out|contact|call)\b", re.IGNORECASE)
 # "It also says", "the guide notes": points back at a site the text names.
 _BACK = re.compile(
     r"\b(?:it|the (?:same )?(?:guide|site|website|article|page|report|survey|study)) (?:\w+ )?"
@@ -177,10 +182,9 @@ def _unnamed(one: Written, task: str) -> str:
     if _FOR_READERS.search(task) is None:
         return ""
     draft = split_claims(one.body, bare=True)[0]
-    if _NAMED.search(
-        draft.replace("*", "")
-    ):  # a name is there: perhaps the site's, which need not be its address
-        return ""
+    said = (one for line in draft.replace("*", "").splitlines() for one in _SENTENCE.split(line))
+    if any(_NAMED.search(one) and not _INVITES.match(one) for one in said):
+        return ""  # a name is there: perhaps the site's, which need not be its address
     site = _site(draft if MARKER.search(draft) else one.body, one.sources)
     return "" if not site or names(f"{one.title}\n{draft}", site) else site
 

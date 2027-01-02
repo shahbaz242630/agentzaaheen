@@ -72,8 +72,13 @@ _SOURCES = re.compile(r"^[\s*_#•-]{0,12}sources?[*_]{0,2}:?[*_]{0,2}(.*)$", re
 # A sentence with one of these may be what gives the names after it a meaning.
 _MEANS = re.compile(
     r"\b(?:agents?|roles?|tools?|team|members?|sources?|by|from"
-    r"|nobody|no one|nothing|none|these|those|following)\b",
+    r"|nobody|no one|nothing|none|these|those|following|both|all|each|one|two|three|four|five|six|\d+"
+    r"|needs?|attention|waiting|failed|missing)\b",
     re.IGNORECASE,
+)
+# What starts like this speaks of the names before it.
+_BACK = re.compile(
+    r"\W*(?:both|all|each|none|neither|these|those|they|the (?:two|three|first|last))\b", re.IGNORECASE
 )
 # "up", "healthy" and "operational" say the same of a service.
 _FINE = frozenset(["operational", "up", "healthy", "online", "running"])
@@ -330,7 +335,8 @@ def _first(lines: Sequence[str], tools: Collection[str]) -> int:
     n = 0
     while n < len(lines) and (not lines[n].strip() or _all_in(_names(lines[n]), tools)):
         n += 1
-    return n if n and not lines[n - 1].strip() else 0
+    listed = n and not lines[n - 1].strip()
+    return n if listed and (n == len(lines) or _BACK.match(lines[n]) is None) else 0
 
 
 def _last(lines: Sequence[str], tools: Collection[str], finders: Collection[str]) -> int:
