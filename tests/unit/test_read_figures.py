@@ -77,14 +77,15 @@ def test_many_figures_stay_within_an_entry_and_are_read_back_whole() -> None:
     marks = figure_marks(text, {"supabase.read": text})
     assert len(marks) > 1
     assert all(len(m) <= MAX_MARK for m in marks)
-    assert len(RunRecord.of(marks).figures["supabase.read"]) == 30
+    assert len(RunRecord.of(marks).figures["supabase.read"]) == 40
 
 
 def test_the_board_is_told_which_figures_have_a_source_and_how_many_calls_were_made() -> None:
     record = RunRecord.of(["tool:targets.read", "figures:targets.read:91.25%|99.5%", calls_mark(2, 6)])
     said = record.text()
     assert "targets.read: 91.25%, 99.5%" in said
-    assert "never call one made up" in said
+    assert "do not call it made up" in said
+    assert "targets.read read the project itself" in said
     assert "it made 2 of the 6 tool calls one run may make" in said
     assert "findings.read" not in said
     assert "may pass on what one of them found" in RunRecord.of(["tool:findings.read"]).text()
@@ -110,3 +111,41 @@ def test_these_entries_back_nothing_and_are_no_personal_data() -> None:
         trust=Trust.UNTRUSTED, data_class=DataClass.INTERNAL,
     )  # fmt: skip
     assert _texts_of(draft) == ["A title", "A body"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "tool"),
+    [
+        ("On 31 December 2026 and Dec 31, 2026 it ran", "2026-12-31"),
+        ("PR 116 is open", "#116"),
+        ("412 orders, 37 refunds", '{"orders":412,"refunds":37}'),
+        ("45 ms in 24 hours and 30 days", "45ms 24h last 30d"),
+        ("45 lines added, 12 lines removed", "+45/-12"),
+        ("10 to 20 items", "10-20"),
+        ("down 12%", "-12%"),
+        ("version 4.13.1", "v4.13.1"),
+        ("1500 visits", "1.5k"),
+        ("days: 10,20,30", "10 20 30"),
+        ("1 200 visits", "1200"),
+        ("about 12.3% or 88%", "12.345 and 87.69"),
+        ("5,210 requests", "5210"),
+    ],
+)
+def test_a_true_figure_is_never_said_to_stand_nowhere(answer: str, tool: str) -> None:
+    assert unseen_marks(answer, [tool]) == ()
+
+
+@pytest.mark.parametrize("answer", ["95.30%", "88%", "1,300 visits", "USD 310", "3 to 47 items", "at 09:45"])
+def test_a_made_up_figure_still_is(answer: str) -> None:
+    assert len(unseen_marks(answer, ["87.20% of 1200, USD 301, 2026-12-31 08:05, 3"])) == 1
+
+
+def test_a_long_row_of_digits_never_breaks_a_run() -> None:
+    rows = ",".join(str(n) for n in range(10, 99)) + " " + "7" * 200 + " " + "1,234" * 50
+    for mark in (*unseen_marks(rows, ["1"]), *figure_marks(rows, {"a.read": rows})):
+        assert len(Evidence(metric_id=mark).metric_id or "") <= MAX_MARK
+
+
+@pytest.mark.parametrize("tool", ["findings.read", "web.read", "mcp.shop.stock"])
+def test_words_read_from_others_are_never_called_newer_than_the_facts(tool: str) -> None:
+    assert "newer one" not in RunRecord.of([f"figures:{tool}:45%"]).text()

@@ -52,7 +52,7 @@ _HEADING = re.compile(r"^\s*#{1,6}\s|:\W*$")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _CHANGE = re.compile(
     r"\d\s?%\s+(?:\w+\s+){0,2}(?:increase|decrease|growth|rise|drop|fall|decline|jump|gain|more|less|higher|lower)\b"
-    r"|\b(?:increase[sd]?|decrease[sd]?|grew|grown|growth|rose|risen|dropped|fell|fallen|declined|up|down)\b"
+    r"|\b(?:increase[sd]?|decrease[sd]?|grew|grown|growth|rose|risen|dropped|fell|fallen|declined|down|up(?!\s+9\d(?:\.\d+)?\s?%))\b"
     r"\s+(?:by\s+|of\s+)?(?:about\s+|over\s+|nearly\s+)?\d[\d.,]*\s?%"
     r"|\b(?:doubled|tripled|halved)\b",
     re.IGNORECASE,

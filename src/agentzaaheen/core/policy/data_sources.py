@@ -425,10 +425,15 @@ def call_mark(tool: str, code: str) -> str:
 
 _TEAM = "findings.read"
 _GIVEN = (
-    "Each of these has its source: never call one made up or unsupported. The tools were read while the "
-    "agent worked, later than the facts code collected, so where the two differ the tool's figure is the "
-    "newer one and is right as it stands"
+    "Each stands in that tool's answer of this run, so do not call it made up. Code compared the number "
+    "only: whether the result means the same by it is yours to judge"
 )
+_NEWER = (
+    "{tools} read the project itself while the agent worked, later than the facts code collected: where such "
+    "a figure differs from the facts about the same thing, it is the newer one and no fault"
+)
+# What these answer is somebody's words, of any age: never newer than the facts because it was read later.
+_TELLS = frozenset({"findings.read", "web.search", "web.read", "folder.search", "email.read"})
 _NOWHERE = (
     "One may be right as a sum or a difference of others, or rounded: see whether it is. One that is not has "
     "no source, and it is a fault, also when the result names a tool for it"
@@ -516,6 +521,9 @@ class RunRecord:
         if self.figures:
             given = "; ".join(f"{_shown(tool)}: {', '.join(found)}" for tool, found in self.figures.items())
             lines.append(f"- figures of the result that code found in a tool's own answer: {given}. {_GIVEN}")
+            live = [tool for tool in self.figures if tool in OWN_TOOLS - _TELLS]
+            if live:
+                lines.append(f"- {_NEWER.format(tools=', '.join(live))}")
         if self.unseen:
             lines.append(
                 f"- figures of the result that stand in nothing the run was shown: {', '.join(self.unseen)}. "

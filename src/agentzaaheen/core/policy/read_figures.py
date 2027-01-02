@@ -17,8 +17,8 @@ numbers and names with digits in them, like a commit's.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
-from decimal import Decimal, InvalidOperation
+from collections.abc import Collection, Iterable, Mapping
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 FIGURES = "figures:"
 UNSEEN = "unseen:"
@@ -26,15 +26,28 @@ KEPT = "kept:"
 TEAM = "team:"
 CALLS = "calls:"
 MAX_MARK = 128  # an evidence entry's size
-MAX_FIGURES = 30  # of one tool kept with one finding
+MAX_FIGURES = 60  # of one tool kept with one finding
+MAX_DIGITS = 24  # of one figure: a longer row of digits is no number anybody reads
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _NOT_FIGURES = re.compile(
     r"\b\d{4}-\d{2}(?:-\d{2})?(?=T\d{2}:|\b)T?"  # a date, and the T before its time
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}(?:,?\s+\d{{4}})?\b"  # 22 December 2026
+    rf"|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}}\b)?"  # Dec 22, 2026
+    r"|\b(?:19|20)\d{2}\b(?![.,]\d|\s?%)"  # a year
     r"|\[\d{1,2}(?:\s*,\s*\d{1,2})*\]"  # a source number
-    r"|#\d+"
+    r"|#\d+|\b(?:PRs?|pull request|issue)\s+\d+\b",
+    re.IGNORECASE,
 )
-_TOKEN = re.compile(
-    r"(?<![\w.,:-])(?:\d{1,2}:\d{2}(?=(?::\d{2}(?:\.\d+)?)?Z?(?![\w:]))|\d+(?:[.,]\d+)*(?![\w:])\s?%?)"
-)
+_TIME = r"\d{1,2}:\d{2}(?=(?::\d{2}(?:\.\d+)?)?Z?(?![\w:]))"
+_NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,]|\.\d)|\d+(?:\.\d+)*"
+_TOKEN = re.compile(rf"(?<![\w.:])(?<!\w-)(?:{_TIME}|(?:{_NUMBER})(?![\w:])\s?%?)")
+_SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d.,]*\d)")  # 1 200
+# What a tool showed is read far more widely: "orders":412, +45/-12, 45ms, v4.13.1, 1.5k.
+_ANY = re.compile(r"(?<![\d.])\d+(?:\.\d+)*")
+_ANY_TIME = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)")
+_SHORT = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s?([km])\b", re.IGNORECASE)
+_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}")
 # No space between them, so that a row of figures is never read as the number of a card.
 _KEPT = re.compile(r"[\d.:]+%?(?:\|[\d.:]+%?)*")
 _ROLE = re.compile(r"[a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,3}")
@@ -42,13 +55,13 @@ _MADE = re.compile(r"(\d{1,3})/(\d{1,3})")
 
 
 def figures(text: str) -> dict[str, str]:
-    """Each figure of ``text``: its plain value (``1,200.50`` is ``1200.5``), and how it is shown."""
+    """Each figure an answer states: its plain value (``1,200.50`` is ``1200.5``), and how it is shown."""
     found: dict[str, str] = {}
-    for match in _TOKEN.finditer(_NOT_FIGURES.sub(" ", text)):
-        shown = re.sub(r"\s", "", match[0])
-        value = _plain(shown.rstrip("%"))
-        if sum(c.isdigit() for c in shown) > 1:
-            found.setdefault(value, shown.replace(",", ""))
+    joined = _SPACED.sub(lambda m: re.sub(r"\s", "", m[0]), _NOT_FIGURES.sub(" ", text))
+    for match in _TOKEN.finditer(joined):
+        shown = re.sub(r"[\s,]", "", match[0])
+        if 1 < sum(c.isdigit() for c in shown) <= MAX_DIGITS:
+            found.setdefault(_plain(shown.rstrip("%")), shown)
     return found
 
 
@@ -56,9 +69,39 @@ def _plain(text: str) -> str:
     if ":" in text:  # a time of day: 08:05
         return text.zfill(5)
     try:
-        return f"{Decimal(re.sub(r',(?=\d{3}(?!\d))', '', text)).normalize():f}"
+        return f"{Decimal(text).normalize():f}"
     except InvalidOperation:  # 4.13.1, a version: as written
         return text
+
+
+def _shown(text: str) -> set[str]:
+    """Every number that can be read in what a run was shown, however it is written there.
+
+    Wider than :func:`figures` on purpose: to miss one here calls a true figure unsupported. Only a day's own
+    date is left out, or its parts would stand for any 12 or 31.
+    """
+    plain = _ISO_DATE.sub(" ", text)
+    found = {_plain(n) for n in _ANY.findall(plain) if len(n) <= MAX_DIGITS}
+    found |= {_plain(re.sub(r"[,\s]", "", m[0])) for one in (_THOUSANDS, _SPACED) for m in one.finditer(plain)
+              if len(m[0]) <= MAX_DIGITS}  # fmt: skip
+    found |= {_plain(n) for n in _ANY_TIME.findall(plain)}
+    for number, times in _SHORT.findall(plain):
+        if len(number) <= MAX_DIGITS:
+            found.add(_plain(str(Decimal(number) * (1_000 if times.lower() == "k" else 1_000_000))))
+    return found
+
+
+def _rounded(value: str, known: Collection[str]) -> bool:
+    """Whether ``value`` is a longer number of ``known``, rounded."""
+    whole, dot, rest = value.partition(".")
+    if not (whole + rest).isdigit():
+        return False
+    close = (k for k in known if "." in k and k.count(".") == 1 and k[: len(whole) - 1] == whole[:-1])
+    return any(
+        len(k.partition(".")[2]) > len(rest)
+        and f"{Decimal(k).quantize(Decimal(1).scaleb(-len(rest)), ROUND_HALF_UP)}" == f"{whole}{dot}{rest}"
+        for k in close
+    )
 
 
 def figure_marks(answer: str, read: Mapping[str, str]) -> tuple[str, ...]:
@@ -66,7 +109,7 @@ def figure_marks(answer: str, read: Mapping[str, str]) -> tuple[str, ...]:
     mine = figures(answer)
     marks: list[str] = []
     for tool, said in read.items():
-        theirs = figures(said)
+        theirs = _shown(said)
         marks += _entries(
             f"{FIGURES}{tool[:80].rstrip('.')}:", [shown for value, shown in mine.items() if value in theirs]
         )
@@ -79,9 +122,9 @@ def unseen_marks(answer: str, shown: Iterable[str], sent_back: str = "") -> tupl
     ``sent_back``: its own last version and the notes on it. A figure that stands only there is told apart: it
     may have been read in the run before, and it may be the very one that was made up.
     """
-    known = {value for text in shown for value in figures(text)}
-    before = figures(sent_back)
-    rest = {value: shown for value, shown in figures(answer).items() if value not in known}
+    known = {value for text in shown for value in _shown(text)}
+    before = _shown(sent_back)
+    rest = {v: said for v, said in figures(answer).items() if v not in known and not _rounded(v, known)}
     return (
         *_entries(UNSEEN, [shown for value, shown in rest.items() if value not in before]),
         *_entries(KEPT, [shown for value, shown in rest.items() if value in before]),

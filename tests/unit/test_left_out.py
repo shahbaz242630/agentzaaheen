@@ -33,6 +33,10 @@ FULL = "```answer\ntitle: Two read\nsources: none\nBoth changes are fine (GitHub
         "I ran out of tool calls.",
         "There are no more tool calls available.",
         "I have used all of my tool calls",
+        "I have no tool calls left.",
+        "My tool calls are used up.",
+        "The maximum number of tool calls was reached.",
+        "I could not review the rest due to the tool call limit.",
     ],
 )
 def test_a_limit_of_tool_calls_is_read(text: str) -> None:
@@ -46,6 +50,10 @@ def test_a_limit_of_tool_calls_is_read(text: str) -> None:
         "Due to a failed call the number is not known.",
         "No limit was reached.",
         "I made 6 tool calls.",
+        "We did not exceed the limit of 6 tool calls.",
+        "I did not reach the limit of tool calls.",
+        "On the free plan users hit the tool call limit quickly.",
+        "The server reached its limit of 500 tool calls per day.",
     ],
 )
 def test_other_limits_are_not(text: str) -> None:
@@ -56,7 +64,15 @@ def test_work_left_out_is_read() -> None:
     assert leaves_out("I have not reviewed the other 12 open pull requests.")
     assert leaves_out("The remaining pages were not opened.")
     assert leaves_out("I did not read 2 open pull requests.")
-    assert not leaves_out("The build did not open 2.")
+    assert leaves_out("I haven't opened the other pages.")
+    for fine in (
+        "The build did not open 2.",
+        "The remaining 2 pull requests are not open any more.",
+        "The other site is not open to visitors on Friday.",
+        "The form does not check the other field.",
+        "The other domains are not checked by our monitor.",
+    ):
+        assert not leaves_out(fine)
     assert not leaves_out("Every open change was reviewed. No other service is connected.")
 
 
@@ -96,7 +112,13 @@ def test_what_a_tool_gave_is_kept_with_the_finding(monkeypatch: pytest.MonkeyPat
     [
         ("the search results provided do not contain information about the product", True),
         ("I cannot find the product on the public web to verify it", True),
+        ("I could not find information about the product.", True),
+        ("The web search returned only unrelated companies.", True),
         ("Writing emails is not my job; the support agent should do it.", False),
+        ("Search Console is not connected.", False),
+        ("The web site is not connected.", False),
+        ("Writing about search engines is not my job.", False),
+        ("No new topic: the web site already covers it, nothing to add.", False),
     ],
 )
 def test_a_product_not_found_on_the_web_is_told_apart(reason: str, expected: bool) -> None:
@@ -118,3 +140,10 @@ def test_a_text_from_the_brief_does_not_say_it_rests_on_the_web(monkeypatch: pyt
     result, _ = run([look, gone, text, text], scheduled=True, brief="Blue Lamp is a reading app.")
     assert BRIEF_ONLY in result.findings[0].body
     assert "rest on search excerpts" not in result.findings[0].body
+
+
+def test_a_good_answer_is_never_lost_to_a_decline_after_it() -> None:
+    gone = "```answer\ndeclined: There is nothing more to read.\n```"
+    result, _ = run([CALL, LEFT, gone], scheduled=True)
+    assert not result.declined
+    assert result.findings[0].title == "One read"

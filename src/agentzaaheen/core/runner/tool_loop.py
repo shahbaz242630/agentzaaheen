@@ -1460,7 +1460,7 @@ class ToolLoopWork:
         """The same task with ``tools``: the runner gives those its role's frozen job card names (F15)."""
         return replace(self, tools=tools)
 
-    async def run(self, ticket: RunTicket) -> AgentResult:  # noqa: PLR0915  # one loop, read top to bottom
+    async def run(self, ticket: RunTicket) -> AgentResult:  # noqa: PLR0912, PLR0915  # one loop, read top to bottom
         """Ask, call through the door, ask again; the checked answer's findings (or its one declined task)."""
         if ticket.model is None:
             raise AgentFailedError("loop.no_model")
@@ -1522,6 +1522,8 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
+                if step.declined and kept is not None and not kept.declined:
+                    step = kept  # asked for more, it gave up: the answer it had stands
                 own = step.declined and self.untrusted_input  # sent back to it: never right to decline
                 more = (
                     self._ask_more(
@@ -1764,6 +1766,9 @@ class ToolLoopWork:
             board_text(ticket.board),
             *(f"{p.title}\n{p.text}" for p in ticket.past),
             handed_text(self.handed),
+            lessons_section(ticket.lessons),
+            pack_text(ticket.pack),
+            "" if self.sources is None else self.sources.for_agent(),
         )
 
     def _finding(  # noqa: PLR0913, PLR0917  # the answer, and what the run read, opened and noted
