@@ -192,6 +192,7 @@ def test_a_finding_about_an_unopened_change_by_its_title_is_too() -> None:
         "PR #40 adds a password reset page.",
         "PR #40 adds error messages to the form.",
         "PR #40 adds CSRF tokens to the form.",
+        "PR #40 removes a hardcoded password.",
         "PR #41 adds a token check and #40 waits for its turn.",
         "PR #41 changes the same file as #40 and leaks the token.",
     ],

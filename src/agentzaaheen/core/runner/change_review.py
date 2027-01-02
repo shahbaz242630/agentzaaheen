@@ -42,7 +42,7 @@ _FILE = re.compile(r"--- (\S[^\n]*) \(\w+, \+\d+ -\d+\)")
 _LINE = re.compile(r"(\d{1,9}) [+ ](.*)")
 # A name with spaces, or of many words, could be a sentence of its author's.
 _PLAIN_PATH = re.compile(r"[\w@.+~/()\[\]$-]{1,120}")
-MAX_WORDS = 8  # in one part of a path that a note of ours repeats
+MAX_WORDS = 12  # of a path that a note of ours repeats
 
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
 _NUMBER = re.compile(
@@ -56,7 +56,8 @@ _JUDGES = re.compile(
     r"|\b(?:contains?|introduces?|has|have) (?:\w+[ -]){0,3}"
     r"(?:injections?|backdoors?|(?:security )?holes?|leaks?"
     r"|weakness(?:es)?|regressions?|race conditions?)\b"
-    r"|\b(?:hard-?coded|leaked|exposed|plain[- ]?text) (?:\w+ )?"
+    r"|\b(?:contains?|introduces?|has|have|adds?) (?:\w+ ){0,2}"
+    r"(?:hard-?coded|leaked|exposed|plain[- ]?text) (?:\w+ )?"
     r"(?:passwords?|secrets?|tokens?|credentials?|keys?)\b"
     r"|\bvulnerable\b|\bsafe to merge\b|\b(?:is|are|looks?) (?:safe|fine|good|correct|ok(?:ay)?)\b"
     r"|\b(?:can|should|must) be (?:merged|approved|blocked|fixed)\b"
@@ -307,7 +308,7 @@ def _guess_note(finding: Told, seen: Changes) -> list[str]:
 
 def _shown_path(path: str) -> str:
     """``path`` as a note of ours may say it: anybody may name a file, also with a whole sentence."""
-    words = max(len(re.findall(r"[^\W_]+", part)) for part in path.split("/"))
+    words = len(re.findall(r"[^\W_]+", path))
     return path if words <= MAX_WORDS and _PLAIN_PATH.fullmatch(path) else "a changed file"
 
 
