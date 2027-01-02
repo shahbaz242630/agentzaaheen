@@ -1001,10 +1001,17 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_review_without_brief": LogEvent(
         "info",
-        what="A part about the project (its brief, its plans or its name) was left out of a review: the "
-        "model gate would not let it go.",
+        what="A part about the project (its team's findings, facts, brief, plans or name) was "
+        "left out of a review: the model gate would not let it go.",
         explains="code",
-        next="Take the customer's name or the secret out of the brief in the project's setup.",
+        next="If its brief holds a customer's name or a secret, take it out in the project's setup.",
+    ),
+    "board_review_without_team": LogEvent(
+        "warning",
+        what="The team's findings that a result of {workspace} passes on could not be read, so the Board "
+        "reviewed it without them.",
+        explains="code",
+        next="If it repeats, read the lines about the database just before this one.",
     ),
     "board_review_crashed": LogEvent(
         "warning",

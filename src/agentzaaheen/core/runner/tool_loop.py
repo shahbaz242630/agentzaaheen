@@ -160,13 +160,20 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.data_sources import NO_OUTAGE, OWN_TOOLS, SourceFacts, call_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
-from agentzaaheen.core.policy.read_figures import calls_mark, figure_marks, team_marks, unseen_marks
+from agentzaaheen.core.policy.read_figures import (
+    calls_mark,
+    figure_marks,
+    found_marks,
+    team_marks,
+    unseen_marks,
+)
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
@@ -1499,6 +1506,7 @@ class ToolLoopWork:
         asked_for_page = False  # its answer was sent back once for opening no page: never again
         kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
         about: list[str] = []  # the team's findings about the task that findings.read showed
+        team_ids: list[UUID] = []  # the findings of the team that it was shown
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
         while True:
             shape = StepShape(
@@ -1551,7 +1559,7 @@ class ToolLoopWork:
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
                     covers=covers, called=called, failed=failed, shown=shown, tries=tries,
-                    from_brief="not_found" in asked,
+                    from_brief="not_found" in asked, team_ids=team_ids,
                 )  # fmt: skip
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1569,6 +1577,7 @@ class ToolLoopWork:
                 if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
                     covers += covers_in(said.text)
                 if step.tool == FINDINGS_READ:
+                    team_ids += said.found
                     about += [a for a in team_about(self.task, said.text) if a not in about]
                 self._priced(step, said.text, opened, prices)
             reply = said.text if said.allowed else _refused(said, calls_left=tries < MAX_CALLS)
@@ -1680,6 +1689,7 @@ class ToolLoopWork:
         shown: Mapping[str, str] | None = None,
         tries: int = 0,
         from_brief: bool = False,
+        team_ids: Sequence[UUID] = (),
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1743,7 +1753,7 @@ class ToolLoopWork:
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
         team = team_marks(role for _, role, _ in _TEAM_LINE.findall((shown or {}).get(FINDINGS_READ, "")))
-        calls = (*team, calls_mark(tries, MAX_CALLS)) if tools else ()
+        calls = (*team, *found_marks(team_ids), calls_mark(tries, MAX_CALLS)) if tools else ()
         given, back = self._given(ticket, shown or {}), self.handed and self.handed.sent_back
         last = "\n".join((back.result, *back.points)) if back else ""
         found = tuple(

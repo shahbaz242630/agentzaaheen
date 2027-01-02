@@ -35,16 +35,19 @@ import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from uuid import UUID
 
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
 from agentzaaheen.core.policy.read_figures import (
     CALLS,
     FIGURES,
+    FOUND,
     KEPT,
     TEAM,
     UNSEEN,
     read_calls,
     read_figures,
+    read_found,
     read_team,
 )
 
@@ -374,6 +377,19 @@ class NothingRead(PartlyRead):
     __slots__ = ()
 
 
+class TeamRead(str):
+    """An answer that showed findings of the team; ``found``: their ids, kept with the run's result."""
+
+    __slots__ = ("found",)
+    found: tuple[UUID, ...]
+
+    def __new__(cls, text: str, found: Iterable[UUID]) -> TeamRead:
+        """``text`` as the agent reads it, with the ids beside it for the run's record."""
+        made = super().__new__(cls, text)
+        made.found = tuple(found)
+        return made
+
+
 # What counts as an outage: the source itself did not answer, or not in time. A short, closed list: a call the
 # agent got wrong, an address it made up, or a custom server's own error is none, whatever it says.
 OUTAGES = frozenset(
@@ -405,6 +421,7 @@ RUN_MARKS = (
     UNSEEN,
     KEPT,
     TEAM,
+    FOUND,
     CALLS,
 )  # evidence that says how a call went: it backs nothing
 _NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
@@ -426,11 +443,13 @@ def call_mark(tool: str, code: str) -> str:
 _TEAM = "findings.read"
 _GIVEN = (
     "Each stands in that tool's answer of this run, so do not call it made up. Code compared the number "
-    "only: whether the result means the same by it is yours to judge"
+    "only, and no number of one digit: whether the result means the same by it is yours to judge"
 )
 _NEWER = (
-    "{tools} read the project itself while the agent worked, later than the facts code collected: where such "
-    "a figure differs from the facts about the same thing, it is the newer one and no fault"
+    "{tools} read the project itself while the agent worked, after the facts code collected. So where such a "
+    "figure differs from the facts about the same thing, both are right, each at its own time, and the "
+    "result gives the newer one, as it should. That is no conflict and no fault: never ask for the older "
+    "number, for the time of the reading, or to explain the difference"
 )
 # What these answer is somebody's words, of any age: never newer than the facts because it was read later.
 _TELLS = frozenset({"findings.read", "web.search", "web.read", "folder.search", "email.read"})
@@ -445,8 +464,9 @@ _ROOM = (
 _PASSED_ON = (
     "- findings.read gave it the findings of these agents: {team}. It gives their words, with the tools each "
     "finding rests on. A result may pass on what one of them found or decided, with its agent or its tool "
-    "named as the source: that is its source, and no claim that this run called that tool. Their words are "
-    "not shown here, so that you can not see one is no fault of the result"
+    "named as the source: that is its source, and no claim that this run called that tool. Their words stand "
+    "under 'What the team found' when they could be sent, cut short and not always all of them: check the "
+    "result against those. One that you can not see here is no fault of the result"
 )
 
 
@@ -463,6 +483,7 @@ class RunRecord:
     unseen: tuple[str, ...] = ()  # the result's figures that stand in nothing the run was shown
     kept: tuple[str, ...] = ()  # those that stand only in its own last version or the notes on it
     team: tuple[str, ...] = ()  # the agents whose findings it read
+    found: tuple[UUID, ...] = ()  # those findings themselves
     calls: tuple[int, int] | None = None  # how many it made, and how many one run may make
 
     @classmethod
@@ -473,12 +494,16 @@ class RunRecord:
         others: dict[str, None] = {}
         figures: dict[str, tuple[str, ...]] = {}
         noted: dict[str, dict[str, None]] = {UNSEEN: {}, KEPT: {}, TEAM: {}}
+        found: dict[UUID, None] = {}
         marks = tuple(marks)
         for mark in marks:
             kind, _, rest = (mark or "").partition(":")
             if f"{kind}:" in noted:
-                found = read_team(rest) if f"{kind}:" == TEAM else read_figures(rest)
-                noted[f"{kind}:"] |= dict.fromkeys(found)
+                said = read_team(rest) if f"{kind}:" == TEAM else read_figures(rest)
+                noted[f"{kind}:"] |= dict.fromkeys(said)
+                continue
+            if f"{kind}:" == FOUND:
+                found |= dict.fromkeys(read_found(rest))
                 continue
             tool, _, code = rest.partition(":")
             if not _NAME.fullmatch(tool):
@@ -492,7 +517,9 @@ class RunRecord:
             elif f"{kind}:" == FIGURES and (given := read_figures(code)):
                 figures[tool] = tuple(dict.fromkeys((*figures.get(tool, ()), *given)))
         unseen, kept, team = (tuple(noted[kind]) for kind in (UNSEEN, KEPT, TEAM))
-        return cls(tuple(answered), down, tuple(others), figures, unseen, kept, team, read_calls(marks))
+        return cls(
+            tuple(answered), down, tuple(others), figures, unseen, kept, team, tuple(found), read_calls(marks)
+        )
 
     @property
     def all_down(self) -> bool:
@@ -570,6 +597,7 @@ __all__ = [
     "RunRecord",
     "SourceFacts",
     "SourceState",
+    "TeamRead",
     "absent",
     "call_code",
     "call_mark",

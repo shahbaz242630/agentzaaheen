@@ -134,6 +134,7 @@ from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.runner.door import ToolRun
+from agentzaaheen.core.runner.team_shown import MAX_TEAM
 from agentzaaheen.core.scheduler import Schedule, read_schedule
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, ToolSpec
 from agentzaaheen.core.sdk.email_triage import TriageSettings
@@ -160,6 +161,8 @@ from agentzaaheen.core.store import (
     ModelCalls,
     Records,
     StoreError,
+    TeamFinding,
+    TeamFindings,
     WorkspaceRow,
     WorkspaceRows,
 )
@@ -617,6 +620,14 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).run_customer_side(run_id)
+
+    async def team_found(self, workspace: WorkspaceRow, ids: Sequence[UUID]) -> list[TeamFinding]:
+        """The findings a reviewed run was shown, by their ids, behind its workspace's wall (the reviewer)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        rows = TeamFindings(self._db.scoped(LAPTOP_TENANT, workspace.workspace_id))
+        return await rows.by_ids(ids, limit=MAX_TEAM)
 
     async def record(self, draft: AuditDraft) -> None:
         """Append one decision to the audit log (a task given to an agent)."""

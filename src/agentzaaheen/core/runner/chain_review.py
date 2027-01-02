@@ -18,7 +18,8 @@ the Board accepts it where code allows (below).
 - **Its input**: the chain's task (the owner's words), the project's brief as the
   agent read it, with its lists of what is planned and what is not clear to
   work yet (fenced as information, and left out when the model gate would
-  not let them go), what the project can supply, and the last step's
+  not let them go), what the project can supply, the team's findings the run was
+  shown (:mod:`~agentzaaheen.core.runner.team_shown`), and the last step's
   answers (titles and bodies, capped at :data:`MAX_REVIEWED_CHARS`), fenced as
   untrusted text the way the tool loop fences outside text.
 - **Its output** is strict JSON: ``verdict`` (``ready``, ``needs_changes``,
@@ -88,6 +89,7 @@ from agentzaaheen.core.runner.board_rounds import (
     later_rules,
 )
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_parts, project_name
+from agentzaaheen.core.runner.team_shown import TEAM_HEAD, TeamReader, team_part
 from agentzaaheen.core.runner.today_facts import BOARD_HEADING, BoardFacts, board_facts
 from agentzaaheen.core.runner.tool_loop import PLACE_RULE, USED_NONE
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
@@ -674,8 +676,10 @@ class BoardReviewer:
         clock: Callable[[], datetime],
         board: BoardDecider | None = None,
         sheets: SheetReader | None = None,
+        team: TeamReader | None = None,
     ) -> None:
         self._data = data
+        self._team = team  # the findings a run was shown; none: the reviewer is told only whose they were
         self._sheets = sheets  # the fact sheet an agent was given; none: this install has no sheets
         self._board = board  # the Board's own decision after the note (ADR-051); none: a person decides
         self._model = model  # read at each review: a key saved a moment ago counts at once
@@ -718,6 +722,7 @@ class BoardReviewer:
         parts = _after_points(reviewed_parts(chain, findings, sources, brief, workspace.name), earlier)
         facts = await self._facts_of(workspace, task)
         parts = parts if facts is None else [*parts[:-1], facts.part, parts[-1]]
+        parts = await self._with_team(workspace, task_id, findings, parts, customer_side=customer_side)
         asked = await self._asked(
             chain, findings, parts, customer_side=customer_side, sources=sources, earlier=earlier
         )
@@ -757,6 +762,31 @@ class BoardReviewer:
         began = self._clock() if task is None or task.started_at is None else task.started_at
         return board_facts(sheet, began=began, given=(task.sheet_parts or ()) if task is not None else ())
 
+    async def _with_team(
+        self,
+        workspace: WorkspaceRow,
+        task_id: UUID,
+        findings: Sequence[Finding],
+        parts: list[PromptPart],
+        *,
+        customer_side: bool,
+    ) -> list[PromptPart]:
+        """``parts`` with the team's findings the run was shown, just before the result.
+
+        Not for a task that may be done again with its web tools open, and never at the cost of the review.
+        """
+        ids = _record(findings).found
+        if self._team is None or not ids or customer_side:
+            return parts
+        try:
+            if not await (await self._data.agent_tasks(workspace.workspace_id)).inside(task_id):
+                return parts
+            part = team_part(await self._team(workspace, ids), len(ids))
+        except StoreError as exc:
+            say(self._log, "board_review_without_team", workspace=workspace.slug, code=exc.code.value)
+            return parts
+        return parts if part is None else [*parts[:-1], part, parts[-1]]
+
     async def _decided(self, board: BoardDecider, look: BoardLook, before: BoardCode | None) -> ChainReview:
         try:
             return await board.decide(look, before=before)
@@ -789,6 +819,10 @@ class BoardReviewer:
         facts = await self._facts_of(workspace, this)
         parts = parts if facts is None else [*parts[:-1], facts.part, parts[-1]]
         parts = _after_points(parts, earlier)
+        if before is None:
+            parts = await self._with_team(
+                workspace, done.task_id, findings, parts, customer_side=customer_side
+            )
         asked = (
             await self._asked(
                 chain, findings, parts, customer_side=customer_side, sources=done.sources, earlier=earlier
@@ -911,13 +945,15 @@ class BoardReviewer:
     async def _sent(
         self, asker: ReviewAsker, rules: str, parts: list[PromptPart], *, retry: str
     ) -> tuple[ReviewReply, list[PromptPart]]:
-        """The model's answer, and the parts it got: if refused, less the facts, lists, brief, then the name.
+        """The model's answer, and the parts it got.
+
+        If refused, it is asked again without the team's findings, then the facts, lists, brief and name.
 
         A fact's words, a list, a brief or a name that is also a customer's must not cost every result of its
         project the review. Nothing was sent then, and the gate looks at the rest as strictly.
         """
         more = [PromptPart(retry, DataClass.INTERNAL)] if retry else []
-        for head in (BOARD_HEADING, _LISTS_HEAD, _BRIEF_HEAD, _NAME_HEAD):
+        for head in (TEAM_HEAD, BOARD_HEADING, _LISTS_HEAD, _BRIEF_HEAD, _NAME_HEAD):
             rest = [p for p in parts if not p.text.startswith(head)]
             if len(rest) == len(parts):
                 continue

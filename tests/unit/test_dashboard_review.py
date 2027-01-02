@@ -64,6 +64,9 @@ class Switches:
     async def name_source(self) -> Names:
         return Names()
 
+    async def team_found(self, *_: object) -> list[object]:
+        return []
+
 
 def test_the_rules_are_the_shipped_starter_pack() -> None:
     rules = reviewer_rules()
@@ -107,3 +110,4 @@ def test_the_reviewer_is_built_with_the_starter_rules() -> None:
     assert isinstance(built, BoardReviewer)
     assert built._rules is not None
     assert built._rules.endswith(ANSWER_SHAPE)
+    assert built._team is not None  # the team's findings a result passes on are read

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -12,9 +12,11 @@ import pytest
 
 from agentzaaheen.core.api.findings_reads import FINDINGS_READ, FindingsReads
 from agentzaaheen.core.policy import AgentControl, AgentVerdict
+from agentzaaheen.core.policy.data_sources import TeamRead
+from agentzaaheen.core.policy.read_figures import found_marks
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
-from agentzaaheen.core.sdk import DataClass, WrongRequestError
-from agentzaaheen.core.store import Database, Records, TeamFindings, WorkspaceRow
+from agentzaaheen.core.sdk import DataClass, Evidence, WrongRequestError
+from agentzaaheen.core.store import Database, Records, TeamFinding, TeamFindings, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_policy_agents import ME
 from tests.integration.test_store_records import PROJECT, TENANT, finding, run_record
@@ -141,3 +143,37 @@ def test_what_a_run_shown_customer_words_found_is_counted_and_never_shown(
     assert "People are upset" not in titles
     assert "Signups up" in titles
     assert (held_back, of_analytics) == (2, 1)
+
+
+def test_the_findings_a_run_was_shown_are_read_again_by_their_ids_behind_the_same_wall(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    """For the Board's reviewer: never another project's, never one that may hold customer words."""
+
+    async def use(db: Database) -> tuple[tuple[UUID, ...], list[TeamFinding], list[TeamFinding], list[str]]:
+        async def opened() -> Database:
+            return db
+
+        reads = FindingsReads(opened, TENANT, lambda _wid: SHOP, lambda: datetime.now(UTC))
+        said = await (await reads.tools_for(PROJECT)).runs[FINDINGS_READ]({}, None)
+        assert isinstance(said, TeamRead)
+        mine, other = (TeamFindings(db.scoped(TENANT, place)) for place in (PROJECT, OTHER))
+        async with db.scoped(TENANT, PROJECT).connection() as conn:
+            every = [r["id"] for r in await conn.fetch("SELECT id FROM agentzaaheen.findings")]
+        # A result that keeps the ids of a full list is saved like any other.
+        kept = finding(None, title="Summary", evidence=_kept(uuid4() for _ in range(40)))
+        await Records(db.scoped(TENANT, PROJECT)).add_finding(kept)
+        again = [f.title for f in await mine.by_ids([kept.id])]
+        return said.found, await mine.by_ids(every), await other.by_ids(said.found), again
+
+    shown, found, elsewhere, again = _with_db(test_db, library, use)
+    assert len(shown) == 3
+    assert [f.finding_id for f in found] == list(shown)  # the customer's complaint is not there
+    assert {f.role for f in found} == {"monitoring", "analytics", None}
+    assert {f.data_class for f in found} == {DataClass.INTERNAL}
+    assert elsewhere == []
+    assert again == ["Summary"]
+
+
+def _kept(ids: Iterable[UUID]) -> tuple[Evidence, ...]:
+    return tuple(Evidence(metric_id=mark) for mark in found_marks(ids))
