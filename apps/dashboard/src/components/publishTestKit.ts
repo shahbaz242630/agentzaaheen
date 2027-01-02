@@ -38,6 +38,7 @@ export const FILE: PublishFile = {
   links: ["https://example.com/water"],
   names: [],
   outside_text: false,
+  left_out: [],
   digest: "d".repeat(64),
 };
 export const PUBLICATION: Publication = {

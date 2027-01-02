@@ -97,6 +97,11 @@ Rules held in code, not by asking nicely:
   an unproven one as fact, or leaves out the finder, is asked once to put the named lines right; an unproven
   one that stays is noted on the finding, and bare lists of names go
   (:mod:`~agentzaaheen.core.runner.passed_on`).
+- **One website is one voice.** "Experts recommend" or "many families" where every source is one website, or a
+  text for readers that never names its only one, is asked once to say whose advice it is
+  (:mod:`~agentzaaheen.core.runner.one_voice`); if it still does, the finding says so.
+- **Notes are no part of the text.** Code's notes stand last, under a line that says what they are
+  (:mod:`~agentzaaheen.core.sdk.own_notes`).
 - **Say which days the numbers cover.** A tool asked for 7 or 30 days that has fewer says so in a fixed
   line, and code notes it on the finding (:mod:`~agentzaaheen.core.sdk.day_cover`): never left to the model.
 - **Words its readings can carry.** "Stable" over one count, a rise without its two numbers, a number the
@@ -182,7 +187,7 @@ from agentzaaheen.core.policy.read_figures import (
     team_marks,
     unseen_marks,
 )
-from agentzaaheen.core.runner import number_sources, number_words, page_words, passed_on
+from agentzaaheen.core.runner import number_sources, number_words, one_voice, page_words, passed_on
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
@@ -196,6 +201,7 @@ from agentzaaheen.core.runner.shape import (
 )
 from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, hint, marker_numbers
 from agentzaaheen.core.runner.today_facts import Collected, facts_day, facts_section
+from agentzaaheen.core.runner.unsourced import unsourced
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
@@ -211,6 +217,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.age import age_text
 from agentzaaheen.core.sdk.day_cover import DayCover, covers_in, notes_for
+from agentzaaheen.core.sdk.own_notes import split_notes, with_notes
 from agentzaaheen.core.store import (
     MAX_MESSAGE_CHARS,
     SECRETARY,
@@ -320,7 +327,7 @@ NO_FAILURES: Mapping[str, str] = MappingProxyType({})
 WORDS = "words"  # sent back for how it words its numbers and sources
 # Reasons an answer is sent back for that find no fault in what it says: it is to add something
 # (or, for "passed_on", a fault that code notes on the finding when it stays).
-ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", WORDS})
+ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", "one_voice", WORDS})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -421,10 +428,6 @@ _UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spac
 # A link written in the text: markdown "[words](link)" keeps its words; a bare link goes.
 _MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?:https?://|www\.)[^)\s]*\s*\)", re.IGNORECASE)
 _BARE_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"'`)\]]+", re.IGNORECASE)
-_POINT = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+\S", re.MULTILINE)  # a bullet or numbered line
-_FROM_BRIEF = re.compile(  # "[Project Brief]", ": project brief"
-    r"[\[(](?:the )?(?:project(?:'s)? )?brief[\])]|: (?:the )?project(?:'s)? brief\W*$", re.IGNORECASE
-)
 _STRONG = re.compile(r"\bstrong\b", re.IGNORECASE)  # a rating, as in "Strong: two sources"
 _KIND = re.compile(r"^[ \t]*kind[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _SEVERITY = re.compile(r"^[ \t]*severity[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
@@ -581,14 +584,9 @@ def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tu
         return "[" + ", ".join(str(renumber[n]) for n in dict.fromkeys(marker_numbers(found))) + "]"
 
     notes: list[str] = []
-    points = _POINT.findall(body)
-    bare = [
-        line
-        for line in body.splitlines()
-        if _POINT.match(line) and not MARKER.search(line) and not _FROM_BRIEF.search(line)
-    ]
-    if points and bare:
-        notes.append(f"{len(bare)} of {len(points)} points name no source.")
+    bare, points = unsourced(body)
+    if bare:
+        notes.append(f"{bare} of {points} points name no source.")
     left_out = len(sources) - len(used)
     if left_out:
         notes.append(f"{left_out} listed link(s) that no claim cites were left out.")
@@ -916,7 +914,8 @@ class StepShape:
         for start, end in sorted(cut, reverse=True):
             text = text[:start] + text[end:]
         text, removed = unlinked(text)  # a link counts only on the sources line
-        text = text.strip()
+        # An answer done again may copy our own notes from the last one: code writes them anew.
+        text = split_notes(text.strip())[0]
         if not text:
             raise ShapeRefusal("loop.empty", "write the answer itself after the title and sources lines.")
         if len(sources) > MAX_SOURCES:
@@ -1668,6 +1667,7 @@ class ToolLoopWork:
         bodies = [passed_on.as_team(a.body, shown) for a in step.findings]
         numbers = number_sources.faults(bodies, read, facts=given_facts)
         passed = passed_on.faults([(a.title, a.body) for a in step.findings], read, shown)
+        web = step.findings if WEB_READ in read else ()
         reasons = (
             ("look", look_first(tuple(tools), facts=bool(given_facts)) if idle else ""),
             ("uncalled", not_called(uncalled) if uncalled else ""),
@@ -1678,6 +1678,7 @@ class ToolLoopWork:
             ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
             ("passed_on", passed_on.ask(passed)),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
+            ("one_voice", one_voice.ask(web, self.task, brief=bool(brief_text(self.brief)))),
         )
         for name, words in reasons:
             if words and name not in asked:
@@ -1840,6 +1841,8 @@ class ToolLoopWork:
                 )
                 for a in answers
             )
+            if WEB_READ in read:
+                answers = tuple(replace(a, notes=(*a.notes, *one_voice.notes(a, self.task))) for a in answers)
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
@@ -1907,9 +1910,7 @@ class ToolLoopWork:
             if given and not tools:
                 rests = f"no tool's answer, only on the facts code collected on {given}"
             notes.append(f"This answer rests on {rests}.")
-        if notes:
-            said = "\n\n" + "\n".join(f"({note})" for note in notes)
-            body = body[: MAX_BODY - len(said)] + said  # the notes are never the part cut
+        body = with_notes(body, notes, MAX_BODY)  # the notes are never the part cut
         return FindingDraft(
             kind=answer.kind,
             severity=answer.severity,

@@ -30,6 +30,7 @@ from typing import Protocol
 from agentzaaheen.core.policy.data_sources import RunRecord
 from agentzaaheen.core.sdk import Evidence, FindingKind, Severity
 from agentzaaheen.core.sdk.day_cover import without_cover_notes
+from agentzaaheen.core.sdk.own_notes import NOTES_HEAD
 from agentzaaheen.core.store import AgentRun
 
 WITHIN = timedelta(days=7)
@@ -215,7 +216,7 @@ def _figure(text: str) -> str:
 
 
 def _read(said: Said, at: datetime) -> _Read:
-    text = without_cover_notes(f"{said.title}.\n{said.body}")
+    text = without_cover_notes(f"{said.title}.\n{said.body}").replace(NOTES_HEAD, "")
     text = _LIST_MARK.sub("", _MARKER.sub("", text))
     dates = frozenset(_date(m) for m in _DATE.finditer(text))
     text = _DATE.sub(" ", text)
