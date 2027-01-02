@@ -1,4 +1,4 @@
-"""The Board reviewer's notes on chain runs' results (migrations 0067, 0075; ADR-049 slice d).
+"""The Board reviewer's notes on chain runs' results (migrations 0067, 0075, 0084; ADR-049 slice d).
 
 One row per chain run whose last step finished, and per round of it (below): the reviewer's verdict, summary
 and points, or why it was not reviewed (``skipped``), so the result lands
@@ -36,7 +36,10 @@ from agentzaaheen.core.store.db import Scoped, require_aware
 MAX_LISTED = 50  # chain results listed at most per workspace
 MAX_SUMMARY = 300
 MAX_POINTS = 5
-MAX_POINT = 200
+MAX_POINT = 200  # characters the reviewer is asked for (its prompts say this number)
+KEPT_POINT = (
+    500  # characters kept of one it wrote longer: cut at 200, the end of an instruction was lost (0084)
+)
 MAX_SEND_BACKS = 2  # the Board sends one run's result back at most twice; then a person decides
 
 

@@ -24,8 +24,8 @@ the Board accepts it where code allows (below).
 - **Its output** is strict JSON: ``verdict`` (``ready``, ``needs_changes``,
   ``do_not_use``), ``summary`` (≤ 300 characters), ``outside_facts`` (for
   :func:`capped` only, never kept) and ``points`` (≤ 5, each
-  ≤ 200). One that is only too long is shortened at a word, its verdict never
-  touched. An answer of another shape gets one more try (the log says what was
+  asked for in ≤ 200 and kept up to 500). One that is only too long is shortened
+  at a word, its verdict never touched. An answer of another shape gets one more try (the log says what was
   wrong with it, as a code), then the note says "Review failed"
   (``review.bad_answer``). Output is capped.
 - **Code caps a lenient verdict** (:func:`capped`): a last step whose answers
@@ -106,7 +106,13 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
 )
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR
-from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SEND_BACKS, MAX_SUMMARY
+from agentzaaheen.core.store.chain_reviews import (
+    KEPT_POINT,
+    MAX_POINT,
+    MAX_POINTS,
+    MAX_SEND_BACKS,
+    MAX_SUMMARY,
+)
 
 BOARD_REVIEWER = "board-reviewer"  # the starter role pack holding the reviewer's rules
 MAX_REVIEWED_CHARS = 12_000  # of the last step's answers sent for review
@@ -283,7 +289,7 @@ def read_later(text: str, earlier: Earlier) -> Review | ShapeFault | RoundFault:
     review = _shaped(later.verdict.value, summary, list(later.points))
     if isinstance(review, ShapeFault):  # pragma: no cover  # each part was checked above
         return review
-    more = tuple(shortened(p, MAX_POINT) for p in later.points[MAX_POINTS:])
+    more = _kept(later.points[MAX_POINTS:])
     return _with_outside(replace(review, more=more), found)
 
 
@@ -330,8 +336,15 @@ def _shaped(verdict: object, summary: object, points: object) -> Review | ShapeF
     said = [p.strip() for p in points if isinstance(p, str) and p.strip()]
     if len(said) != len(points):
         return ShapeFault.POINTS
-    kept = tuple(shortened(p, MAX_POINT) for p in said[:MAX_POINTS])
-    return Review(ReviewVerdict(verdict), shortened(summary.strip(), MAX_SUMMARY), kept)
+    return Review(ReviewVerdict(verdict), shortened(summary.strip(), MAX_SUMMARY), _kept(said[:MAX_POINTS]))
+
+
+def _kept(points: Sequence[str]) -> tuple[str, ...]:
+    """The points, one over :data:`KEPT_POINT` shortened and told in the log: its agent misses the end."""
+    cut = sum(len(p) > KEPT_POINT for p in points)
+    if cut:
+        say(get_logger("agentzaaheen.chains"), "board_points_cut", count=cut, limit=KEPT_POINT)
+    return tuple(shortened(p, KEPT_POINT) for p in points)
 
 
 def shortened(text: str, most: int) -> str:
