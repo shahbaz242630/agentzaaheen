@@ -314,6 +314,7 @@ class Watched:
     heartbeats: HeartbeatReport | None  # the whole account's read: only ``slugs`` are this project's
     dates: Mapping[ExpiryKind, Dated]
     target: Targeted | None
+    shares_checks: bool = False  # this install reads one Healthchecks account for its projects
 
 
 class LaptopMonitoring:
@@ -420,6 +421,7 @@ class LaptopMonitoring:
                 for d in self._dates
             },
             target=self._target_of(project),
+            shares_checks=self._heartbeats is not None,
         )
 
     def _target_of(self, project: str) -> Targeted | None:

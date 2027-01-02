@@ -215,7 +215,7 @@ from tools.dashboard_connections import (
 from tools.dashboard_connector_changes import Lines, changed_connectors, connections_in_use
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
-from tools.dashboard_fact_sheets import LaptopFactSheets, SheetDesk, SheetSources, services_of
+from tools.dashboard_fact_sheets import LaptopFactSheets, SharedOf, SheetDesk, SheetSources, services_of
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_github_keys import GitHubKeys, VaultGitHub
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -314,7 +314,7 @@ from tools.dashboard_uptime import (
     uptime_list,
     uptime_portfolio,
 )
-from tools.dashboard_watch_reads import HeldOf, WatchReads
+from tools.dashboard_watch_reads import HeldOf, WatchReads, shared_reads
 from tools.dashboard_web import web_runs, web_tools
 from tools.fact_sheet_code import ProjectCode
 from tools.fix_guides import Project, fixes_list
@@ -1054,6 +1054,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )  # fmt: skip
     # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4), a pull
     # request or a file with its own project's GitHub key, and the daily summaries' numbers (quality #3, #5).
+    at_start = read_at_start(wired, _repos_of(switches, repos), github=bool(ns.github_token_env))
     connector_reads = ConnectorReads(
         lambda: chosen,
         directory.by_id,
@@ -1063,7 +1064,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
         if switches is not None
         else None,
-        at_start=read_at_start(wired, _repos_of(switches, repos), github=bool(ns.github_token_env)),
+        at_start=at_start,
     )
     # ... its revenue, from whichever payment services its project connected
     payment_reads = PaymentReads(
@@ -1219,6 +1220,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         documents=partial(
             wanted_documents, listed=listed_docs, approved=setups.documents if setups is not None else None
         ),
+        shared=shared_reads(at_start, watch_reads),
     )  # fmt: skip
     sheets.open(fact_sheets)
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
@@ -2079,6 +2081,7 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
     code: ProjectCode,
     clock: Clock,
     documents: Approved,
+    shared: SharedOf,
 ) -> LaptopFactSheets | None:
     """Every project's fact sheet, if there is a database to keep them in (the summaries' schedule)."""
     if switches is None or summaries is None:
@@ -2114,6 +2117,7 @@ def _fact_sheets(  # noqa: PLR0913  # the database, the owner's day, and where t
             names=switches.name_source,
             documents=documents,
             starts=starts,
+            shared=shared,
             waiting={
                 "proposals of agents wait for a person's approval": proposed,
                 "email drafts of agents wait for a person": drafted,
