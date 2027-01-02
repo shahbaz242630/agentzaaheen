@@ -11,8 +11,9 @@ exact lines once (:func:`ask`), and notes an unproven one that stays (:func:`not
 - A sentence is taken for a finding's when at least two of its words, and half of them, stand in it. So a free
   rewording is missed, which costs nothing; nothing in the text is ever changed for such a likeness.
 - A summary of findings is no proof and no finder: one that rests on ``findings.read`` alone is passed over.
-- :func:`tidy` takes out only what claims nothing: an empty bullet, and bare names of tools or agents that no
-  sentence or heading gives a meaning.
+- :func:`tidy` takes out only what claims nothing: an empty bullet, and lines with nothing but the exact names
+  of our tools, or of all the agents it read, where no sentence or heading can give them a meaning. A name is
+  never known by its shape: "app.teapot.com" and "config.py" look like a tool's too.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
+
+from agentzaaheen.core.policy.data_sources import OWN_TOOLS
 
 FINDINGS = "findings.read"
 _SECOND_HAND = frozenset({FINDINGS, "folder.search"})
@@ -35,7 +38,14 @@ _HEAD = re.compile(
     r"(UNCONFIRMED: )?(.*)$"
 )
 _ROLE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_TOOL_ID = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
+_EMPTY = re.compile(r"\s*[-*•]\s*")  # never "12.", which may be the answer
+# A title that says nothing of what stands under it: "Daily Summary - January 02, 2027".
+_MERE_TITLE = re.compile(
+    r"(?:(?:daily|weekly|morning|evening|team|status|summary|report|overview|update|briefing|for|of|the"
+    r"|january|february|march|april|may|june|july|august|september|october|november|december)\b"
+    r"|[\d\s,.:()-])+",
+    re.IGNORECASE,
+)
 _WORD = re.compile(r"[a-z]{2,}|\d+(?:[.,]\d+)*")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])(?=\s|$)")
@@ -293,53 +303,62 @@ def as_team(body: str, shown: Mapping[str, str]) -> str:
     return re.sub(rf"\.?[ \t]{{0,3}}\((?:{names})\b[^()\n]{{0,60}}\)", " (the team)", body)
 
 
-def _bare(text: str, roles: Collection[str] = ()) -> bool:
-    """Whether ``text`` is nothing but names of tools, or of ``roles`` too, with or without a time."""
-    parts = [p for p in re.split(r"[\s,;]+", _DATED.sub(" ", _BULLET.sub("", text))) if p]
-    return bool(parts) and all(_TOOL_ID.fullmatch(p) or p in roles for p in parts)
+def _names(text: str) -> tuple[str, ...]:
+    """The words of a line that may be nothing but names; a time may stand only beside ``findings.read``."""
+    plain = _BULLET.sub("", text)
+    parts = tuple(p for p in re.split(r"[\s,;]+", _DATED.sub(" ", plain)) if p)
+    return () if _DATED.search(plain) and set(parts) != {FINDINGS} else parts
 
 
 def tidy(title: str, body: str, shown: Mapping[str, str]) -> str:
     """``body`` of a run that read the team's findings, without the lines that claim nothing."""
     if FINDINGS not in shown:
         return body
-    roles = {one.role for one in shown_findings(shown[FINDINGS]) if one.role}
+    finders = {one.role for one in shown_findings(shown[FINDINGS]) if one.role and one.proven}
+    tools = OWN_TOOLS | shown.keys()
     before = body.splitlines()
-    lines = [line for line in before if not line.strip() or _BULLET.sub("", line).strip()]
-    kept: list[str] = []
-    n = 0
-    while n < len(lines):
-        end, junk = _names_block(lines, n, roles, title, kept)
-        if not junk:
-            kept += lines[n:end]
-        n = end
+    lines = [line for line in before if not _EMPTY.fullmatch(line)]
+    start = _first(lines, tools) if _MERE_TITLE.fullmatch(title) else 0
+    kept = lines[start : _last(lines, tools, finders)]
     if len(kept) == len(before) or not any(line.strip() for line in kept):
         return body  # nothing to take out, or nothing would be left
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept).strip("\n"))
 
 
-def _names_block(
-    lines: Sequence[str], n: int, roles: Collection[str], title: str, kept: Sequence[str]
-) -> tuple[int, bool]:
-    """(where the block that starts at line ``n`` ends, whether it is bare names that claim nothing)."""
-    headed = _SOURCES.match(lines[n])
-    inline = headed[1].strip() if headed else ""
-    if headed is None and not _bare(lines[n], roles):
-        return n + 1, False
-    if inline and not _bare(inline):  # words, or agents: those say who found it
-        return n + 1, False
-    known = () if headed else roles
-    last = end = n + 1
-    while end < len(lines) and (not lines[end].strip() or _bare(lines[end], known)):
-        end += 1
-        last = end if lines[end - 1].strip() else last
+def _first(lines: Sequence[str], tools: Collection[str]) -> int:
+    """Where the text starts after a list of tools at its very top, set apart by an empty line; else 0."""
+    n = 0
+    while n < len(lines) and (not lines[n].strip() or _all_in(_names(lines[n]), tools)):
+        n += 1
+    return n if n and not lines[n - 1].strip() else 0
+
+
+def _last(lines: Sequence[str], tools: Collection[str], finders: Collection[str]) -> int:
+    """Where the text ends before its last list of names, set apart by an empty line; else its whole length.
+
+    Tools go under "Sources:", and ``findings.read`` alone also without it. Agents go only when they are all
+    those whose findings it read: any fewer may be the ones that the sentence before speaks of.
+    """
+    n = len(lines)
+    found: list[str] = []
+    while n and (not lines[n - 1].strip() or _all_in(_names(lines[n - 1]), {*tools, *finders})):
+        n -= 1
+        found += _names(lines[n])
+    headed = _SOURCES.match(lines[n - 1]) if n else None
     if headed is not None:
-        return last, bool(inline) or last > n + 1
-    said = next((line for line in reversed(kept) if line.strip()), "")
-    if not said:  # at the very start: tools only, as an agent's name there may be a heading
-        return last, all(_bare(x) for x in lines[n:last] if x.strip()) and not _MEANS.search(title)
-    loose = end == len(lines) and not kept[-1].strip() and said.rstrip()[-1] in ".!?)"
-    return last, loose and not _MEANS.search(said)
+        found += _names(headed[1])
+        apart = n == 1 or not lines[n - 2].strip()
+        return n - 1 if apart and _all_in(found, tools) else len(lines)
+    apart = n < len(lines) and not lines[n].strip()
+    said = lines[n - 1].rstrip() if n else ""
+    if not apart or not said or said[-1] not in ".!?)" or _MEANS.search(said):
+        return len(lines)
+    names = set(found) - {FINDINGS}
+    return n if not names or (len(names) > 1 and names == set(finders)) else len(lines)
+
+
+def _all_in(names: Collection[str], known: Collection[str]) -> bool:
+    return bool(names) and all(name in known for name in names)
 
 
 __all__ = ["Faults", "Passed", "Shown", "as_team", "ask", "faults", "notes", "shown_findings", "tidy"]

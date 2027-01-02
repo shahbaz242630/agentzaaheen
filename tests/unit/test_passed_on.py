@@ -247,6 +247,23 @@ def test_what_claims_nothing_is_taken_out(body: str) -> None:
         f"Quiet.\n\ngithub.read\n\n{TEXT}",
         "github.read",
         "- ",
+        # A web address, a file or a custom server's tool only looks like a tool of ours.
+        "Two sites did not answer this morning.\n\n- app.teapot.com\n- docs.teapot.com",
+        "The review found a password in the code.\n\nconfig.py, settings.py",
+        "- app.teapot.com\n- docs.teapot.com\n\nBoth were slow.",
+        f"{TEXT}\n\nSources: keepsafelane.com, teapot.com",
+        f"{TEXT}\n\nSources:\n- keepsafelane.com\n- {READ}",
+        f"{TEXT}\n\nSources: mcp.shop.orders",
+        # Real names that a sentence before them may speak of.
+        "Two did not answer this morning.\n\n- uptime.read\n- certs.read",
+        "Silent since Monday.\n\ncode-reviewer",
+        "Silent since Monday.\n\ncode-reviewer\n\ncost-watcher",
+        "Silent since Monday.\n\nanalytics\n\nmonitoring",
+        f"- The API was down for 5 minutes.\n  Source: uptime.read\n\n{TEXT}",
+        "- The API was down for 5 minutes.\nSource: uptime.read",
+        f"{TEXT}\n\nSources: github.read (2026-12-30)",
+        f"1.\n{TEXT}",
+        "How many signed up today:\n\n12.",
     ],
 )
 def test_names_that_may_mean_something_stay(body: str) -> None:
@@ -256,6 +273,9 @@ def test_names_that_may_mean_something_stay(body: str) -> None:
 def test_names_under_a_title_that_gives_them_a_meaning_stay() -> None:
     body = "- github.read\n- supabase.read\n\nAsk the owner."
     assert tidy("Two tools are down", body, shown()) == body
+    assert tidy("Not checked today", body, shown()) == body
+    assert tidy("Did not answer: 2 January", body, shown()) == body
+    assert tidy("Daily Summary - January 02, 2027", body, shown()) == "Ask the owner."
     assert tidy("Daily summary", body, {}) == body  # it read no findings: another kind of answer
     assert tidy("Daily summary", body, shown()) == "Ask the owner."
 
