@@ -1488,6 +1488,11 @@ def _kept_or_failed(kept: Answer | None) -> Answer:
     return kept
 
 
+def _roles_in(shown: Mapping[str, str]) -> set[str]:
+    """The agents whose findings ``findings.read`` showed: a line that ends with one says who found it."""
+    return {role for _, role, _ in _TEAM_LINE.findall(shown.get(FINDINGS_READ, ""))}
+
+
 def _tidied(answer: Answer, shown: Mapping[str, str]) -> Answer:
     """``answer`` without lines that claim nothing, when it passes on what the team found."""
     first, *more = (replace(a, body=passed_on.tidy(a.title, a.body, shown)) for a in answer.findings)
@@ -1734,7 +1739,7 @@ class ToolLoopWork:
             ("look", look_first(tuple(tools), facts=bool(given_facts)) if idle else ""),
             ("uncalled", not_called(uncalled) if uncalled else ""),
             (FINDINGS_READ, TEAM_FIRST if self._team_left_out(tools, read) else ""),
-            (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
+            (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read, shown) else ""),
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
             ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
@@ -1801,12 +1806,15 @@ class ToolLoopWork:
         """Whether the task asks what the team found and the run, which could look, did not."""
         return FINDINGS_READ in tools and FINDINGS_READ not in read and bool(_ASKS_TEAM.search(self.task))
 
-    def _team_untold(self, answers: Sequence[Answer], read: Sequence[str]) -> bool:
+    def _team_untold(self, answers: Sequence[Answer], read: Sequence[str], shown: Mapping[str, str]) -> bool:
         """Whether the task asks what the team found and the run looked, but no finding says a word of it."""
         return (
             FINDINGS_READ in read
             and bool(_ASKS_TEAM.search(self.task))
             and not any(_TELLS_TEAM.search(a.body) for a in answers)
+            and not any(
+                f"({role}{end}" in a.body for a in answers for role in _roles_in(shown) for end in ",)"
+            )
         )
 
     def _team_denied(self, answers: Sequence[Answer], about: Sequence[str]) -> bool:
@@ -1859,7 +1867,7 @@ class ToolLoopWork:
             )
             if self._team_left_out(tools, read) and not any(_TEAM.search(a.body) for a in answers):
                 answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_LEFT_OUT)), *answers[1:])
-        if not step.declined and self._team_untold(answers, read):
+        if not step.declined and self._team_untold(answers, read, shown or {}):
             answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_UNTOLD)), *answers[1:])
         if not step.declined and self._team_denied(answers, about):
             answers = (replace(answers[0], notes=(*answers[0].notes, team_has_note(about))), *answers[1:])
