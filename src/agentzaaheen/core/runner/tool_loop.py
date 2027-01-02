@@ -412,6 +412,9 @@ _UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spac
 _MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?:https?://|www\.)[^)\s]*\s*\)", re.IGNORECASE)
 _BARE_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"'`)\]]+", re.IGNORECASE)
 _POINT = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+\S", re.MULTILINE)  # a bullet or numbered line
+_FROM_BRIEF = re.compile(  # "[Project Brief]", ": project brief"
+    r"[\[(](?:the )?(?:project(?:'s)? )?brief[\])]|: (?:the )?project(?:'s)? brief\W*$", re.IGNORECASE
+)
 _STRONG = re.compile(r"\bstrong\b", re.IGNORECASE)  # a rating, as in "Strong: two sources"
 _KIND = re.compile(r"^[ \t]*kind[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _SEVERITY = re.compile(r"^[ \t]*severity[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
@@ -569,7 +572,11 @@ def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tu
 
     notes: list[str] = []
     points = _POINT.findall(body)
-    bare = [line for line in body.splitlines() if _POINT.match(line) and not MARKER.search(line)]
+    bare = [
+        line
+        for line in body.splitlines()
+        if _POINT.match(line) and not MARKER.search(line) and not _FROM_BRIEF.search(line)
+    ]
     if points and bare:
         notes.append(f"{len(bare)} of {len(points)} points name no source.")
     left_out = len(sources) - len(used)

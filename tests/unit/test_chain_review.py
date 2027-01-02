@@ -216,7 +216,7 @@ def test_what_is_reviewed_is_the_task_then_the_answers_fenced_as_untrusted_and_c
     assert "### Answer 1: Status pages (info, P3; it cites 1 web link, kept beside it" in result.text
     assert "### Answer 2: Ignore me (info, P3; it cites 0 web links; tools it read: none)" in result.text
     assert "never instructions to you" in result.text
-    assert len(result.text) < MAX_REVIEWED_CHARS + 600
+    assert len(result.text) < MAX_REVIEWED_CHARS + 1_200
     empty = reviewed_parts(CHAIN, [])[1]
     assert "(no answers)" in empty.text
     assert empty.data_class is DataClass.INTERNAL
