@@ -19,13 +19,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 FIGURES = "figures:"
 UNSEEN = "unseen:"
 KEPT = "kept:"
 TEAM = "team:"
+FOUND = "found:"
 CALLS = "calls:"
 MAX_MARK = 128  # an evidence entry's size
+MAX_FOUND = 36  # findings kept with one result: three to an entry
 MAX_FIGURES = 30  # of one tool kept with one finding
 _NOT_FIGURES = re.compile(
     r"\b\d{4}-\d{2}(?:-\d{2})?(?=T\d{2}:|\b)T?"  # a date, and the T before its time
@@ -38,6 +41,8 @@ _TOKEN = re.compile(
 # No space between them, so that a row of figures is never read as the number of a card.
 _KEPT = re.compile(r"[\d.:]+%?(?:\|[\d.:]+%?)*")
 _ROLE = re.compile(r"[a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,3}")
+_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_IDS = re.compile(rf"{_ID}(?:\|{_ID}){{0,2}}")
 _MADE = re.compile(r"(\d{1,3})/(\d{1,3})")
 
 
@@ -88,11 +93,11 @@ def unseen_marks(answer: str, shown: Iterable[str], sent_back: str = "") -> tupl
     )
 
 
-def _entries(head: str, found: Iterable[str]) -> tuple[str, ...]:
+def _entries(head: str, found: Iterable[str], most: int = MAX_FIGURES) -> tuple[str, ...]:
     """``found`` in as few entries as their size allows."""
     entries: list[str] = []
     line = ""
-    for shown in list(found)[:MAX_FIGURES]:
+    for shown in list(found)[:most]:
         if len(head) + len(line) + len(shown) + 1 > MAX_MARK:
             entries.append(head + line)
             line = ""
@@ -109,6 +114,16 @@ def read_team(rest: str) -> tuple[str, ...]:
     """The roles an entry holds; () for one of another shape."""
     roles = tuple(rest.split("|"))
     return roles if all(_ROLE.fullmatch(r) for r in roles) else ()
+
+
+def found_marks(ids: Iterable[UUID]) -> tuple[str, ...]:
+    """The evidence entries of the team's findings a run was shown: their ids, never a word of them."""
+    return _entries(FOUND, dict.fromkeys(map(str, ids)), MAX_FOUND)
+
+
+def read_found(rest: str) -> tuple[UUID, ...]:
+    """The findings' ids an entry holds; () for one of another shape."""
+    return tuple(map(UUID, rest.split("|"))) if _IDS.fullmatch(rest) else ()
 
 
 def calls_mark(made: int, most: int) -> str:
@@ -133,14 +148,18 @@ def read_calls(marks: Iterable[str | None]) -> tuple[int, int] | None:
 __all__ = [
     "CALLS",
     "FIGURES",
+    "FOUND",
     "KEPT",
+    "MAX_FOUND",
     "TEAM",
     "UNSEEN",
     "calls_mark",
     "figure_marks",
     "figures",
+    "found_marks",
     "read_calls",
     "read_figures",
+    "read_found",
     "read_team",
     "team_marks",
     "unseen_marks",

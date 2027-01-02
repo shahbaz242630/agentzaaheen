@@ -48,7 +48,7 @@ from agentzaaheen.core.policy import (
     load_kill_switches,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import Drafter
-from agentzaaheen.core.policy.data_sources import NO_OUTAGE, NothingRead, PartlyRead, call_code
+from agentzaaheen.core.policy.data_sources import NO_OUTAGE, NothingRead, PartlyRead, TeamRead, call_code
 from agentzaaheen.core.policy.email_drafts import DRAFT_TAKES, EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action
@@ -96,6 +96,7 @@ class ToolAnswer:
     advice: str = ""
     # The source answered only that the call failed: shown to the model, but it read nothing to rest on.
     nothing_read: bool = False
+    found: tuple[UUID, ...] = ()  # the team's findings it showed, by their ids
 
 
 class DoorChecks:
@@ -299,7 +300,10 @@ class ToolDoor:
         say(self._log, "tool_call_answered", tool=spec.name, chars=len(text))
         shown = text if spec.result_trust is Trust.TRUSTED else wrapped(f"tool:{spec.name}", text)
         failed = call_code(spec.name, said.code) if isinstance(said, PartlyRead) else None
-        return ToolAnswer(allowed=True, text=shown, failed=failed, nothing_read=isinstance(said, NothingRead))
+        found = said.found if isinstance(said, TeamRead) else ()
+        return ToolAnswer(
+            allowed=True, text=shown, failed=failed, nothing_read=isinstance(said, NothingRead), found=found
+        )
 
     async def _propose(self, call: ToolCall, spec: ToolSpec, *, tainted: bool) -> ToolAnswer:
         target = call.target
