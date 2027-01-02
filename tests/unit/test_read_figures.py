@@ -161,3 +161,14 @@ def test_a_large_or_year_like_made_up_figure_is_named(answer: str) -> None:
 )
 def test_rounding_that_carries_over_and_a_year_are_known(answer: str, tool: str) -> None:
     assert unseen_marks(answer, [tool]) == ()
+
+
+def test_a_version_before_a_colon_is_read_whole() -> None:
+    assert set(figures("from 4.1.0 to 4.2.0: fine, and 12: too")) == {"4.1.0", "4.2.0", "12"}
+    assert unseen_marks("Bump from 4.1.0 to 4.2.0: fine", ["4.1.0 4.2.0"]) == ()
+    assert figures("at 12:30:15.5") == {"12:30": "12:30"}
+
+
+def test_the_board_is_told_that_it_sees_no_words_of_a_tool() -> None:
+    assert "shows you no words a tool said" in RunRecord.of(["tool:github.read", calls_mark(2, 6)]).text()
+    assert "shows you no words" not in RunRecord.of([calls_mark(0, 6)]).text()

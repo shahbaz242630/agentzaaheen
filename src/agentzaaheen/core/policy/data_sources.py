@@ -442,9 +442,10 @@ def call_mark(tool: str, code: str) -> str:
 
 _TEAM = "findings.read"
 _NOT_COMPARED = (
-    "- code compares numbers of two digits and more. A number of one digit (6 open issues) and a state in "
-    "words (the build passed) are never listed above: that one is not there says nothing against it, and is "
-    "no reason to call it unsupported when a tool that gives such things answered"
+    "- code compares numbers of two digits and more, and shows you no words a tool said. So a number of "
+    "one digit (6 open issues), a state (the check passed) or what a description says is never listed above. "
+    "Where the result names a tool that answered, or its service, as the place, that is its source: never "
+    "ask where it was read, and call it unsupported only when something here says otherwise"
 )
 _GIVEN = (
     "Each stands in that tool's answer of this run, so do not call it made up. Code compared the number "
@@ -566,7 +567,7 @@ class RunRecord:
                 "- figures that stand only in the agent's own last version, which was sent back, or in the "
                 f"notes on it, and were not read again: {', '.join(self.kept)}"
             )
-        if self.figures or self.unseen:
+        if self.answered and self.calls is not None:
             lines.append(_NOT_COMPARED)
         if self.calls is not None:
             made, most = self.calls
