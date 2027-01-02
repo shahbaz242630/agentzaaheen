@@ -110,6 +110,11 @@ class Written(Protocol):
     def sources(self) -> tuple[str, ...]: ...
 
 
+def for_readers(task: str) -> bool:
+    """Whether ``task`` asks for a text meant for readers: a post, an article, an email."""
+    return _FOR_READERS.search(task) is not None
+
+
 def _site(text: str, sources: Sequence[str]) -> str:
     """The one website behind every source number in ``text``; "" for none, or for more than one."""
     numbers = {n for found in MARKER.finditer(text) for n in marker_numbers(found)}
@@ -229,4 +234,4 @@ def notes(one: Written, task: str) -> tuple[str, ...]:
     return ()
 
 
-__all__ = ["ask", "names", "notes"]
+__all__ = ["ask", "for_readers", "names", "notes"]

@@ -144,3 +144,9 @@ def test_an_uptime_is_no_change() -> None:
     assert number_sources.unstarted_changes("Up 99.91% over 28 days (targets).") == 0
     assert number_sources.unstarted_changes("Visits are up 20% over 28 days.") == 1
     assert number_sources.unstarted_changes("Sales are up 95% this week.") == 1
+
+
+def test_the_project_brief_is_a_place() -> None:
+    line = "Teapot Vault costs USD 5 a month (project brief)."
+    assert number_sources.unplaced(line, ["web.read", "findings.read"]) == 0
+    assert number_sources.unplaced("Teapot Vault costs USD 5 a month.", ["web.read", "findings.read"]) == 1
