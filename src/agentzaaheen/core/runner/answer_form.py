@@ -75,6 +75,9 @@ def _blocks(text: str) -> list[tuple[str, str, int, int]]:
     return found
 
 
+_LATER = re.compile(r"\b(?:corrected|correction|updated?|revised|revision|final|fixed|new version|v\d)\b")
+
+
 def _end(fences: Sequence[re.Match[str]], first: int, bare_after: Sequence[int]) -> int:
     """The fence that ends an answer, past the code quoted in it; ``len(fences)`` when none does."""
     quoted = False
@@ -112,8 +115,8 @@ def _fields(part: str) -> dict[str, str]:
 def step_of(text: str) -> tuple[str, str] | None:
     """The one step ``text`` holds (its kind and its words), or none.
 
-    Several answers with only blank space between them are one, each with its own title. Of two whose one
-    title contains the other ("Summary", "Summary (corrected)") only the last counts: it was written again.
+    Several answers with only blank space between them are one, each with its own title. One written again
+    counts as its last version only: the title is the same, or the later one says so ("Summary (corrected)").
     """
     found = _blocks(text)
     if len(found) < 2:
@@ -127,9 +130,15 @@ def step_of(text: str) -> tuple[str, str] | None:
     kept: list[tuple[str, str]] = []
     for one, (_, body, _, _) in zip(fields, found, strict=True):
         title = one["title"].lower()
-        kept = [(was, words) for was, words in kept if was not in title and title not in was]
+        kept = [(was, words) for was, words in kept if not _again(was, title)]
         kept.append((title, body.strip("\n")))
     return "answer", "\n---\n".join(words for _, words in kept)
+
+
+def _again(before: str, title: str) -> bool:
+    """Whether the two are titles of one answer: the same, or one only adds that it is another version."""
+    short, long = sorted((before, title), key=len)
+    return short == long or (short in long and _LATER.search(long.replace(short, " ", 1)) is not None)
 
 
 def _only_heading(part: str) -> bool:

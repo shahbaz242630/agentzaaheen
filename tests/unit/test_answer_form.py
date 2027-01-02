@@ -257,3 +257,12 @@ def test_an_earlier_answer_with_two_faults_is_used_too() -> None:
     assert last.body == "Beta: $35 [1].\nAlpha [2].\nMore ."
     assert any("may be wrong for $35" in note for note in last.notes)
     assert not step.asked_for_source  # it was never told of the price
+
+
+def test_two_findings_with_alike_titles_are_both_kept() -> None:
+    first = "title: PR #41\nsources: none\nIt adds a folder."
+    last = "title: Security risk in PR #41\nsources: none\nIt logs the token."
+    step = step_of(f"```answer\n{first}\n```\n\n```answer\n{last}\n```")
+    assert step is not None
+    assert "It adds a folder." in step[1]
+    assert "It logs the token." in step[1]
