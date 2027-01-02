@@ -51,6 +51,17 @@ def test_a_label_over_an_unopened_page_is_found(body: str, word: str) -> None:
         "Attic sells strong boxes [3].",
         "### Verified\nNothing was opened.",
         "Users want verified accounts [3].",
+        "Verified badge: USD 8 a month [3].",
+        "Confirmed bookings: 40 a day [3].",
+        "Strong passwords: use 12 characters [3].",
+        "Strong-box: USD 9 [3].",
+        "### Verified badges\n- USD 8 a month [3].",
+        "**Strong points:**\n- Fast uploads [3].",
+        "Rated 4.1 from 212 reviews (verified) [3].",
+        "Accounts are verified by phone [3].",
+        "Orders are confirmed by email [3].",
+        "Listings are verified by the site [3].",
+        "Attic makes a strong claim about safety [3].",
     ],
 )
 def test_other_uses_are_let_be(body: str) -> None:
@@ -70,6 +81,12 @@ def test_other_uses_are_let_be(body: str) -> None:
         ("The plan covers one website [1].", ()),
         ("It is one source of income [1].", ()),
         ("No other source says so [1].", ()),
+        ("The plan now includes several articles a week [1].", ()),
+        ("It imports documents from several sources [1].", ()),
+        ("Some sites show adverts [1].", ()),
+        ("One page lists all documents [1].", ()),
+        ("Two sources agree that it closed [2, 3].", ("vaultnews.test", "attic.test")),
+        ("According to one source, it closed [3].", ("attic.test",)),
         ("One source says so.", ()),  # no number: another check's
         ("An out of range source, one source [9].", ()),
     ],
@@ -124,7 +141,7 @@ def call(url: str) -> str:
 
 def test_a_run_is_asked_to_name_its_sites_and_code_adds_the_day() -> None:
     search = '```tool\nname: web.search\nargs: {"q": "plans"}\n```'
-    vague = block("- One source says it is for teams [1].\n- Another source is for one person [2].")
+    vague = block("- One source says it is for teams [1].\n- Another source says it is for one person [2].")
     better = block("- The first product is for teams [1].\n- The second is for one person [2].")
     result, model = run([search, call(A), call(B), vague, better])
     assert "Name each site in the text" in model.told[-1]
