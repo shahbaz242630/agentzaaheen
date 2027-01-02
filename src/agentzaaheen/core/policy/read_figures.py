@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 FIGURES = "figures:"
@@ -32,25 +32,30 @@ MAX_FOUND = 36  # findings kept with one result: three to an entry
 MAX_FIGURES = 60  # of one tool kept with one finding
 MAX_DIGITS = 24  # of one figure: a longer row of digits is no number anybody reads
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
 _NOT_FIGURES = re.compile(
     r"\b\d{4}-\d{2}(?:-\d{2})?(?=T\d{2}:|\b)T?"  # a date, and the T before its time
-    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}(?:,?\s+\d{{4}})?\b"  # 22 December 2026
-    rf"|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}}\b)?"  # Dec 22, 2026
-    r"|\b(?:19|20)\d{2}\b(?![.,]\d|\s?%)"  # a year
+    rf"|\b{_DAY}(?:st|nd|rd|th)?\s+{_MONTH}(?:,?\s+\d{{4}})?\b"  # 22 December 2026
+    rf"|\b{_MONTH}\s+{_DAY}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}}\b)?"  # Dec 22, 2026
     r"|\[\d{1,2}(?:\s*,\s*\d{1,2})*\]"  # a source number
-    r"|#\d+|\b(?:PRs?|pull request|issue)\s+\d+\b",
+    r"|#\d+",
     re.IGNORECASE,
 )
 _TIME = r"\d{1,2}:\d{2}(?=(?::\d{2}(?:\.\d+)?)?Z?(?![\w:]))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,]|\.\d)|\d+(?:\.\d+)*"
 _TOKEN = re.compile(rf"(?<![\w.:])(?<!\w-)(?:{_TIME}|(?:{_NUMBER})(?![\w:])\s?%?)")
-_SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d.,]*\d)")  # 1 200
+_SPACED = re.compile(
+    r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,5}(?![ \u00a0\u202f]?[\d.,]{0,20}\d)"
+)  # 1 200
 # What a tool showed is read far more widely: "orders":412, +45/-12, 45ms, v4.13.1, 1.5k.
 _ANY = re.compile(r"(?<![\d.])\d+(?:\.\d+)*")
 _ANY_TIME = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
 _THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)")
-_SHORT = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s?([km])\b", re.IGNORECASE)
-_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}")
+_SCALE = re.compile(
+    r"(?<![\w.,])(\d[\d,]{0,15}(?:\.\d{1,6})?)\s?"
+    r"(?:([kK]|[Tt]housand)|(M|[Mm]illion|mn)|([Bb]illion|[Bb]n))(?![\w])"
+)
+_ISO_DATE = re.compile(r"\b(\d{4})-\d{2}-\d{2}")
 # No space between them, so that a row of figures is never read as the number of a card.
 _KEPT = re.compile(r"[\d.:]+%?(?:\|[\d.:]+%?)*")
 _ROLE = re.compile(r"[a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,3}")
@@ -59,10 +64,20 @@ _IDS = re.compile(rf"{_ID}(?:\|{_ID}){{0,2}}")
 _MADE = re.compile(r"(\d{1,3})/(\d{1,3})")
 
 
+def scaled(text: str) -> str:
+    """``text`` with "12k" and "1.5 million" written out: a figure is its whole value, never the 12 alone."""
+
+    def full(found: re.Match[str]) -> str:
+        times = 1_000 if found[2] else 1_000_000 if found[3] else 1_000_000_000
+        return f" {_plain(str(Decimal(found[1].replace(',', '')) * times))} "
+
+    return _SCALE.sub(full, text)
+
+
 def figures(text: str) -> dict[str, str]:
     """Each figure an answer states: its plain value (``1,200.50`` is ``1200.5``), and how it is shown."""
     found: dict[str, str] = {}
-    joined = _SPACED.sub(lambda m: re.sub(r"\s", "", m[0]), _NOT_FIGURES.sub(" ", text))
+    joined = _SPACED.sub(lambda m: re.sub(r"\s", "", m[0]), _NOT_FIGURES.sub(" ", scaled(text)))
     for match in _TOKEN.finditer(joined):
         shown = re.sub(r"[\s,]", "", match[0])
         if 1 < sum(c.isdigit() for c in shown) <= MAX_DIGITS:
@@ -85,27 +100,26 @@ def _shown(text: str) -> set[str]:
     Wider than :func:`figures` on purpose: to miss one here calls a true figure unsupported. Only a day's own
     date is left out, or its parts would stand for any 12 or 31.
     """
-    plain = _ISO_DATE.sub(" ", text)
+    plain = scaled(_ISO_DATE.sub(r" \1 ", text))  # of a day's date, only the year stands alone
     found = {_plain(n) for n in _ANY.findall(plain) if len(n) <= MAX_DIGITS}
     found |= {_plain(re.sub(r"[,\s]", "", m[0])) for one in (_THOUSANDS, _SPACED) for m in one.finditer(plain)
               if len(m[0]) <= MAX_DIGITS}  # fmt: skip
     found |= {_plain(n) for n in _ANY_TIME.findall(plain)}
-    for number, times in _SHORT.findall(plain):
-        if len(number) <= MAX_DIGITS:
-            found.add(_plain(str(Decimal(number) * (1_000 if times.lower() == "k" else 1_000_000))))
     return found
 
 
 def _rounded(value: str, known: Collection[str]) -> bool:
     """Whether ``value`` is a longer number of ``known``, rounded."""
-    whole, dot, rest = value.partition(".")
-    if not (whole + rest).isdigit():
+    try:
+        said = Decimal(value)
+    except InvalidOperation:  # a time, a version
         return False
-    close = (k for k in known if "." in k and k.count(".") == 1 and k[: len(whole) - 1] == whole[:-1])
+    places = len(value.partition(".")[2])
+    half = Decimal(5).scaleb(-places - 1)
     return any(
-        len(k.partition(".")[2]) > len(rest)
-        and f"{Decimal(k).quantize(Decimal(1).scaleb(-len(rest)), ROUND_HALF_UP)}" == f"{whole}{dot}{rest}"
-        for k in close
+        len(k.partition(".")[2]) > places and abs(Decimal(k) - said) <= half
+        for k in known
+        if k.count(".") == 1
     )
 
 
@@ -204,6 +218,7 @@ __all__ = [
     "read_figures",
     "read_found",
     "read_team",
+    "scaled",
     "team_marks",
     "unseen_marks",
 ]

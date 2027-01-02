@@ -149,3 +149,15 @@ def test_a_long_row_of_digits_never_breaks_a_run() -> None:
 @pytest.mark.parametrize("tool", ["findings.read", "web.read", "mcp.shop.stock"])
 def test_words_read_from_others_are_never_called_newer_than_the_facts(tool: str) -> None:
     assert "newer one" not in RunRecord.of([f"figures:{tool}:45%"]).text()
+
+
+@pytest.mark.parametrize("answer", ["12 million users", "2000 requests", "2050 MB", "dec 45 items"])
+def test_a_large_or_year_like_made_up_figure_is_named(answer: str) -> None:
+    assert len(unseen_marks(answer, ["12 alerts on 2026-12-31"])) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "tool"), [("20%", "19.8"), ("10 ms", "9.6"), ("100%", "99.96"), ("in 2026", "2026-12-31")]
+)
+def test_rounding_that_carries_over_and_a_year_are_known(answer: str, tool: str) -> None:
+    assert unseen_marks(answer, [tool]) == ()

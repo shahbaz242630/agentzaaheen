@@ -8,7 +8,8 @@ never by its digits alone:
   parts of two known dates never make a third. Only a year counts on its own, as a number too;
 - a **time** as a whole time (``14:20``);
 - an **identifier**, letters and digits in one word, whole: a commit id such as ``4abc12d`` is neither 4 nor
-  12, and "12k" is not 12. A number with its unit (``415ms``, ``6.4GB``, ``USD20``, ``v2.1``) is a number;
+  12, and "12k" or "12 thousand" is 12,000, never 12. A number with its unit (``415ms``,
+  ``6.4GB``, ``USD20``, ``v2.1``) is a number;
 - a **number** by its value: ``1,200`` is ``1200``, and ``99.50`` is ``99.5``.
 
 Nothing is worked out: "the other 8" of 9 is a new figure, for code cannot tell how many were set apart.
@@ -23,15 +24,31 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
+from agentzaaheen.core.policy.read_figures import scaled
 from agentzaaheen.core.runner.source_prices import MARKER
 
-_LIST_NUMBER = re.compile(r"^\s*\d{1,2}[.)]\s+", re.MULTILINE)
+_LIST_NUMBER = re.compile(  # "1. ", "- **2.** ", "### 3) ", "(4) ", "Step 5"
+    r"^[ \t]*(?:[-*#>\u2022]{1,6}[ \t]*){0,3}\(?\d{1,2}[.)](?:\*\*)?[ \t]+"
+    r"|\(\d\)(?=\s+(?-i:[A-Z]))|\bstep \d{1,2}\b(?!\.\d)",
+    re.MULTILINE | re.IGNORECASE,
+)
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?"
     r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b\.?"
 )
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_DAYS = re.compile(  # "30-31 December 2026": two dates
+    rf"(?<![\w-])({_DAY})\s?(?:-|\u2013|and|to)\s?({_DAY})(\s+{_MONTH}(?:,?\s+\d{{4}})?)(?!\w)"
+)
+_SLASHED = re.compile(r"(?<![\d/])(1[3-9]|2\d|3[01])/(0?[1-9]|1[0-2])/(\d{4})(?![\d/])")  # the day is sure
+_HOUR = re.compile(r"(?<![\w:.,])(1[0-2]|[1-9])\s?([AaPp])\.?[Mm]\b")  # "3 pm"
+_SPACED = re.compile(
+    r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,5}(?![ \u00a0\u202f]?[\d.,]{0,20}\d)"
+)  # 1 200
+_WITH_WORD = re.compile(
+    r"(?<![\w-])(?:[A-Za-z]{1,12}-?(\d+)|(\d{1,15}(?:[.,]\d{1,9}){0,4})[A-Za-z]{1,12})(?![\w-])"
+)
 _NO_MORE = r"(?![^\W\d_]*\d)"  # no word with a digit goes on here, so no digit is ever passed over
 # The first that fits counts, and every digit of a text ends up in one of them.
 _FIGURE = re.compile(
@@ -80,9 +97,11 @@ class _Figures:
 def new_figures(text: str, shown: str) -> NewFigures:
     """How many figures of ``text`` are not in ``shown``, each counted once."""
     said, known = _read(text), _read(shown)
+    # A number grown together with a word ("PR-116", "150req/s") was shown; one in a commit's id was not.
+    apart = {_value(n) for found in _WITH_WORD.findall(shown) for n in found if n}
     years = {str(year) for year, _, _ in known.dates if year is not None}
     return NewFigures(
-        numbers=len(said.numbers - known.numbers - years),
+        numbers=len(said.numbers - known.numbers - years - apart),
         dates=sum(not _known_date(date, known, years) for date in said.dates),
         times=len(said.times - known.times - {time[:5] for time in known.times}),
         identifiers=len(said.identifiers - known.identifiers),
@@ -111,7 +130,10 @@ def _read(text: str) -> _Figures:
         identifiers.add(found[0].lower())
         return " "
 
-    plain = _IN_PARTS.sub(in_parts, _LIST_NUMBER.sub("", MARKER.sub(" ", text)))
+    plain = scaled(_LIST_NUMBER.sub(" ", MARKER.sub(" ", text)))
+    plain = _SPACED.sub(lambda m: re.sub(r"\s", "", m[0]), _HOUR.sub(r"\1:00 \2m", plain))
+    plain = _SLASHED.sub(lambda m: f"{m[3]}-{int(m[2]):02}-{m[1]}", _DAYS.sub(r"\1\3, \2\3", plain))
+    plain = _IN_PARTS.sub(in_parts, plain)
     for found in _FIGURE.finditer(plain):
         if found["number"] is not None:
             lead, tail = found["lead"].lower(), found["tail"]

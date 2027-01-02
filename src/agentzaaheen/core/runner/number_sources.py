@@ -52,11 +52,14 @@ _HEADING = re.compile(r"^\s*#{1,6}\s|:\W*$")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _CHANGE = re.compile(
     r"\d\s?%\s+(?:\w+\s+){0,2}(?:increase|decrease|growth|rise|drop|fall|decline|jump|gain|more|less|higher|lower)\b"
-    r"|\b(?:increase[sd]?|decrease[sd]?|grew|grown|growth|rose|risen|dropped|fell|fallen|declined|down|up(?!\s+9\d(?:\.\d+)?\s?%))\b"
+    r"|\b(?:increase[sd]?|decrease[sd]?|grew|grown|growth|rose|risen|dropped|fell|fallen|declined|down|up)\b"
     r"\s+(?:by\s+|of\s+)?(?:about\s+|over\s+|nearly\s+)?\d[\d.,]*\s?%"
     r"|\b(?:doubled|tripled|halved)\b",
     re.IGNORECASE,
 )
+# "Uptime target: up 99.91% over 28 days" is how long it was up, not a change.
+_UPTIME = re.compile(r"uptime|availab|online|target", re.IGNORECASE)
+_WAS_UP = re.compile(r"\bup\s+9\d(?:\.\d+)?\s?%", re.IGNORECASE)
 _AMOUNT = r"(?:[A-Z]{3}\s?|[$€£]\s?)?\d"
 # "from USD 5.00", "was 1", "5 to 10", "1 -> 2"
 _START = re.compile(
@@ -143,6 +146,8 @@ def unstarted_changes(body: str) -> int:
         before = ""
         for sentence in _SENTENCE.split(line):
             plain = _figures(sentence)
+            if _UPTIME.search(sentence):
+                plain = _WAS_UP.sub(" ", plain)
             if (
                 _CHANGE.search(plain)
                 and not MARKER.search(sentence)

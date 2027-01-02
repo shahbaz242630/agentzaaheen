@@ -43,8 +43,8 @@ def test_what_was_shown_is_known_however_it_is_written(said: str, shown: str) ->
         ("It is at 4abc12d.", "It is at 4abc12e.", NewFigures(identifiers=1)),
         ("GHSA-ab12-cd34-ef57", "GHSA-ab12-cd34-ef56", NewFigures(identifiers=1)),
         ("CVE-2026-12", "2026 and 12", NewFigures(identifiers=1)),
-        ("12k visits", "12 visits", NewFigures(identifiers=1)),
-        ("5M rows", "5 rows", NewFigures(identifiers=1)),
+        ("12k visits", "12 visits", NewFigures(numbers=1)),
+        ("5M rows", "5 rows", NewFigures(numbers=1)),
         # The parts of a date or a time are no numbers, and two dates make no third.
         ("12 orders", "2026-12-31 at 12:12", NewFigures(numbers=1)),
         ("2026-12-30", "2026-12-31 and 2026-11-30", NewFigures(dates=1)),
@@ -86,3 +86,47 @@ def test_a_long_odd_text_is_read_quickly() -> None:
     for odd in ("a" * 40_000, "7a" * 20_000, "7," * 20_000, "A-" * 20_000, "Jan " * 10_000, "7 " * 20_000):
         new_figures(odd, odd)
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("Revenue is 5 million", "5 alerts"),
+        ("12 thousand users", "12 checks"),
+        ("5 M users", "5 alerts"),
+        ("5 bn users", "5 alerts"),
+        ("637 users", "commit 5edc637"),
+    ],
+)
+def test_a_large_number_never_passes_as_the_small_one_in_it(text: str, shown: str) -> None:
+    assert new_figures(text, shown)
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("**1.** Fix it\n- 2. Test it\n### 3. Ship it", ""),
+        ("(1) Fix it (2) Test it", ""),
+        ("Step 1: fix it", ""),
+        ("12,000 users", "12k users"),
+        ("12k users", "12,000 users"),
+        ("30 December 2026", "30-31 December 2026"),
+        ("31 December 2026", "30 and 31 December 2026"),
+        ("31 December 2026", "31/12/2026"),
+        ("at 3 pm", "at 15:00"),
+        ("at 15:00", "at 3 pm"),
+        ("1200 users", "1 200 users"),
+        ("150 requests", "150req/s"),
+        ("45 minutes", "45minutes"),
+        ("PR #116", "PR-116"),
+        ("20 AED", "AED-20"),
+    ],
+)
+def test_an_honest_figure_written_another_way_passes(text: str, shown: str) -> None:
+    assert not new_figures(text, shown)
+
+
+def test_many_blank_lines_are_read_fast() -> None:
+    began = time.perf_counter()
+    new_figures("\n" * 20_000 + "1", "1")
+    assert time.perf_counter() - began < 1

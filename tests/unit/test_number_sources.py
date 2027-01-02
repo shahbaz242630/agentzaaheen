@@ -143,3 +143,4 @@ def test_every_agent_is_told_the_rule() -> None:
 def test_an_uptime_is_no_change() -> None:
     assert number_sources.unstarted_changes("Up 99.91% over 28 days (targets).") == 0
     assert number_sources.unstarted_changes("Visits are up 20% over 28 days.") == 1
+    assert number_sources.unstarted_changes("Sales are up 95% this week.") == 1

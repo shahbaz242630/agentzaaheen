@@ -17,6 +17,7 @@ _CALLS = re.compile(r"\btool[- ]calls?\b|\bcalls? to (?:my |the )?tools?\b", re.
 _USED_UP = re.compile(
     r"\b(?:reach|hit|exceed|exhaust)\w*\b|\b(?:used|using) (?:up|all)\b|\b(?:ran|run|running) out\b"
     r"|\bout of\b|\bno (?:more|further|remaining)\b|\bno tool[- ]calls? (?:are |were )?(?:left|remain)"
+    r"|\bused (\d+) of (?:my |the )?\1\b|n(?:o|'|\u2019)t have any (?:more )?tool[- ]calls?"
     r"|\b(?:due to|because of)\b[^.;\n]{0,30}\b(?:limit|maximum|quota|budget)\b",
     re.IGNORECASE,
 )
@@ -25,25 +26,33 @@ _DENIED = re.compile(
 )
 _MINE = re.compile(r"\b(?:i|my|we|our)\b", re.IGNORECASE)
 _OTHERS = re.compile(  # somebody else's limit: a product's, a server's, a plan's
-    r"\b(?:users?|plan|server|customers?|per (?:day|hour|minute|month)|its|their)\b", re.IGNORECASE
+    r"\b(?:users?|plan|server|customers?|per (?:day|hour|minute|month)|(?:a|one) day)\b", re.IGNORECASE
+)
+_THEIRS = re.compile(r"\b(?:its|their)\b", re.IGNORECASE)
+_THINGS = (
+    r"(?:\w+\s+){0,2}(?:pull requests?|PRs?|changes|pages|files|commits|findings|sources|articles|results"
+    r"|links|items|issues|ones)"
 )
 _DONE = r"(?:reviewed|read|opened|looked at)"
 _LEFT = re.compile(
     # "I did not read 2 open pull requests", "I have not reviewed the other 12"
     rf"\b(?:i|we)\b[^.;\n]{{0,20}}{_NOT}\s+(?:yet\s+)?(?:able to\s+)?"
     r"(?:review|read|open|check|look at|get to)\w*\b"
-    r"[^.;\n]{0,40}\b(?:others?|remaining|rest|\d{1,3}(?!\d|\.\d|%))\b"
+    r"[^.;\n]{0,40}\b(?:others|(?:the )?other (?!field)\w+|remaining|rest|\d{1,3}\s+"
+    rf"{_THINGS})\b"
+    # "12 were not reviewed"
+    rf"|\b\d{{1,3}}\s+(?:\w+\s+){{0,3}}(?:were|was)\s+not\s+(?:yet\s+)?{_DONE}\b"
     # "the remaining pages were not opened"
     rf"|\b(?:others?|remaining|rest)\b[^.;\n]{{0,60}}\b(?:(?:were|was)\s+not|(?:have|has)\s+not\s+been)\s+(?:yet\s+)?{_DONE}\b",
     re.IGNORECASE,
 )
-_SEARCH = r"(?:search(?:es)?(?:\s+(?:results?|excerpts?))?)"
+_SEARCH = r"(?:search(?!\s+(?:console|engine))(?:es)?(?:\s+(?:results?|excerpts?))?)"
 _NOT_FOUND = re.compile(
     # "the search results do not contain", "the search returned nothing"
     rf"\b{_SEARCH}\b[^.;\n]{{0,60}}{_NOT}\s+(?:\w+\s+)?(?:contain|show|include|find|return|mention|list|have)\w*\b"
     rf"|\b{_SEARCH}\b[^.;\n]{{0,40}}\b(?:returned|showed|found|gave)\s+(?:only\s+|several\s+)?(?:nothing|no|unrelated)\b"
     # "cannot find the product on the public web"
-    rf"|{_NOT}\s+(?:\w+\s+)?(?:find|locate|verify|confirm)\b[^.;\n]{{0,120}}"
+    rf"|{_NOT}\s+(?:\w+\s+)?(?:find|locate)\b[^.;\n]{{0,120}}"
     r"\b(?:online|(?:on|in)\s+(?:the\s+)?(?:\w+\s+)?(?:web(?!\s*(?:site|page))|internet|search results?))"
     rf"|{_NOT}\s+(?:\w+\s+)?find\s+(?:any\s+|enough\s+)?(?:information|anything)\b",
     re.IGNORECASE,
@@ -66,7 +75,9 @@ def says_limit(text: str) -> bool:
 def _own_limit(sentence: str) -> bool:
     if not _CALLS.search(sentence) or not _USED_UP.search(sentence) or _DENIED.search(sentence):
         return False
-    return _MINE.search(sentence) is not None or not _OTHERS.search(sentence)
+    if _OTHERS.search(sentence):
+        return False
+    return _MINE.search(sentence) is not None or not _THEIRS.search(sentence)
 
 
 def leaves_out(text: str) -> bool:

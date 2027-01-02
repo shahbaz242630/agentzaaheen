@@ -309,6 +309,8 @@ _NO_ACCESS = re.compile(
     rf"\b{_LACKS}\b[^.;!?\n]{{0,60}}\b{_ACCESS}\b|\b{_ACCESS}\b[^.;!?\n]{{0,40}}\b{_LACKS}\b", re.IGNORECASE
 )
 NO_FAILURES: Mapping[str, str] = MappingProxyType({})
+# Reasons an answer is sent back for that find no fault in what it says: it is to add something.
+ONLY_ADDS = frozenset({"left_out", "numbers"})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -1505,6 +1507,8 @@ class ToolLoopWork:
         research = researches(specs)
         asked_for_page = False  # its answer was sent back once for opening no page: never again
         kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
+        # What ``kept`` had read, when it was only asked to add to it; none: it was sent back as unchecked.
+        whole: tuple[list[str], dict[str, str]] | None = None
         about: list[str] = []  # the team's findings about the task that findings.read showed
         team_ids: list[UUID] = []  # the findings of the team that it was shown
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
@@ -1530,9 +1534,11 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
-                if step.declined and kept is not None and not kept.declined:
-                    step = kept  # asked for more, it gave up: the answer it had stands
+                if step.declined and kept is not None and whole is not None and not kept.declined:
+                    step = kept  # asked to add to a checked answer, it gave up: that answer stands ...
+                    read, shown = whole  # ... on what it had read when it wrote it
                 own = step.declined and self.untrusted_input  # sent back to it: never right to decline
+                before = frozenset(asked)
                 more = (
                     self._ask_more(
                         step,
@@ -1550,7 +1556,9 @@ class ToolLoopWork:
                 )
                 step = _kept_or_failed(kept) if own and not more else step
                 if more:
-                    kept = kept if own else step
+                    if not own:
+                        kept = step
+                        whole = (list(read), dict(shown)) if asked - before <= ONLY_ADDS else None
                     talk += [
                         {"role": "assistant", "content": _as_written(step)},
                         {"role": "user", "content": more},
@@ -1778,6 +1786,7 @@ class ToolLoopWork:
             handed_text(self.handed),
             lessons_section(ticket.lessons),
             pack_text(ticket.pack),
+            f"{ticket.started_at:%Y-%m-%d}",
             "" if self.sources is None else self.sources.for_agent(),
         )
 
