@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from agentzaaheen.core.runner.chain_review import AgentWorkDone, reviewed_parts
+from agentzaaheen.core.runner.chain_review import SOURCE_NUMBERS, AgentWorkDone, reviewed_parts
+from agentzaaheen.core.runner.tool_loop import cited
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust
 
 ONE = UUID(int=1)
@@ -39,3 +40,17 @@ def test_a_sites_name_stays_short_and_inside_the_untrusted_block() -> None:
     said = shown(f"https://{'a' * 60}.{'b' * 60}.example/")
     assert "b" * 5 not in said
     assert said.index("<chain_result") < said.index("[1] aaa")
+
+
+def test_the_reviewer_is_told_that_code_asks_for_source_numbers() -> None:
+    said = shown("https://vault.example/prices")
+    assert said.index(SOURCE_NUMBERS) < said.index("<chain_result")  # code's own words, outside the block
+    assert SOURCE_NUMBERS not in shown()
+
+
+def test_a_claim_from_the_projects_brief_is_not_noted_as_without_a_source() -> None:
+    body = "- It keeps papers safe [Project Brief].\n- Read at night: project brief\n- Experts agree [1]."
+    assert cited(body, ("https://vault.example/a",))[2] == ()
+    assert cited(f"{body}\n- Everyone uses it.", ("https://vault.example/a",))[2] == (
+        "1 of 4 points name no source.",
+    )
