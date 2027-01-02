@@ -366,7 +366,7 @@ class SalesDoor(TeamDoor):
     async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:
         rows = [
             TeamFinding(
-                datetime(2026, 12, 22, 8, 10, tzinfo=UTC), "analytics", "info", "P3", "open", t, "Up."
+                datetime(2026, 12, 22, 8, 10, tzinfo=UTC), "analytics", "info", "P3", "open", t, "Steady."
             )
             for t in ("Sales and Subscriber Trends", "Welcome email")
         ]

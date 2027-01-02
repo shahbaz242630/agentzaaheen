@@ -93,6 +93,10 @@ Rules held in code, not by asking nicely:
 - **Say where a number came from.** With several places read, a line with figures names its place, and a
   change gives the number it started from (:mod:`~agentzaaheen.core.runner.number_sources`). An answer
   that leaves either out is asked once to add it; if it still does, the finding says so.
+- **Pass on only what rests on something, and say who found it.** A summary of the team's findings that tells
+  an unproven one as fact, or leaves out the finder, is asked once to put the named lines right; an unproven
+  one that stays is noted on the finding, and bare lists of names go
+  (:mod:`~agentzaaheen.core.runner.passed_on`).
 - **Say which days the numbers cover.** A tool asked for 7 or 30 days that has fewer says so in a fixed
   line, and code notes it on the finding (:mod:`~agentzaaheen.core.sdk.day_cover`): never left to the model.
 - **Look before you say.** A scheduled run, or one done again, that answers without using any of its tools is
@@ -174,7 +178,7 @@ from agentzaaheen.core.policy.read_figures import (
     team_marks,
     unseen_marks,
 )
-from agentzaaheen.core.runner import number_sources
+from agentzaaheen.core.runner import number_sources, passed_on
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
@@ -309,8 +313,9 @@ _NO_ACCESS = re.compile(
     rf"\b{_LACKS}\b[^.;!?\n]{{0,60}}\b{_ACCESS}\b|\b{_ACCESS}\b[^.;!?\n]{{0,40}}\b{_LACKS}\b", re.IGNORECASE
 )
 NO_FAILURES: Mapping[str, str] = MappingProxyType({})
-# Reasons an answer is sent back for that find no fault in what it says: it is to add something.
-ONLY_ADDS = frozenset({"left_out", "numbers"})
+# Reasons an answer is sent back for that find no fault in what it says: it is to add something
+# (or, for "passed_on", a fault that code notes on the finding when it stays).
+ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on"})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -1544,6 +1549,8 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
+                tidied = [replace(a, body=passed_on.tidy(a.title, a.body, shown)) for a in step.findings]
+                step = replace(step, body=tidied[0].body, more=tuple(replace(a, more=()) for a in tidied[1:]))
                 if step.declined and kept is not None and whole is not None and not kept.declined:
                     step = kept  # asked to add to a checked answer, it gave up: that answer stands ...
                     read, shown = whole  # ... on what it had read when it wrote it
@@ -1559,6 +1566,7 @@ class ToolLoopWork:
                         about=about,
                         called=called,
                         tries=tries,
+                        shown=shown,
                         given_facts=facts_day(ticket.facts),
                     )
                     if own or tries < MAX_CALLS
@@ -1622,6 +1630,7 @@ class ToolLoopWork:
         about: Sequence[str],
         called: Sequence[str],
         tries: int,
+        shown: Mapping[str, str],
         given_facts: str = "",
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
@@ -1631,7 +1640,9 @@ class ToolLoopWork:
         idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
-        numbers = number_sources.faults([a.body for a in step.findings], read, facts=given_facts)
+        bodies = [passed_on.as_team(a.body, shown) for a in step.findings]
+        numbers = number_sources.faults(bodies, read, facts=given_facts)
+        passed = passed_on.faults([(a.title, a.body) for a in step.findings], read, shown)
         reasons = (
             ("look", look_first(tuple(tools), facts=bool(given_facts)) if idle else ""),
             ("uncalled", not_called(uncalled) if uncalled else ""),
@@ -1640,6 +1651,7 @@ class ToolLoopWork:
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
             ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
+            ("passed_on", passed_on.ask(passed)),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
         )
         for name, words in reasons:
@@ -1743,7 +1755,12 @@ class ToolLoopWork:
                     a,
                     notes=(
                         *a.notes,
-                        *number_sources.notes(number_sources.faults([a.body], read, facts=given_facts)),
+                        *number_sources.notes(
+                            number_sources.faults(
+                                [passed_on.as_team(a.body, shown or {})], read, facts=given_facts
+                            )
+                        ),
+                        *passed_on.notes(passed_on.faults([(a.title, a.body)], read, shown or {})),
                     ),
                 )
                 for a in answers
