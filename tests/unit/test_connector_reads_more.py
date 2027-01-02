@@ -379,14 +379,15 @@ def test_the_daily_numbers_come_oldest_first_with_the_days_that_have_none() -> N
     lines = text.splitlines()
     assert lines[0] == (
         "Project: Eva, Paddle totals as each daily summary kept them, 2026-12-15 to 2026-12-21 "
-        "(oldest first; totals only):"
+        "(oldest first; totals only; "
+        "one reading a day, at the time shown, never the whole day's number):"
     )
     assert lines[1:] == [
-        "2026-12-15: MRR: USD 4000.00 | Active subscribers: 40",
+        "2026-12-15 at 05:00 UTC: MRR: USD 4000.00 | Active subscribers: 40",
         "2026-12-18: that day's summary can no longer be read",
         "2026-12-19: could not be read (source.auth)",
         "2026-12-20: no real numbers that day",
-        "2026-12-21: MRR: USD 5000.00 | Active subscribers: 50",
+        "2026-12-21 at 05:00 UTC: MRR: USD 5000.00 | Active subscribers: 50",
         "Days with numbers: 2 of the 7 days asked for (Paddle, 2026-12-15 to 2026-12-21), "
         "the first 2026-12-15 and the last 2026-12-21.",
         "Change from 2026-12-15 to 2026-12-21, worked out for you:",

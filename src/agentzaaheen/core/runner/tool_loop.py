@@ -95,6 +95,10 @@ Rules held in code, not by asking nicely:
   that leaves either out is asked once to add it; if it still does, the finding says so.
 - **Say which days the numbers cover.** A tool asked for 7 or 30 days that has fewer says so in a fixed
   line, and code notes it on the finding (:mod:`~agentzaaheen.core.sdk.day_cover`): never left to the model.
+- **Words its readings can carry.** "Stable" over one count, a rise without its two numbers, a number the
+  tool called unknown and the answer does not (:mod:`~agentzaaheen.core.runner.number_words`); "verified" over
+  a page nobody opened, "one source" with no name (:mod:`~agentzaaheen.core.runner.page_words`): asked once,
+  in one message, also when no calls are left, as it needs none.
 - **Look before you say.** A scheduled run, or one done again, that answers without using any of its tools is
   sent back once; so is an answer that names one of its tools as read when it did not call it. If it still
   does, code says so on the finding (30 Dec 2026: Monitoring wrote "all operational" and read nothing).
@@ -174,7 +178,7 @@ from agentzaaheen.core.policy.read_figures import (
     team_marks,
     unseen_marks,
 )
-from agentzaaheen.core.runner import number_sources
+from agentzaaheen.core.runner import number_sources, number_words, page_words
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
@@ -310,7 +314,8 @@ _NO_ACCESS = re.compile(
 )
 NO_FAILURES: Mapping[str, str] = MappingProxyType({})
 # Reasons an answer is sent back for that find no fault in what it says: it is to add something.
-ONLY_ADDS = frozenset({"left_out", "numbers"})
+WORDS = "words"  # sent back for how it words its numbers and sources
+ONLY_ADDS = frozenset({"left_out", "numbers", WORDS})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -630,6 +635,10 @@ def open_first(links: Sequence[str]) -> str:
     )
 
 
+WORD_AGAIN = (
+    "Give the whole answer again with this put right and everything else kept. Use only what your tools "
+    "showed you."
+)
 TEAM_FIRST = (
     f"The task asks what the team found, and you have not looked. Call {FINDINGS_READ} now (its args take "
     'the days to look back, like {"days": 30}), then give the whole answer again with what the team found, '
@@ -1429,6 +1438,12 @@ def _kept_or_failed(kept: Answer | None) -> Answer:
     return kept
 
 
+def _named(answer: Answer, shown: Mapping[str, str]) -> Answer:
+    """``answer`` with each place written as a tool's name given the service's own."""
+    first, *more = (replace(a, body=number_words.named(a.body, shown)) for a in answer.findings)
+    return replace(first, more=tuple(more))
+
+
 def _as_written(answer: Answer) -> str:
     """A checked answer back in the shape it was written in, for the talk."""
     parts = [
@@ -1544,6 +1559,7 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
+                step = _named(step, shown)
                 if step.declined and kept is not None and whole is not None and not kept.declined:
                     step = kept  # asked to add to a checked answer, it gave up: that answer stands ...
                     read, shown = whole  # ... on what it had read when it wrote it
@@ -1564,6 +1580,11 @@ class ToolLoopWork:
                     if own or tries < MAX_CALLS
                     else ""
                 )
+                if (
+                    not more and not step.declined and WORDS not in asked
+                ):  # needs no call, so also asked at the last
+                    more = self._words(step, specs, read, prices, covers=covers, shown=shown)
+                    asked |= {WORDS} if more else set()
                 step = _kept_or_failed(kept) if own and not more else step
                 if more:
                     if not own:
@@ -1647,6 +1668,25 @@ class ToolLoopWork:
                 asked.add(name)
                 return words
         return ""
+
+    def _words(  # noqa: PLR0913  # the answer, and what the run has seen
+        self,
+        step: Answer,
+        tools: Mapping[str, ToolSpec],
+        read: Sequence[str],
+        prices: SourcePrices,
+        *,
+        covers: Sequence[DayCover],
+        shown: Mapping[str, str],
+    ) -> str:
+        """What to word again about its numbers and its sources, in one message; or ""."""
+        said = number_words.asks(
+            [a.body for a in step.findings],
+            task=self.task, tools=tools, read=read, shown=shown, covers=covers,
+        )  # fmt: skip
+        if researches(tools):
+            said += page_words.asks([(a.body, a.sources) for a in step.findings], prices.is_open)
+        return " ".join((*said, WORD_AGAIN)) if said else ""
 
     def _decline_refused(
         self, step: Answer, tools: Mapping[str, ToolSpec], asked: set[str], *, calls_left: bool
@@ -1764,6 +1804,19 @@ class ToolLoopWork:
                 answers = (replace(answers[0], notes=(*answers[0].notes, gone)), *answers[1:])
             answers = tuple(
                 replace(a, notes=(*a.notes, note)) if (note := limit_note(a.body, tries, MAX_CALLS)) else a
+                for a in answers
+            )
+            day = ticket.started_at.date()
+            answers = tuple(
+                replace(
+                    a,
+                    notes=(
+                        *a.notes,
+                        *number_words.notes(a.body, tools, read, covers),
+                        *page_words.label_note(a.body, a.sources, prices.is_open),
+                        *page_words.day_note(a.body, a.sources, prices.is_open, day),
+                    ),
+                )
                 for a in answers
             )
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
