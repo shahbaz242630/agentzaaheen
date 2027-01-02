@@ -21,12 +21,12 @@ from agentzaaheen.core.policy.data_sources import RUN_MARKS, RunRecord, TeamRead
 from agentzaaheen.core.policy.read_figures import MAX_FOUND, MAX_MARK, found_marks
 from agentzaaheen.core.runner import tool_loop
 from agentzaaheen.core.runner.agent import FindingDraft
-from agentzaaheen.core.runner.chain_review import BoardReviewer
+from agentzaaheen.core.runner.chain_review import BoardReviewer, OutsideFacts, Review, capped
 from agentzaaheen.core.runner.door import ToolAnswer
 from agentzaaheen.core.runner.leak import _texts_of
-from agentzaaheen.core.runner.team_shown import MAX_CHARS, MAX_TEAM, TEAM_HEAD, team_part
+from agentzaaheen.core.runner.team_shown import MAX_CHARS, MAX_TEAM, PASSED_LINKS, TEAM_HEAD, team_part
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust
-from agentzaaheen.core.store import StoreError, StoreErrorCode, TeamFinding, WorkspaceRow
+from agentzaaheen.core.store import ReviewVerdict, StoreError, StoreErrorCode, TeamFinding, WorkspaceRow
 from agentzaaheen.core.store.team_findings import _rests_on
 from tests.unit.test_agent_results import Claude as AgentClaude
 from tests.unit.test_agent_results import Store, World
@@ -276,3 +276,26 @@ def test_a_run_keeps_which_findings_it_was_shown(monkeypatch: pytest.MonkeyPatch
 def test_the_tools_answer_carries_the_ids_beside_its_text() -> None:
     said = TeamRead("the text", IDS[:2])
     assert (str(said), said.found) == ("the text", IDS[:2])
+
+
+def _passed_on(outside: OutsideFacts, *, passed: bool) -> ReviewVerdict:
+    said = Review(ReviewVerdict.READY, "Fine.", (), outside)
+    return capped(said, 1, [finding(links=0)], passed=passed).verdict
+
+
+def test_a_colleagues_linked_fact_needs_no_link_of_its_own() -> None:
+    linked = team(links=("https://www.vault.example/prices?ref=word", "https://www.vault.example/more"))
+    part = team_part([linked], 1)
+    assert part is not None
+    assert "rests on: github.read; pages: www.vault.example | " in part.text
+    assert PASSED_LINKS in part.text
+    assert "ref=word" not in part.text
+    plain = team_part([team()], 1)
+    assert plain is not None
+    assert PASSED_LINKS not in plain.text
+
+
+def test_only_a_fact_the_reviewer_found_linked_there_passes() -> None:
+    assert _passed_on(OutsideFacts.LINKED, passed=True) is ReviewVerdict.READY
+    assert _passed_on(OutsideFacts.LINKED, passed=False) is ReviewVerdict.NEEDS_CHANGES
+    assert _passed_on(OutsideFacts.UNLINKED, passed=True) is ReviewVerdict.NEEDS_CHANGES
