@@ -90,12 +90,18 @@ def _amounts(text: str) -> Iterable[tuple[str, frozenset[Amount]]]:
         yield " ".join(found[0].split()), frozenset((currency, value * by) for value in values)
 
 
+def count_amounts(text: str) -> int:
+    """How many amounts of money ``text`` writes."""
+    return sum(1 for _ in _AMOUNT.finditer(text))
+
+
 def has_amount(text: str) -> bool:
     """Whether ``text`` names an amount of money."""
     return _AMOUNT.search(text) is not None
 
 
-def _shown(text: str) -> frozenset[Amount]:
+def amounts_in(text: str) -> frozenset[Amount]:
+    """Every (currency, value) that the amounts of money in ``text`` can mean."""
     return frozenset(amount for _, ways in _amounts(text) for amount in ways)
 
 
@@ -137,7 +143,7 @@ class SourcePrices:
         """A page ``web.read`` opened: known by the address asked for and the one it ended at."""
         ended = _ADDRESS.search(answer)
         link = ended.group(1) if ended else url
-        self._pages.append(_Seen(frozenset({_key(url), _key(link)}), link, _shown(answer)))
+        self._pages.append(_Seen(frozenset({_key(url), _key(link)}), link, amounts_in(answer)))
 
     def is_open(self, link: str) -> bool:
         """Whether ``link`` is a page this run opened, by the address asked for or the one it ended at."""
@@ -147,7 +153,7 @@ class SourcePrices:
         """Another tool's answer: the amounts in each part of it (up to a blank line) go with its links."""
         for part in _BLANK.split(answer):
             keys = frozenset(_key(link.rstrip(".,;:")) for link in _LINK.findall(part))
-            amounts = _shown(part)
+            amounts = amounts_in(part)
             if keys and amounts:
                 self._excerpts.append(_Seen(keys, "", amounts))
 

@@ -66,6 +66,9 @@ _START = re.compile(
     rf"\b(?:from|was|were|started\s+(?:at|with))\s+(?:only\s+|just\s+|about\s+)?{_AMOUNT}[\d.,]*(?!\s?%\s+(?:in|de)crease)"
     rf"|\d\s*(?:\w+\s+)?(?:to|→|->)\s*{_AMOUNT}"
 )
+_OF_BRIEF = re.compile(
+    r"\((?:the )?project(?:'s)? brief\)", re.IGNORECASE
+)  # the owner's own words: a place too
 # Places whose name in an answer is another word than the tool's own.
 _WORDS = {"findings": "team"}
 # What ``revenue.read`` read. An answer names the service itself; no custom server can have this name.
@@ -133,7 +136,7 @@ def unplaced(body: str, read: Iterable[str], *, facts: str = "") -> int:
         named = by_facts or _names(line, known)
         if _HEADING.search(line):
             under = named
-        placed = under or by_facts
+        placed = under or by_facts or _OF_BRIEF.search(line) is not None
         if not placed and not MARKER.search(line) and re.search(r"\d", _figures(_beside_team(line, known))):
             missing += 1
     return missing
