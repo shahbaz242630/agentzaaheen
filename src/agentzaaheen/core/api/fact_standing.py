@@ -3,6 +3,7 @@
 Two things tell: the project's cards (what was read, and when) and its connections (which keys it
 saved, and how their last read ended). **The connection wins**: a card stays usable for a while after the
 last good read, so one whose connection fails or was stopped since is an old reading (:func:`outdated`).
+Accounts the whole install shares count as connected only where they hold something of it (:class:`Shared`).
 A look at the connections that fails is ``unchecked``, never "not connected"; a service that is connected
 and has not been read is ``waiting``, never fine.
 
@@ -25,7 +26,10 @@ from agentzaaheen.core.sdk.fact_sheet import MAX_SAYS, Fact, FactState, Section,
 OURS = "Agent Zaaheen"  # the source of a fact about our own records
 # read: a card with usable numbers. unread: connected, and its last read failed or is too old. waiting:
 # connected, nothing read yet. stopped: its key can now change things. unchecked: we could not look.
-State = Literal["read", "unread", "waiting", "stopped", "unchecked", "none"]
+# empty: read through an account the whole install shares, which holds nothing of this project.
+State = Literal["read", "unread", "waiting", "stopped", "unchecked", "none", "empty"]
+_OWN = frozenset({"live", "failing", "refused_now_writes"})  # a connection with a key, read or not
+_EMPTY = "shared.empty"  # the status of a link to a shared account that holds nothing of the project
 OLD = timedelta(hours=2)  # as the cards' own rule: a read older than this is not how it stands now
 _SPLIT = re.compile(r"[^a-z0-9]+")
 MAX_NAMED = 3  # services of one kind named when none of them is connected
@@ -35,6 +39,11 @@ _TROUBLE = {
     "unwell": "Its own answer says that something in it is not well.",
     "unsettled": "Its own answer does not say that it is running.",
 }
+_NOTHING_HERE = (
+    "is read through an account this whole app shares, but nothing in it is matched to this project, so "
+    "nobody here watches it there. That is not the same as fine."
+)
+_SURE = frozenset({FactState.KNOWN, FactState.NOT_SET_UP})  # looked at, so there is no reason why not
 _LOOK = "Its own answer shows something that needs a look."
 
 
@@ -60,6 +69,32 @@ class Link:
     status: str
     read_at: datetime | None = None
     read_code: str | None = None
+
+
+@dataclass(frozen=True)
+class Shared:
+    """What an account or key the whole install shares gives one project.
+
+    ``has``: something there belongs to the project, or it cannot be told that nothing does (a read that
+    failed). ``card``: the card it fills for this project, if not on the page; ``None``: no read yet.
+    """
+
+    has: bool
+    card: Card | None = None
+
+
+def with_shared(
+    links: Mapping[str, Link], cards: Sequence[Card], shared: Mapping[str, Shared]
+) -> tuple[dict[str, Link], tuple[Card, ...]]:
+    """The project's connections and cards, with what shared accounts give it. Its own connection wins."""
+    ours = {one for one, link in links.items() if link.status in _OWN}
+    more = {one: found for one, found in shared.items() if one not in ours}
+    shown = {card.id for card in real_cards(cards)}
+    added = [f.card for f in more.values() if f.has and f.card is not None and f.card.id not in shown]
+    return (
+        {**links, **{one: Link("live" if found.has else _EMPTY) for one, found in more.items()}},
+        (*(card for card in cards if card.id not in {one.id for one in added}), *added),
+    )
 
 
 def link_of(status: str, since: datetime, *reads: tuple[datetime | None, str | None]) -> Link:
@@ -121,6 +156,8 @@ def _standing(  # noqa: PLR0911  # one return for each way it can stand
         return Standing(service, "unread", card.last_success_at, why_unread(card))
     if links is None:
         return Standing(service, "unchecked", None, SheetReason.NOT_CHECKED)
+    if link is not None and link.status == _EMPTY:
+        return Standing(service, "empty")
     if link is None or link.status not in {"live", "failing"}:
         return Standing(service, "none")
     if failing:
@@ -221,6 +258,8 @@ def _connected(one: Standing, card: Card | None, now: datetime) -> Fact:
     if one.state == "stopped":
         says = f"{name} is connected, but no longer read: its key can now change things. It needs a new one."
         state = FactState.UNKNOWN if one.at is None else FactState.STALE
+    elif one.state == "empty":
+        says, state = f"{name} {_NOTHING_HERE}", FactState.NOT_SET_UP
     elif one.state == "waiting":
         says, state = f"{name} is connected, and its newest read is not here yet.", FactState.UNKNOWN
     elif one.state == "unread":
@@ -233,9 +272,9 @@ def _connected(one: Standing, card: Card | None, now: datetime) -> Fact:
         state=state,
         says=says,
         source=name,
-        read_at=one.at or (now if state is FactState.KNOWN else None),
-        reason=None if state is FactState.KNOWN else one.code,
-        weight=1 if state is FactState.KNOWN and not wrong else 0,
+        read_at=one.at or (now if state in _SURE else None),
+        reason=None if state in _SURE else one.code,
+        weight=1 if state in _SURE and not wrong else 0,
     )
 
 
@@ -286,6 +325,7 @@ __all__ = [
     "OURS",
     "Link",
     "Service",
+    "Shared",
     "Standing",
     "connected_facts",
     "link_of",
@@ -297,4 +337,5 @@ __all__ = [
     "tone_of",
     "why_outdated",
     "why_unread",
+    "with_shared",
 ]

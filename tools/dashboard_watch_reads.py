@@ -26,11 +26,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from agentzaaheen.core.api.connector_reads import Statuses
+from agentzaaheen.core.api.connector_reads import AtStart, Statuses
+from agentzaaheen.core.api.fact_standing import Shared
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.api.held import HeldRead
-from agentzaaheen.core.api.live import unplaced_text
+from agentzaaheen.core.api.live import heartbeat_card, unplaced_text
 from agentzaaheen.core.metrics import freshness
+from agentzaaheen.core.metrics.freshness import STALE_AFTER_QUICK
 from agentzaaheen.core.notify import REASON_WORDS
 from agentzaaheen.core.policy import RunTools, Target
 from agentzaaheen.core.policy.data_sources import PartlyRead, SourceState, linked
@@ -89,6 +91,7 @@ _BY_STATUS: Mapping[str, str] = {  # a connection of this project with no read h
     f"owner must give a new read-only key. {_UNKNOWN}",
 }
 _UNCHECKED = "whether it is connected could not be checked just now: say so, not that it is not set up."
+HEALTHCHECKS = "healthchecks"  # its connector's id
 NOT_CHECKED = "store.unavailable"  # we could not look at the connections: no outage of the service
 _KINDS = {CERTS_READ: (ExpiryKind.CERT, CERTS_FRESH), DOMAINS_READ: (ExpiryKind.DOMAIN, DOMAINS_FRESH)}
 
@@ -221,8 +224,33 @@ class WatchReads:
         return RunTools(
             runs={name: self._run(name, workspace) for name in MONITORING_TOOLS},
             stands=stands,
-            linked={"Healthchecks": linked(stands[HEALTHCHECKS_READ])},  # the others are no outside service
-        )
+            linked={"Healthchecks": linked(await self._checks_stand(workspace, stands))},
+        )  # the others are no outside service
+
+    async def _checks_stand(self, workspace: WorkspaceRow, stands: Mapping[str, SourceState]) -> SourceState:
+        """How Healthchecks stands here; a shared account with nothing of the project in it does not count."""
+        shared = self.shared(workspace).get(HEALTHCHECKS)
+        if shared is None or shared.has:
+            return stands[HEALTHCHECKS_READ]
+        return _stand(await self._connected(HEALTHCHECKS_READ, workspace, HEALTHCHECKS, self._clock()))
+
+    def shared(self, workspace: WorkspaceRow) -> dict[str, Shared]:
+        """What the Healthchecks account on the start's list holds of this workspace's project."""
+        lists = None if self._watched is None else self._watched(workspace.slug)
+        if lists is None or not (lists.slugs or lists.shares_checks):
+            return {}
+        if not lists.slugs:
+            return {HEALTHCHECKS: Shared(has=False)}
+        report, now = lists.heartbeats, self._clock()
+        if report is None:
+            return {HEALTHCHECKS: Shared(has=True)}
+        mine = tuple(check for check in report.checks if check.slug in lists.slugs)
+        if not mine and not report.unread and now - report.fetched_at <= FRESH:
+            return {HEALTHCHECKS: Shared(has=False)}
+        gone = len(set(lists.slugs)) - len({check.slug for check in mine})
+        own = HeartbeatReport(checks=mine, unread=gone, fetched_at=report.fetched_at)
+        card = heartbeat_card(own, schedule=FRESH / STALE_AFTER_QUICK, now=now)  # old when the tool says so
+        return {HEALTHCHECKS: Shared(has=True, card=card)}
 
     def _run(self, tool: str, workspace: WorkspaceRow) -> ToolRunFn:
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
@@ -252,7 +280,7 @@ class WatchReads:
         if tool == UPTIME_READ:
             return [*self._listed_uptime(lists, now), *await self._connected(tool, workspace, "uptime", now)]
         if tool == HEALTHCHECKS_READ:
-            page = await self._connected(tool, workspace, "healthchecks", now)
+            page = await self._connected(tool, workspace, HEALTHCHECKS, now)
             return [*self._listed_checks(lists, now), *page]
         return self._target(lists, now) if tool == TARGETS_READ else self._dates(tool, lists, now)
 
@@ -340,3 +368,18 @@ class WatchReads:
             f"{standing.checks:,} outside checks; the target of {_percent(standing.target_bp)} is {met}; "
             f"{budget}.{burning}"
         ]
+
+
+def shared_reads(
+    at_start: AtStart, watch: WatchReads
+) -> Callable[[WorkspaceRow], Awaitable[dict[str, Shared]]]:
+    """What a project is read with by no connection of its own, for its fact sheet, by connector.
+
+    ``at_start``: the connectors read with a key or a list given at the start; their cards are on the page.
+    """
+
+    async def of(workspace: WorkspaceRow) -> dict[str, Shared]:
+        started = {connector: Shared(has=True) for connector in await at_start(workspace)}
+        return started | watch.shared(workspace)
+
+    return of

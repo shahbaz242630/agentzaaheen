@@ -152,9 +152,10 @@ class Quote(_Shape):
 
 
 class Earlier(_Shape):
-    """What a number was on an earlier day."""
+    """What a number was in one reading of an earlier day: at that time, never that whole day's number."""
 
     day: date
+    read_at: AwareDatetime | None = None  # none on a sheet from before 2 Jan 2027
     value: str = Field(min_length=1, max_length=MAX_VALUE)
     amount: int | None = None
 

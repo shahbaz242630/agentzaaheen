@@ -11,7 +11,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from agentzaaheen.core.api.fact_sections import health_facts, number_facts, open_facts
-from agentzaaheen.core.api.fact_standing import OURS, Link, Service, connected_facts, standings
+from agentzaaheen.core.api.fact_standing import (
+    OURS,
+    Link,
+    Service,
+    Shared,
+    connected_facts,
+    standings,
+    with_shared,
+)
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.sdk.code_review import OpenPulls
 from agentzaaheen.core.sdk.fact_sheet import (
@@ -31,7 +39,8 @@ class Gathered:
     """What was found out about one project. ``None`` always means: it could not be read.
 
     ``changes`` are made already (:mod:`~agentzaaheen.core.api.fact_changes`). ``pulls``: the open pull
-    requests, a reason code when they could not be read, or ``None`` when no code is connected.
+    requests, a reason code when they could not be read, or ``None`` when no code is connected. ``shared``:
+    what accounts of the whole install give this project, by service. ``before``: sheets made before this.
     """
 
     project: str
@@ -44,6 +53,8 @@ class Gathered:
     pulls: OpenPulls | str | None
     earlier: Sequence[SummaryRow] | None
     waiting: Mapping[str, int | None] = field(default_factory=dict)
+    shared: Mapping[str, Shared] | None = field(default_factory=dict)
+    before: Sequence[FactSheet] = ()
     names_listed: bool | None = True  # whether a list of our customers' names is set up
 
 
@@ -52,11 +63,15 @@ def make_sheet(found: Gathered, holds_customer: Callable[[str], bool]) -> FactSh
     cards = () if found.cards is None else tuple(found.cards)
     # With no cards to look at, nothing may be called "not connected": the connections were not enough.
     links = found.links if found.cards is not None else None
+    if found.shared is None:  # nor when nobody could look what the shared accounts hold of it
+        links = None
+    elif links is not None:
+        links, cards = with_shared(links, cards, found.shared)
     stand = standings(found.services, links, cards, found.now)
     facts = (
         *found.changes,
         *health_facts(cards, stand, found.now, holds_customer),
-        *number_facts(cards, stand, found.earlier, found.day, found.now, holds_customer),
+        *number_facts(cards, stand, found.earlier, found.day, found.now, holds_customer, found.before),
         *connected_facts(stand, cards, found.now),
         *_names_fact(found.names_listed),
         *open_facts(found.pulls, found.waiting, found.now, holds_customer),
