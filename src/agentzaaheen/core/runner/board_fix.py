@@ -44,6 +44,7 @@ from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, marker_
 from agentzaaheen.core.runner.today_facts import BoardFacts
 from agentzaaheen.core.runner.tool_loop import MAX_BODY, unchecked_strong, unlinked
 from agentzaaheen.core.sdk import DataClass, Finding, FindingKind, Severity, get_logger, max_data_class, say
+from agentzaaheen.core.sdk.own_notes import NOTES_HEAD, with_notes
 from agentzaaheen.core.store.chain_reviews import MAX_POINT
 
 MAX_TITLE = 120
@@ -176,7 +177,7 @@ def material(findings: Sequence[Finding]) -> Material:
         lines = finding.body.strip().splitlines()
         while lines and (_NOTE.match(lines[-1].strip()) or not lines[-1].strip()):
             said = lines.pop().strip()
-            if said:
+            if said and said != NOTES_HEAD:
                 notes[said] = None
         texts.append(f"{finding.title}\n{_moved(chr(10).join(lines), places)}")
     read = dict.fromkeys(t for f in findings for e in f.evidence if (t := _tool(e.metric_id)) is not None)
@@ -355,10 +356,7 @@ class OwnVersion:
 
     def _with_notes(self, body: str) -> str:
         """``body`` with what code noted on the agent's answers (what it did not open, what it rests on)."""
-        if not self._made.notes:
-            return body
-        said = "\n\n" + "\n".join(self._made.notes)
-        return body[: max(1, MAX_BODY - len(said))] + said
+        return with_notes(body, [note[1:-1] for note in self._made.notes], MAX_BODY)
 
 
 FIX_CODES: Mapping[str, str] = {k: v for k, v in vars(FixCode).items() if not k.startswith("_")}

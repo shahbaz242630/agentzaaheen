@@ -12,6 +12,8 @@ the answer (audited, in plain words, nothing sent):
    one the file was made for (disconnected, or given another key or folder: it stops there).
 4. **Once, and not too often.** One live publication per result; :data:`DAILY_CAP` a day per workspace.
 5. **The file**, built by code (:mod:`~agentzaaheen.core.policy.publish_file`): refused, never rewritten.
+   Before that, what only an editor needs is left out (source numbers, the list of claims, our own notes:
+   :mod:`~agentzaaheen.core.policy.clean_draft`), and the page says so. What is shown and signed is that file.
 6. **The leak check** with today's customer names, on the whole file; no list, or an empty one nobody
    confirmed, refuses, as for an email.
 7. **GitHub, read fresh:** the repository, whether it is public, its default branch, nothing yet at that path.
@@ -52,6 +54,7 @@ from agentzaaheen.core.llm_gateway import NameSource
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.chain_results import ChainResult
+from agentzaaheen.core.policy.clean_draft import clean
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
 from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
@@ -230,6 +233,7 @@ class Preview:
     names: tuple[str, ...]  # bare names some sites turn into links; not a complete list
     outside_text: bool  # made from outside text, or not known: the page says so plainly
     protection: Protection
+    left_out: tuple[str, ...] = ()  # what of the accepted result is not in the file, in plain words
 
 
 @dataclass(frozen=True)
@@ -272,6 +276,7 @@ class _Ready:
     publisher: PublisherRow
     facts: RepoFacts
     token: SecretStr = field(repr=False)
+    left_out: tuple[str, ...]
 
 
 class Results(Protocol):
@@ -342,7 +347,9 @@ class Publishing:
         await Publishers(self._db.scoped(self._tenant, workspace_id)).seen(
             facts.repo, base=facts.base, public=facts.public, protection=protection, at=now
         )
-        return Preview(ready.plan, ready.title, ready.links, ready.names, ready.outside_text, protection)
+        return Preview(
+            ready.plan, ready.title, ready.links, ready.names, ready.outside_text, protection, ready.left_out
+        )
 
     # ---- approve and publish
 
@@ -431,8 +438,13 @@ class Publishing:
             return _not_now(PublishCode.ALREADY)
         if today >= DAILY_CAP:
             return _not_now(PublishCode.DAILY_CAP)
+        draft = await asyncio.to_thread(clean, parts)  # the same every time, so the digest still holds
         built = await asyncio.to_thread(  # a long text takes a moment: the rest of the page goes on
-            build_file, parts, folder=publisher.folder, day=now.astimezone(UTC).date(), review_id=review_id
+            build_file,
+            draft.parts,
+            folder=publisher.folder,
+            day=now.astimezone(UTC).date(),
+            review_id=review_id,
         )
         if isinstance(built, Refusal):
             return NotNow(built.code.value, built.says)
@@ -449,8 +461,9 @@ class Publishing:
         if shown is not None and (not is_digest(shown) or shown != plan.digest):
             return _not_now(PublishCode.CHANGED)
         return _Ready(
-            plan, built.title, built.links, built.names, result.outside_text, publisher, facts, token
-        )
+            plan, built.title, built.links, built.names, result.outside_text, publisher, facts, token,
+            draft.left_out,
+        )  # fmt: skip
 
     async def _at_github(
         self, workspace_id: UUID, publisher: PublisherRow, path: str

@@ -329,6 +329,18 @@ function FileCard({ file, busy, onPublish, onCancel }: { file: PublishFile; busy
           </>
         )}
       </div>
+      {file.left_out.length > 0 && (
+        <div className="flex flex-col gap-1 text-[13px]">
+          <p id={`${ids}-left`} className="font-medium text-ink">
+            Left out of the file, because it is only for you
+          </p>
+          <ul aria-labelledby={`${ids}-left`} className="flex list-disc flex-col gap-0.5 pl-5 text-body">
+            {file.left_out.map((what) => (
+              <li key={what}>{what}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="flex flex-col gap-1">
         <p id={`${ids}-text`} className="text-[13px] font-medium text-ink">
           The whole file

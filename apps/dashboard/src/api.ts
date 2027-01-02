@@ -583,6 +583,7 @@ export const PublishFile = z.strictObject({
   links: z.array(z.string()), // every https link
   names: z.array(z.string()), // bare names some sites link by themselves: a help, not a complete list
   outside_text: z.boolean(),
+  left_out: z.array(z.string()), // what of the accepted result is not in the file, in the server's own words
   digest: z.string(),
 });
 export type PublishFile = z.infer<typeof PublishFile>;
