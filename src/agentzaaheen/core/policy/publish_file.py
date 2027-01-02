@@ -7,7 +7,8 @@ to make them fit: the only change ever made is ``\r\n`` to ``\n`` and blank line
 
 **One file from a result with several parts.** The first part's title is the page's title (front matter). Its
 text comes first; each further part follows as a section under its own title (``## title``), in order.
-So everything the person accepted is in the file, and nothing else.
+So everything it is handed is in the file, and nothing else: what only an editor needs (source numbers, the
+list of claims, this app's notes) was taken out before (:mod:`~agentzaaheen.core.policy.clean_draft`).
 
 **Code examples are not special.** Markdown engines disagree about what code is, so this never asks: every
 rule holds on every line and in every title, whatever stands around it. A code example with a tag or a brace

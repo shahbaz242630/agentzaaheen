@@ -36,6 +36,7 @@ from agentzaaheen.core.runner.tool_loop import (
     messages_for,
 )
 from agentzaaheen.core.sdk import DataClass
+from agentzaaheen.core.sdk.own_notes import NOTES_HEAD
 from agentzaaheen.core.store import TeamFinding
 from tests.unit.test_agent_quality import RESEARCH
 
@@ -366,7 +367,7 @@ class SalesDoor(TeamDoor):
     async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:
         rows = [
             TeamFinding(
-                datetime(2026, 12, 22, 8, 10, tzinfo=UTC), "analytics", "info", "P3", "open", t, "Up."
+                datetime(2026, 12, 22, 8, 10, tzinfo=UTC), "analytics", "info", "P3", "open", t, "Steady."
             )
             for t in ("Sales and Subscriber Trends", "Welcome email")
         ]
@@ -438,7 +439,8 @@ def test_a_run_fixes_its_source_number_when_told() -> None:
     result, model = run((*OPENED, WRONG, block("- Alpha: $20 [1].\n- Beta: $35 [2].")))
     assert "$35 is not on the page of [1]; source [2] does" in model.told[-1]
     (finding,) = result.findings
-    assert finding.body == "- Alpha: $20 [1].\n- Beta: $35 [2]."
+    day = f"{NOTES_HEAD}\n(The pages it opened for these prices were read on 2026-12-22 (UTC).)"
+    assert finding.body == f"- Alpha: $20 [1].\n- Beta: $35 [2].\n\n{day}"
     assert [e.url for e in finding.evidence if e.url] == [A, B]
 
 

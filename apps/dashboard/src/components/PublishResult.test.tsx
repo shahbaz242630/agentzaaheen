@@ -114,6 +114,25 @@ describe("publishing an accepted result", () => {
     ]);
   });
 
+  it("says what of the accepted result is not in the file, and nothing when it is all there", async () => {
+    show(PAGE, result(), { [`${RESULT}/preview`]: [ready({ left_out: ["The source numbers in the text, such as [1]."] })] });
+    await openPreview();
+    const left = await screen.findByRole("list", { name: "Left out of the file, because it is only for you" });
+    expect(left).toHaveTextContent("The source numbers in the text, such as [1].");
+    cleanup();
+    show(PAGE, result(), { [`${RESULT}/preview`]: [ready()] });
+    await openPreview();
+    expect(await screen.findByRole("region", { name: "The whole file" })).toBeInTheDocument();
+    expect(screen.queryByText(/Left out of the file/)).toBeNull();
+  });
+
+  it("shows the source numbers that are still in the file", async () => {
+    show(PAGE, result(), { [`${RESULT}/preview`]: [ready({ still_in: ["According to [1], a list"] })] });
+    await openPreview();
+    const still = await screen.findByRole("list", { name: "Source numbers still in the file: check if they belong there" });
+    expect(still).toHaveTextContent("According to [1], a list");
+  });
+
   it("warns plainly about outside text, an unprotected branch, and one it could not check", async () => {
     show(PAGE, result({ untrusted: null }), {
       [`${RESULT}/preview`]: [ready({ outside_text: true, public: false, protection: "none", links: [] })],

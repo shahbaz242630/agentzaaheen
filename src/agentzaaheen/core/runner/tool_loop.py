@@ -93,8 +93,21 @@ Rules held in code, not by asking nicely:
 - **Say where a number came from.** With several places read, a line with figures names its place, and a
   change gives the number it started from (:mod:`~agentzaaheen.core.runner.number_sources`). An answer
   that leaves either out is asked once to add it; if it still does, the finding says so.
+- **Pass on only what rests on something, and say who found it.** A summary of the team's findings that tells
+  an unproven one as fact, or leaves out the finder, is asked once to put the named lines right; an unproven
+  one that stays is noted on the finding, and bare lists of names go
+  (:mod:`~agentzaaheen.core.runner.passed_on`).
+- **One website is one voice.** "Experts recommend" or "many families" where every source is one website, or a
+  text for readers that never names its only one, is asked once to say whose advice it is
+  (:mod:`~agentzaaheen.core.runner.one_voice`); if it still does, the finding says so.
+- **Notes are no part of the text.** Code's notes stand last, under a line that says what they are
+  (:mod:`~agentzaaheen.core.sdk.own_notes`).
 - **Say which days the numbers cover.** A tool asked for 7 or 30 days that has fewer says so in a fixed
   line, and code notes it on the finding (:mod:`~agentzaaheen.core.sdk.day_cover`): never left to the model.
+- **Words its readings can carry.** "Stable" over one count, a rise without its two numbers, a number the
+  tool called unknown and the answer does not (:mod:`~agentzaaheen.core.runner.number_words`); "verified" over
+  a page nobody opened, "one source" with no name (:mod:`~agentzaaheen.core.runner.page_words`): asked once,
+  in one message, also when no calls are left, as it needs none.
 - **Look before you say.** A scheduled run, or one done again, that answers without using any of its tools is
   sent back once; so is an answer that names one of its tools as read when it did not call it. If it still
   does, code says so on the finding (30 Dec 2026: Monitoring wrote "all operational" and read nothing).
@@ -103,11 +116,20 @@ Rules held in code, not by asking nicely:
 - **Calls left are calls to use.** An answer that leaves work out, or says that its calls were used up when
   they were not, is asked once to go on (:mod:`~agentzaaheen.core.runner.left_out`). A limit that was not
   reached is noted on the finding.
+- **Judge only what was opened, and say where.** A review that judges a pull request the run did not open, or
+  tells a problem with no line of the change, is asked once to put it right; the line of quoted code and the
+  changes left unread are added by code (:mod:`~agentzaaheen.core.runner.change_review`).
+- **A slip of form loses nothing.** Quoted code inside an answer, findings in blocks of their own, a heading
+  with no text and a tool's name as the source are read as meant
+  (:mod:`~agentzaaheen.core.runner.answer_form`).
 - **What a tool gave is kept.** The answer's figures that stand in a tool's own answer go with the finding
   (:mod:`~agentzaaheen.core.policy.read_figures`), so the Board does not take a newer number
   for a made-up one.
 - **Work sent back is never declined.** The agent did the same task before: one that declines is told so
   once; a second time the run fails (:data:`DECLINED_AGAIN`), so nobody reads it as finished.
+- **The answer it has is never lost to time.** Questions that only add something are at most
+  :data:`MAX_ADDS` a run, none comes late in it, and a model that fails or is slow after one ends the run
+  with the answer it gave before.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -152,11 +174,13 @@ and its answers are at least as private as what it was handed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from time import monotonic
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -174,7 +198,15 @@ from agentzaaheen.core.policy.read_figures import (
     team_marks,
     unseen_marks,
 )
-from agentzaaheen.core.runner import number_sources
+from agentzaaheen.core.runner import (
+    answer_form,
+    change_review,
+    number_sources,
+    number_words,
+    one_voice,
+    page_words,
+    passed_on,
+)
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
@@ -188,6 +220,7 @@ from agentzaaheen.core.runner.shape import (
 )
 from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, hint, marker_numbers
 from agentzaaheen.core.runner.today_facts import Collected, facts_day, facts_section
+from agentzaaheen.core.runner.unsourced import unsourced
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
@@ -203,6 +236,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.age import age_text
 from agentzaaheen.core.sdk.day_cover import DayCover, covers_in, notes_for
+from agentzaaheen.core.sdk.own_notes import split_notes, with_notes
 from agentzaaheen.core.store import (
     MAX_MESSAGE_CHARS,
     SECRETARY,
@@ -253,7 +287,6 @@ def call_target(spec: ToolSpec, args: Mapping[str, object]) -> tuple[Target | No
     return Target(kind=kind, ref=ref), rest
 
 
-_BLOCK = re.compile(r"```[ \t]*(tool|answer)[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _URL = re.compile(r"https://[^\s<>\"'`)\]]+")
 _NAME = re.compile(r"^\s*name\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 _ARGS = re.compile(r"^\s*args\s*[:=]\s*(.*)\Z", re.IGNORECASE | re.MULTILINE | re.DOTALL)
@@ -309,8 +342,13 @@ _NO_ACCESS = re.compile(
     rf"\b{_LACKS}\b[^.;!?\n]{{0,60}}\b{_ACCESS}\b|\b{_ACCESS}\b[^.;!?\n]{{0,40}}\b{_LACKS}\b", re.IGNORECASE
 )
 NO_FAILURES: Mapping[str, str] = MappingProxyType({})
-# Reasons an answer is sent back for that find no fault in what it says: it is to add something.
-ONLY_ADDS = frozenset({"left_out", "numbers"})
+WORDS = "words"  # sent back for how it words its numbers and sources
+# Reasons an answer is sent back for that find no fault in what it says: it is to add something
+# (or, for "passed_on", a fault that code notes on the finding when it stays).
+ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", "one_voice", "change", WORDS})
+MAX_ADDS = 2  # such questions in one run: each costs a slow model a minute or more
+ASK_UNTIL = 0.6  # of the run's time: an answer that comes later is taken as it is
+ANSWER_BY = 0.95  # of the run's time: then the answer it has is taken, before the run is stopped with none
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -411,10 +449,6 @@ _UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spac
 # A link written in the text: markdown "[words](link)" keeps its words; a bare link goes.
 _MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?:https?://|www\.)[^)\s]*\s*\)", re.IGNORECASE)
 _BARE_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"'`)\]]+", re.IGNORECASE)
-_POINT = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+\S", re.MULTILINE)  # a bullet or numbered line
-_FROM_BRIEF = re.compile(  # "[Project Brief]", ": project brief"
-    r"[\[(](?:the )?(?:project(?:'s)? )?brief[\])]|: (?:the )?project(?:'s)? brief\W*$", re.IGNORECASE
-)
 _STRONG = re.compile(r"\bstrong\b", re.IGNORECASE)  # a rating, as in "Strong: two sources"
 _KIND = re.compile(r"^[ \t]*kind[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _SEVERITY = re.compile(r"^[ \t]*severity[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
@@ -571,14 +605,9 @@ def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tu
         return "[" + ", ".join(str(renumber[n]) for n in dict.fromkeys(marker_numbers(found))) + "]"
 
     notes: list[str] = []
-    points = _POINT.findall(body)
-    bare = [
-        line
-        for line in body.splitlines()
-        if _POINT.match(line) and not MARKER.search(line) and not _FROM_BRIEF.search(line)
-    ]
-    if points and bare:
-        notes.append(f"{len(bare)} of {len(points)} points name no source.")
+    bare, points = unsourced(body)
+    if bare:
+        notes.append(f"{bare} of {points} points name no source.")
     left_out = len(sources) - len(used)
     if left_out:
         notes.append(f"{left_out} listed link(s) that no claim cites were left out.")
@@ -630,6 +659,10 @@ def open_first(links: Sequence[str]) -> str:
     )
 
 
+WORD_AGAIN = (
+    "Give the whole answer again with this put right and everything else kept. Use only what your tools "
+    "showed you."
+)
 TEAM_FIRST = (
     f"The task asks what the team found, and you have not looked. Call {FINDINGS_READ} now (its args take "
     'the days to look back, like {"days": 30}), then give the whole answer again with what the team found, '
@@ -750,8 +783,14 @@ class StepShape:
         prices: SourcePrices | None = None,
         price_asked: bool = False,
         cannot_run: Sequence[str] = (),
+        read: Sequence[str] = (),
     ) -> None:
-        """``cannot_run``: its card's tools with nothing behind them in this run; asked for, it is told so."""
+        """``cannot_run``: its card's tools with nothing behind them in this run; asked for, it is told so.
+
+        ``read``: the tools that answered so far; they have no link, so a sources line may just name them.
+        """
+        self._read = read
+        self._refused: list[str] = []  # this step's refused texts: the best of them, if the last try fails
         self._tools = tools
         self._cannot_run = frozenset(cannot_run)
         self._seen = seen
@@ -773,21 +812,43 @@ class StepShape:
         """The step, checked by code; a :class:`ShapeRefusal` says what was wrong.
 
         An answer sent back only for a price's source number is kept, with its note, when the last try
-        is refused too: that check never costs a run its answer.
+        is refused too: that check never costs a run its answer. Nor does any other slip of form that the
+        last try may have: an earlier answer that passes as the last one would is used (the newest first).
         """
         self._tries += 1
         try:
             return self._checked(answer)
         except ShapeRefusal:
-            if self._kept is None or self._tries <= MAX_RETRIES:
+            if self._tries <= MAX_RETRIES:
+                self._refused.append(answer)
                 raise
-            return self._kept
+            earlier = self._kept or self._earlier()
+            if earlier is None:
+                raise
+            return earlier
+
+    def _earlier(self) -> Answer | None:
+        """The newest refused answer of this step that passes by the rules of the last try, if any.
+
+        A price's source number is then a note, as nothing can be asked any more.
+        """
+        asked, self.asked_for_source = self.asked_for_source, True
+        found = None
+        for text in reversed(self._refused):
+            try:
+                found = self._checked(text)
+            except ShapeRefusal:
+                continue
+            if isinstance(found, Answer):
+                break
+        self.asked_for_source = asked
+        return found if isinstance(found, Answer) else None
 
     def _checked(self, answer: str) -> Call | Answer:
-        blocks = _BLOCK.findall(answer)
-        if len(blocks) != 1:
+        step = answer_form.step_of(answer)
+        if step is None:
             raise ShapeRefusal("loop.one_block", "write exactly one ```tool block or one ```answer block.")
-        kind, body = blocks[0][0].lower(), blocks[0][1]
+        kind, body = step
         return self._call(body) if kind == "tool" else self._answer(body)
 
     def _call(self, body: str) -> Call:
@@ -836,7 +897,7 @@ class StepShape:
         if declined is not None and declined.group(1).strip().lower() not in _NOT_DECLINED:
             return self._declined(body, declined.group(1))
         self._page_opened_first()  # before the form: a try spent on a form it must rewrite anyway is lost
-        parts = answer_parts(body)
+        parts = answer_form.with_headings(answer_parts(body))
         if len(parts) > MAX_ANSWERS:
             raise ShapeRefusal(
                 "loop.many_findings",
@@ -880,7 +941,9 @@ class StepShape:
         listed = found.group(1) if found else ""
         links = [self._as_shown(u.rstrip(".,;:")) for u in _URL.findall(listed)]
         sources = tuple(dict.fromkeys(links))
-        if not sources and listed.strip().lower() not in {"none", ""}:
+        tools_named = not sources and answer_form.named_tools(listed, self._read, self._seen)
+        wordy = not sources and not tools_named and not answer_form.no_sources(listed)
+        if wordy and self._tries <= MAX_RETRIES:  # on the last try the line goes, not the whole answer
             raise ShapeRefusal(
                 "loop.bad_sources",
                 f"list sources as https links separated by commas, or 'none'.{self._links_shown()}",
@@ -902,7 +965,8 @@ class StepShape:
         for start, end in sorted(cut, reverse=True):
             text = text[:start] + text[end:]
         text, removed = unlinked(text)  # a link counts only on the sources line
-        text = text.strip()
+        # An answer done again may copy our own notes from the last one: code writes them anew.
+        text, whole_code = answer_form.hold_code(answer_form.tidy(split_notes(text.strip())[0]))
         if not text:
             raise ShapeRefusal("loop.empty", "write the answer itself after the title and sources lines.")
         if len(sources) > MAX_SOURCES:
@@ -912,7 +976,7 @@ class StepShape:
         # 18 Dec: agents whose tools give numbers, not links, kept writing [1] after "sources: none").
         # When links were shown, a stray number is still sent back, so the model lists the real link.
         unlinked_marks = 0
-        if not sources and not _URL.search(self._seen):
+        if not sources and (tools_named or not _URL.search(self._seen)):
             text, unlinked_marks = _UNMARK.subn("", text)
         points_at = source_numbers(listed, links, text)
         text, astray = without_stray(text, points_at)
@@ -930,6 +994,7 @@ class StepShape:
             lambda m: f"[{', '.join(str(sources.index(points_at[n]) + 1) for n in marker_numbers(m))}]", text
         )
         body, kept, notes = cited(text[:MAX_BODY], sources)
+        body, notes = whole_code(body), (*notes, *((answer_form.SOURCES_WORDS,) if wordy else ()))
         if wrong:
             named = ", ".join(w.said for w in wrong)
             notes = (*notes, f"The source number may be wrong for {named}: another page opened shows it.")
@@ -1429,6 +1494,32 @@ def _kept_or_failed(kept: Answer | None) -> Answer:
     return kept
 
 
+def _roles_in(shown: Mapping[str, str]) -> set[str]:
+    """The agents whose findings ``findings.read`` showed: a line that ends with one says who found it."""
+    return {role for _, role, _ in _TEAM_LINE.findall(shown.get(FINDINGS_READ, ""))}
+
+
+def _tidied(answer: Answer, shown: Mapping[str, str]) -> Answer:
+    """``answer`` without lines that claim nothing, when it passes on what the team found."""
+    first, *more = (replace(a, body=passed_on.tidy(a.title, a.body, shown)) for a in answer.findings)
+    return replace(answer, body=first.body, more=tuple(replace(a, more=()) for a in more))
+
+
+def _named(answer: Answer, shown: Mapping[str, str]) -> Answer:
+    """``answer`` with each place written as a tool's name given the service's own."""
+    first, *more = (replace(a, body=number_words.named(a.body, shown)) for a in answer.findings)
+    return replace(first, more=tuple(more))
+
+
+def _told(answers: Sequence[Answer]) -> list[change_review.Told]:
+    """Each finding as the checks of a code review read it."""
+    grave = {FindingKind.RISK, FindingKind.INCIDENT}
+    return [
+        change_review.Told(a.title, a.body, serious=a.kind in grave or a.severity is not Severity.P3)
+        for a in answers
+    ]
+
+
 def _as_written(answer: Answer) -> str:
     """A checked answer back in the shape it was written in, for the talk."""
     parts = [
@@ -1519,9 +1610,11 @@ class ToolLoopWork:
         kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
         # What ``kept`` had read, when it was only asked to add to it; none: it was sent back as unchecked.
         whole: tuple[list[str], dict[str, str]] | None = None
+        had: tuple[list[str], dict[str, str]] = ([], {})  # what ``kept`` had read when it was written
         about: list[str] = []  # the team's findings about the task that findings.read showed
         team_ids: list[UUID] = []  # the findings of the team that it was shown
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
+        began = monotonic()
         while True:
             shape = StepShape(
                 specs,
@@ -1534,21 +1627,28 @@ class ToolLoopWork:
                 prices=prices,
                 price_asked=price_asked,
                 cannot_run=ticket.door.cannot_run,
+                read=read,
             )
+            ended = False
+            last = began + self.budget.seconds * ANSWER_BY - monotonic()
             try:
-                step = await _asked(ticket.model, talk, shape)
-            except AgentFailedError:
+                async with asyncio.timeout(None if kept is None else max(last, 0.0)):
+                    step = await _asked(ticket.model, talk, shape)
+            except (AgentFailedError, TimeoutError):
                 if kept is None:
                     raise
-                step = kept  # asking for more never costs a run the answer it had
+                step, ended = kept, True  # asking for more never costs a run the answer it had
+                read, shown = had  # and it rests on no more than it had read
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
+                step = _tidied(_named(step, shown), shown)
                 if step.declined and kept is not None and whole is not None and not kept.declined:
                     step = kept  # asked to add to a checked answer, it gave up: that answer stands ...
                     read, shown = whole  # ... on what it had read when it wrote it
                 own = step.declined and self.untrusted_input  # sent back to it: never right to decline
                 before = frozenset(asked)
+                late = ended or monotonic() - began > self.budget.seconds * ASK_UNTIL
                 more = (
                     self._ask_more(
                         step,
@@ -1559,16 +1659,25 @@ class ToolLoopWork:
                         about=about,
                         called=called,
                         tries=tries,
+                        shown=shown,
                         given_facts=facts_day(ticket.facts),
                     )
-                    if own or tries < MAX_CALLS
+                    if own or (tries < MAX_CALLS and not late)
                     else ""
                 )
-                step = _kept_or_failed(kept) if own and not more else step
+                room = len(asked & ONLY_ADDS) < MAX_ADDS and not late
+                # It needs no call, so it is also asked at the last.
+                if room and not more and not step.declined and WORDS not in asked:
+                    more = self._words(step, specs, read, prices, covers=covers, shown=shown)
+                    asked |= {WORDS} if more else set()
+                if own and not more:
+                    step = _kept_or_failed(kept)
+                    read, shown = had
                 if more:
                     if not own:
                         kept = step
-                        whole = (list(read), dict(shown)) if asked - before <= ONLY_ADDS else None
+                        had = (list(read), dict(shown))
+                        whole = had if asked - before <= ONLY_ADDS else None
                     talk += [
                         {"role": "assistant", "content": _as_written(step)},
                         {"role": "user", "content": more},
@@ -1591,7 +1700,9 @@ class ToolLoopWork:
             if said.allowed and said.proposal_id is None and not said.nothing_read:
                 seen += "\n" + said.text
                 read.append(step.tool)
-                shown[step.tool] = f"{shown.get(step.tool, '')}\n{said.text}"
+                shown[step.tool] = (
+                    f"{shown.get(step.tool, '')}\n{change_review.called(step.tool, step.args, said.text)}"
+                )
                 if "since" in step.args and not step.tool.startswith(CUSTOM_TOOLS):
                     covers += covers_in(said.text)
                 if step.tool == FINDINGS_READ:
@@ -1622,6 +1733,7 @@ class ToolLoopWork:
         about: Sequence[str],
         called: Sequence[str],
         tries: int,
+        shown: Mapping[str, str],
         given_facts: str = "",
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
@@ -1631,22 +1743,48 @@ class ToolLoopWork:
         idle = bool(tools) and not called and (self.only_new or self.untrusted_input) and not self._unable()
         uncalled = named_uncalled(said, tools, called)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
-        numbers = number_sources.faults([a.body for a in step.findings], read, facts=given_facts)
+        bodies = [passed_on.as_team(a.body, shown) for a in step.findings]
+        numbers = number_sources.faults(bodies, read, facts=given_facts)
+        passed = passed_on.faults([(a.title, a.body) for a in step.findings], read, shown)
+        web = step.findings if WEB_READ in read else ()
         reasons = (
             ("look", look_first(tuple(tools), facts=bool(given_facts)) if idle else ""),
             ("uncalled", not_called(uncalled) if uncalled else ""),
             (FINDINGS_READ, TEAM_FIRST if self._team_left_out(tools, read) else ""),
-            (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
+            (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read, shown) else ""),
             ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
             (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
-            ("left_out", go_on(said, tries, MAX_CALLS) if called else ""),
+            ("left_out", go_on(said, tries, MAX_CALLS) if called and "change" not in asked else ""),
+            ("passed_on", passed_on.ask(passed)),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
+            ("one_voice", one_voice.ask(web, self.task, brief=bool(brief_text(self.brief)))),
+            ("change", change_review.ask(_told(step.findings), self._changes(shown))),
         )
+        full = len(asked & ONLY_ADDS) >= MAX_ADDS
         for name, words in reasons:
-            if words and name not in asked:
+            if words and name not in asked and not (full and name in ONLY_ADDS):
                 asked.add(name)
                 return words
         return ""
+
+    def _words(  # noqa: PLR0913  # the answer, and what the run has seen
+        self,
+        step: Answer,
+        tools: Mapping[str, ToolSpec],
+        read: Sequence[str],
+        prices: SourcePrices,
+        *,
+        covers: Sequence[DayCover],
+        shown: Mapping[str, str],
+    ) -> str:
+        """What to word again about its numbers and its sources, in one message; or ""."""
+        said = number_words.asks(
+            [a.body for a in step.findings],
+            task=self.task, tools=tools, read=read, shown=shown, covers=covers,
+        )  # fmt: skip
+        if researches(tools):
+            said += page_words.asks([(a.body, a.sources) for a in step.findings], prices.is_open)
+        return " ".join((*said, WORD_AGAIN)) if said else ""
 
     def _decline_refused(
         self, step: Answer, tools: Mapping[str, ToolSpec], asked: set[str], *, calls_left: bool
@@ -1667,6 +1805,11 @@ class ToolLoopWork:
         asked.add(why)
         return words
 
+    def _changes(self, shown: Mapping[str, str]) -> change_review.Changes:
+        """The proposed changes it opened; none for a chain's step, which may pass on the step before it."""
+        passes_on = self.handed is not None and self.handed.step
+        return change_review.Changes() if passes_on else change_review.changes_in(shown)
+
     def _unable(self) -> bool:
         """Whether code knows that not one of its tools has anything to answer from in its project."""
         return self.sources is not None and self.sources.unable
@@ -1675,12 +1818,15 @@ class ToolLoopWork:
         """Whether the task asks what the team found and the run, which could look, did not."""
         return FINDINGS_READ in tools and FINDINGS_READ not in read and bool(_ASKS_TEAM.search(self.task))
 
-    def _team_untold(self, answers: Sequence[Answer], read: Sequence[str]) -> bool:
+    def _team_untold(self, answers: Sequence[Answer], read: Sequence[str], shown: Mapping[str, str]) -> bool:
         """Whether the task asks what the team found and the run looked, but no finding says a word of it."""
         return (
             FINDINGS_READ in read
             and bool(_ASKS_TEAM.search(self.task))
             and not any(_TELLS_TEAM.search(a.body) for a in answers)
+            and not any(
+                f"({role}{end}" in a.body for a in answers for role in _roles_in(shown) for end in ",)"
+            )
         )
 
     def _team_denied(self, answers: Sequence[Answer], about: Sequence[str]) -> bool:
@@ -1733,7 +1879,7 @@ class ToolLoopWork:
             )
             if self._team_left_out(tools, read) and not any(_TEAM.search(a.body) for a in answers):
                 answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_LEFT_OUT)), *answers[1:])
-        if not step.declined and self._team_untold(answers, read):
+        if not step.declined and self._team_untold(answers, read, shown or {}):
             answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_UNTOLD)), *answers[1:])
         if not step.declined and self._team_denied(answers, about):
             answers = (replace(answers[0], notes=(*answers[0].notes, team_has_note(about))), *answers[1:])
@@ -1743,7 +1889,12 @@ class ToolLoopWork:
                     a,
                     notes=(
                         *a.notes,
-                        *number_sources.notes(number_sources.faults([a.body], read, facts=given_facts)),
+                        *number_sources.notes(
+                            number_sources.faults(
+                                [passed_on.as_team(a.body, shown or {})], read, facts=given_facts
+                            )
+                        ),
+                        *passed_on.notes(passed_on.faults([(a.title, a.body)], read, shown or {})),
                     ),
                 )
                 for a in answers
@@ -1765,6 +1916,25 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, note)) if (note := limit_note(a.body, tries, MAX_CALLS)) else a
                 for a in answers
+            )
+            day = ticket.started_at.date()
+            answers = tuple(
+                replace(
+                    a,
+                    notes=(
+                        *a.notes,
+                        *number_words.notes(a.body, tools, read, covers),
+                        *page_words.label_note(a.body, a.sources, prices.is_open),
+                        *page_words.day_note(a.body, a.sources, prices.is_open, day),
+                    ),
+                )
+                for a in answers
+            )
+            if WEB_READ in read:
+                answers = tuple(replace(a, notes=(*a.notes, *one_voice.notes(a, self.task))) for a in answers)
+            reviewed = change_review.notes(_told(answers), self._changes(shown or {}))
+            answers = tuple(
+                replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, reviewed, strict=True)
             )
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
             answers = tuple(
@@ -1833,9 +2003,7 @@ class ToolLoopWork:
             if given and not tools:
                 rests = f"no tool's answer, only on the facts code collected on {given}"
             notes.append(f"This answer rests on {rests}.")
-        if notes:
-            said = "\n\n" + "\n".join(f"({note})" for note in notes)
-            body = body[: MAX_BODY - len(said)] + said  # the notes are never the part cut
+        body = with_notes(body, notes, MAX_BODY)  # the notes are never the part cut
         return FindingDraft(
             kind=answer.kind,
             severity=answer.severity,

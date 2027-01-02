@@ -30,6 +30,7 @@ from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, So
 from agentzaaheen.core.sdk.code_review import (
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
+    MAX_PATCHES_CHARS,
     CheckResult,
     OpenPull,
     OpenPulls,
@@ -264,6 +265,45 @@ def test_a_pull_request_is_handed_over_with_each_files_change_and_what_was_left_
     assert "Changed files: 4 (all listed)" in text
 
 
+def test_a_changed_line_has_its_number_and_the_tests_among_the_files_are_named() -> None:
+    patch = "@@ -10,2 +10,3 @@\n def pay():\n+    log(token)\n     send()"
+    files = (
+        ChangedFile(path="src/pay.py", change="modified", additions=1, deletions=0, patch=patch),
+        ChangedFile(
+            path="tests/test_pay.py", change="added", additions=1, deletions=0, patch="@@ -0,0 +1 @@\n+x"
+        ),
+    )
+    text = pull_request_text("Eva", _pr(files=files, changed_files=2))
+    assert "\n10  def pay():\n11 +    log(token)\n12      send()\n" in text
+    assert "Test files among the changed files: tests/test_pay.py\n" in text
+    assert "its line number in the new file" in text
+    assert "Test files among the changed files: none" in pull_request_text("Eva", _pr(files=files[:1]))
+
+
+def test_the_line_numbers_stay_inside_the_reading_limit() -> None:
+    patch = ("@@ -0,0 +1,2990 @@\n" + "+\n" * 2_990)[:MAX_PATCH_CHARS]
+    files = tuple(
+        ChangedFile(path=f"src/a{n}.py", change="added", additions=2_990, deletions=0, patch=patch)
+        for n in range(4)
+    )
+    text = pull_request_text("Eva", _pr(files=files))
+    assert len(text) < 4 * MAX_PATCH_CHARS + 2_000
+    assert text.count("[this change was cut") == 4
+
+
+def test_many_short_lines_in_many_files_stay_inside_the_whole_limit() -> None:
+    patch = "@@ -0,0 +1,1100 @@\n" + "+\n" * 1_100
+    files = tuple(
+        ChangedFile(path=f"src/a{n}.py", change="added", additions=1_100, deletions=0, patch=patch)
+        for n in range(10)
+    )
+    text = pull_request_text("Eva", _pr(files=files, changed_files=10))
+    assert len(text) < MAX_PATCHES_CHARS + 2_500
+    assert (
+        'src/a9.py (added, +1100 -0): not shown (the reading limit was reached); read it with {"path"' in text
+    )
+
+
 def test_a_cut_description_and_more_files_than_listed_are_said() -> None:
     text = pull_request_text("Eva", _pr(body="", body_cut=True, changed_files=80))
     assert "Description (cut short):\n(none)" in text
@@ -379,14 +419,15 @@ def test_the_daily_numbers_come_oldest_first_with_the_days_that_have_none() -> N
     lines = text.splitlines()
     assert lines[0] == (
         "Project: Eva, Paddle totals as each daily summary kept them, 2026-12-15 to 2026-12-21 "
-        "(oldest first; totals only):"
+        "(oldest first; totals only; "
+        "one reading a day, at the time shown, never the whole day's number):"
     )
     assert lines[1:] == [
-        "2026-12-15: MRR: USD 4000.00 | Active subscribers: 40",
+        "2026-12-15 at 05:00 UTC: MRR: USD 4000.00 | Active subscribers: 40",
         "2026-12-18: that day's summary can no longer be read",
         "2026-12-19: could not be read (source.auth)",
         "2026-12-20: no real numbers that day",
-        "2026-12-21: MRR: USD 5000.00 | Active subscribers: 50",
+        "2026-12-21 at 05:00 UTC: MRR: USD 5000.00 | Active subscribers: 50",
         "Days with numbers: 2 of the 7 days asked for (Paddle, 2026-12-15 to 2026-12-21), "
         "the first 2026-12-15 and the last 2026-12-21.",
         "Change from 2026-12-15 to 2026-12-21, worked out for you:",

@@ -26,6 +26,7 @@ from agentzaaheen.core.runner.board_fix import (
 )
 from agentzaaheen.core.runner.tool_loop import MAX_BODY
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust, explain
+from agentzaaheen.core.sdk.own_notes import NOTES_HEAD
 from agentzaaheen.core.store.chain_reviews import KEPT_POINT, MAX_POINT, MAX_POINTS
 from tests.unit.test_log_door_lines import lines
 
@@ -78,7 +79,7 @@ def test_a_good_version_is_kept_with_the_agents_own_caveats() -> None:
     writer = Writer(written())
     made = version(writer, found("Water early. Use 3 cans.\n\n(This answer cites no source.)"))
     assert (made.title, made.refused, made.model, made.cost_micro) == ("Garden post", None, MODEL, 5_000)
-    assert made.body == "Water early, with 3 cans.\n\n(This answer cites no source.)"
+    assert made.body == f"Water early, with 3 cans.\n\n{NOTES_HEAD}\n(This answer cites no source.)"
     assert len(writer.asked) == 1
 
 

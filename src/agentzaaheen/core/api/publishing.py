@@ -136,6 +136,8 @@ class FileOut(_View):
     links: tuple[str, ...]
     names: tuple[str, ...]  # bare names some sites turn into links: a help, not a complete list
     outside_text: bool  # made from outside text, or not known
+    left_out: tuple[str, ...]  # what of the accepted result is not in the file, in plain words
+    still_in: tuple[str, ...]  # source numbers still in the file, each with the words around it
     digest: str
 
 
@@ -355,6 +357,8 @@ def _file_out(found: Preview) -> FileOut:
         links=found.links,
         names=found.names,
         outside_text=found.outside_text,
+        left_out=found.left_out,
+        still_in=found.still_in,
         digest=plan.digest,
     )
 

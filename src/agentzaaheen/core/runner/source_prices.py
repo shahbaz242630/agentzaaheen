@@ -90,6 +90,11 @@ def _amounts(text: str) -> Iterable[tuple[str, frozenset[Amount]]]:
         yield " ".join(found[0].split()), frozenset((currency, value * by) for value in values)
 
 
+def has_amount(text: str) -> bool:
+    """Whether ``text`` names an amount of money."""
+    return _AMOUNT.search(text) is not None
+
+
 def _shown(text: str) -> frozenset[Amount]:
     return frozenset(amount for _, ways in _amounts(text) for amount in ways)
 

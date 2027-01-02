@@ -43,7 +43,7 @@ _NOT_FIGURES = re.compile(
 )
 _TIME = r"\d{1,2}:\d{2}(?=(?::\d{2}(?:\.\d+)?)?Z?(?![\w:]))"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,]|\.\d)|\d+(?:\.\d+)*"
-_TOKEN = re.compile(rf"(?<![\w.:])(?<!\w-)(?:{_TIME}|(?:{_NUMBER})(?![\w:])\s?%?)")
+_TOKEN = re.compile(rf"(?<![\w.:])(?<!\w-)(?:{_TIME}|(?:{_NUMBER})(?!\w|:\d|\.\d)\s?%?)")
 _SPACED = re.compile(
     r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,5}(?![ \u00a0\u202f]?[\d.,]{0,20}\d)"
 )  # 1 200

@@ -26,6 +26,7 @@ from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.llm_gateway import FixedNames, KnownNames
 from agentzaaheen.core.policy import Ledger, Principal, Role
 from agentzaaheen.core.policy.chain_results import ChainResult, ChainResults
+from agentzaaheen.core.policy.clean_draft import CLAIMS_OUT, MARKS_OUT, NOTES_OUT
 from agentzaaheen.core.policy.publisher import (
     PUBLISHER_SAYS,
     PublisherCode,
@@ -36,6 +37,7 @@ from agentzaaheen.core.policy.publisher import (
 )
 from agentzaaheen.core.policy.publishing import SAYS, NotNow, Preview, PublishCode, Publishing
 from agentzaaheen.core.sdk import DataClass, Finding
+from agentzaaheen.core.sdk.own_notes import with_notes
 from agentzaaheen.core.sdk.publish import (
     CONNECTOR,
     FilePlan,
@@ -457,6 +459,29 @@ def test_an_accepted_result_becomes_one_pull_request_with_exactly_the_file_shown
         assert not any(word in str(entries) for word in ("Garden", "garden", "Water early", REPO, FOLDER))
         # Once: the same result again is refused.
         assert await w.why_not(review) == "publish.already_published"
+
+    scenario(test_db, tmp_path, use)
+
+
+def test_what_only_an_editor_needs_is_left_out_before_it_is_shown_and_signed(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    async def use(w: World) -> None:
+        text = "Water early [1]. See [1] too.\n\nClaims and sources:\n- Early water lasts [1]."
+        body = with_notes(text, ["A note."], 1_000)
+        review = await w.result(ARTICLE.model_copy(update={"body": body}))
+        shown = await w.shown(review)
+        assert (
+            shown.plan.text
+            == '---\ntitle: "Garden tips"\ndate: 2026-12-23\n---\n\nWater early. See [1] too.\n'
+        )
+        assert shown.left_out[0].startswith(MARKS_OUT)
+        assert shown.left_out[1:] == (CLAIMS_OUT, NOTES_OUT)
+        assert shown.still_in == ("Water early. See [1] too.",)
+        done = await w.publishing.publish(SHOP, review, shown.plan.digest, SIGNED, principal=ADMIN)
+        assert done.code == "publish.opened"
+        [row] = await Publications(w.db.scoped(TENANT, SHOP)).recent()
+        assert w.github.branches[row.branch][PATH] == shown.plan.content  # the very bytes that were shown
 
     scenario(test_db, tmp_path, use)
 
