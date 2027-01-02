@@ -7,6 +7,7 @@ import pytest
 from agentzaaheen.core.policy.data_sources import RunRecord
 from agentzaaheen.core.runner.door import ToolAnswer
 from agentzaaheen.core.runner.left_out import (
+    BRIEF_ONLY,
     FROM_BRIEF,
     go_on,
     leaves_out,
@@ -14,6 +15,7 @@ from agentzaaheen.core.runner.left_out import (
     not_found_on_web,
     says_limit,
 )
+from tests.unit.test_agent_quality import _spec
 from tests.unit.test_sent_back_not_declined import BACK, CALL, CodeDoor, run
 
 LEFT = (
@@ -53,6 +55,8 @@ def test_other_limits_are_not(text: str) -> None:
 def test_work_left_out_is_read() -> None:
     assert leaves_out("I have not reviewed the other 12 open pull requests.")
     assert leaves_out("The remaining pages were not opened.")
+    assert leaves_out("I did not read 2 open pull requests.")
+    assert not leaves_out("The build did not open 2.")
     assert not leaves_out("Every open change was reviewed. No other service is connected.")
 
 
@@ -104,3 +108,13 @@ def test_a_writer_that_does_not_find_its_product_is_sent_to_the_brief() -> None:
     result, model = run([CALL, gone, FULL], scheduled=True, brief="Blue Lamp is a reading app.")
     assert model.told[2] == FROM_BRIEF
     assert not result.declined
+
+
+def test_a_text_from_the_brief_does_not_say_it_rests_on_the_web(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(CodeDoor, "tools", (_spec("web.search"), _spec("web.read")))
+    look = '```tool\nname: web.search\nargs: {"q": "Blue Lamp"}\n```'
+    gone = "```answer\ndeclined: The search results do not contain the product Blue Lamp.\n```"
+    text = "```answer\ntitle: Read at night\nsources: none\nBlue Lamp is a reading app.\n```"
+    result, _ = run([look, gone, text, text], scheduled=True, brief="Blue Lamp is a reading app.")
+    assert BRIEF_ONLY in result.findings[0].body
+    assert "rest on search excerpts" not in result.findings[0].body

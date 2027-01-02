@@ -170,7 +170,7 @@ from agentzaaheen.core.policy.read_figures import calls_mark, figure_marks, team
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
-from agentzaaheen.core.runner.left_out import FROM_BRIEF, go_on, limit_note, not_found_on_web
+from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
@@ -1549,6 +1549,7 @@ class ToolLoopWork:
                 return self._result(
                     ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about,
                     covers=covers, called=called, failed=failed, shown=shown, tries=tries,
+                    from_brief="not_found" in asked,
                 )  # fmt: skip
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1676,6 +1677,7 @@ class ToolLoopWork:
         failed: Mapping[str, str] | None = None,
         shown: Mapping[str, str] | None = None,
         tries: int = 0,
+        from_brief: bool = False,
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1686,7 +1688,8 @@ class ToolLoopWork:
         if (
             researches(tools) and not opened and not step.declined
         ):  # kept anyway: asked once, or no calls left
-            answers = tuple(replace(a, notes=(*a.notes, NO_PAGE_OPENED)) for a in answers)
+            unopened = NO_PAGE_OPENED if step.sources or not from_brief else BRIEF_ONLY
+            answers = tuple(replace(a, notes=(*a.notes, unopened)) for a in answers)
         elif researches(tools):
             answers = tuple(
                 replace(a, notes=(*a.notes, NOT_ALL_OPENED))

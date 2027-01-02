@@ -22,6 +22,8 @@ _LIMIT = re.compile(
     re.IGNORECASE,
 )
 _LEFT = re.compile(
+    # "I did not read 2 open pull requests"
+    r"\b(?:not|n['\u2019]t)\s+(?:review|read|open|check)(?:ed)?\s+(?:the\s+)?\d{1,3}\s+(?:\w+\s+){0,2}\w+s\b|"
     r"\b(?:not|n['\u2019]t|unable to)\s+(?:yet\s+)?(?:been\s+)?(?:able to\s+)?"
     r"(?:review|read|open|check|look)\w*\b"
     r"[^.;\n]{0,40}\b(?:other|others|remaining|rest)\b"
@@ -42,6 +44,8 @@ FROM_BRIEF = (
     "else: leave them out. Do the task now from the brief, say of the product only what the brief says, and "
     "give the whole answer."
 )
+
+BRIEF_ONLY = "Its web search did not show the product, so what it says of it rests on the project's brief."
 
 
 def says_limit(text: str) -> bool:
@@ -79,4 +83,4 @@ def limit_note(text: str, made: int, most: int) -> str:
     return f"It says that its tool calls were used up. That is not so: it made {made} of {most}."
 
 
-__all__ = ["FROM_BRIEF", "go_on", "leaves_out", "limit_note", "not_found_on_web", "says_limit"]
+__all__ = ["BRIEF_ONLY", "FROM_BRIEF", "go_on", "leaves_out", "limit_note", "not_found_on_web", "says_limit"]
