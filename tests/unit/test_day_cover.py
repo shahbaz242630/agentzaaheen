@@ -93,14 +93,26 @@ def test_the_note_goes_on_the_finding_that_names_the_source() -> None:
     assert without_cover_notes(f"Sales.\n({cover_note(till)})\n({none})").strip() == "Sales."
 
 
+def test_each_day_says_when_its_one_reading_was_kept() -> None:
+    day, mrr = TODAY - timedelta(days=1), Metric(label="Requests (24h)", value=Count(value=3))
+    source = SourceFact(card="till", title="Revenue", metrics=(mrr,), flagged=())
+    facts = _summary(day, sources=[source])
+    text = history_text(TILL, "Bakery", [_row(day, facts)], days=7, today=TODAY)
+    assert "one reading a day, at the time shown, never the whole day's number" in text
+    assert "2026-06-19 at 05:00 UTC: Requests (24h): 3" in text
+    early = {**facts, "made_at": "2026-06-18T21:30:00Z"}  # a day by the owner's clock starts before UTC's
+    text = history_text(TILL, "Bakery", [_row(day, early)], days=7, today=TODAY)
+    assert "2026-06-19 (read 2026-06-18 21:30 UTC): Requests (24h): 3" in text
+
+
 # ---- running totals
 
 
 def test_a_running_total_is_never_a_change_and_weeks_are_compared() -> None:
     sales = {day: (_sales(n * n * 100),) for n, day in enumerate(_days(20))}
     text = _history({**sales, date(2026, 5, 31): (_sales(777_00),)})
-    assert "2026-06-20: Sales: AED 361.00; This month (running total since 2026-06-01)" in text
-    assert "2026-05-31: Sales: AED 777.00; This month (running total since 2026-05-01)" in text
+    assert "2026-06-20 at 05:00 UTC: Sales: AED 361.00; This month (running total since 2026-06-01)" in text
+    assert "2026-05-31 at 05:00 UTC: Sales: AED 777.00; This month (running total since 2026-05-01)" in text
     assert "Change from" not in text  # the only number is a running total
     assert "up, from" not in text
     assert HEAD in text

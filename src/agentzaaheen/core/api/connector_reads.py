@@ -50,13 +50,13 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from typing import Protocol
 from uuid import UUID
 
 from agentzaaheen.core.api.app import Portfolio
-from agentzaaheen.core.api.facts import card_facts, metric_text
+from agentzaaheen.core.api.facts import card_facts, metric_text, time_text
 from agentzaaheen.core.api.running_totals import is_running_total, running_lines, since_first
 from agentzaaheen.core.api.summary import DailySummary, read_summary
 from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown, Percent
@@ -431,6 +431,13 @@ def _no_numbers(summary: DailySummary, shown: CardShown, together: Sequence[str]
     )
 
 
+def _kept_at(day: date, made_at: datetime) -> str:
+    """A day and when its one reading was kept: early in the morning, so never that whole day's number."""
+    if made_at.astimezone(UTC).date() != day:  # the day is the owner's own, the time is UTC
+        return f"{day.isoformat()} (read {time_text(made_at)})"
+    return f"{day.isoformat()} at {time_text(made_at).partition(' ')[2]}"
+
+
 def history_text(  # noqa: PLR0913  # whose card, the days kept, and the window asked for
     shown: CardShown,
     project: str,
@@ -452,19 +459,20 @@ def history_text(  # noqa: PLR0913  # whose card, the days kept, and the window 
         source = (
             None if summary is None else next((s for s in summary.sources if s.card == shown.card_id), None)
         )
-        if source is not None:
+        if summary is not None and source is not None:
             read.append((row.day, source.metrics))
             numbers = " | ".join(
                 f"{m.label}: {metric_text(m)}{since_first(m, row.day)}" for m in source.metrics
             )
-            lines.append(f"{row.day.isoformat()}: {numbers}")
+            lines.append(f"{_kept_at(row.day, summary.made_at)}: {numbers}")
         elif summary is None:
             lines.append(f"{row.day.isoformat()}: that day's summary can no longer be read")
         else:
             lines.append(f"{row.day.isoformat()}: {_no_numbers(summary, shown, together)}")
     head = (
         f"Project: {project}, {shown.vendor} totals as each daily summary kept them, "
-        f"{first.isoformat()} to {today.isoformat()} (oldest first; totals only)"
+        f"{first.isoformat()} to {today.isoformat()} (oldest first; totals only; "
+        "one reading a day, at the time shown, never the whole day's number)"
     )
     if not lines:
         return f"{head}: no daily summary was kept in those {days} days, so there is no history to compare."

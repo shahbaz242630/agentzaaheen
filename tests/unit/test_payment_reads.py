@@ -271,7 +271,7 @@ def test_a_day_that_failed_names_the_service_only_when_it_is_known() -> None:
 def test_days_kept_before_a_service_was_disconnected_are_still_shown_as_such() -> None:
     text = ask(statuses=stand({"stripe": "disconnected"}), args=SINCE, kept=[day(3, fact("stripe", 7))])
     assert text.startswith("Stripe is not connected now; these are the totals kept while it was.")
-    assert "2026-01-18: Active subscribers: 7" in text
+    assert "2026-01-18 at 05:00 UTC: Active subscribers: 7" in text
     old = ask(statuses=stand({}), args=SINCE, kept=[day(7, fact("stripe", 7)), _row(TODAY, {"not": "one"})])
     assert old == NONE  # before the days asked for
 

@@ -438,7 +438,8 @@ def test_a_run_fixes_its_source_number_when_told() -> None:
     result, model = run((*OPENED, WRONG, block("- Alpha: $20 [1].\n- Beta: $35 [2].")))
     assert "$35 is not on the page of [1]; source [2] does" in model.told[-1]
     (finding,) = result.findings
-    assert finding.body == "- Alpha: $20 [1].\n- Beta: $35 [2]."
+    day = "(The pages it opened for these prices were read on 2026-12-22 (UTC).)"
+    assert finding.body == f"- Alpha: $20 [1].\n- Beta: $35 [2].\n\n{day}"
     assert [e.url for e in finding.evidence if e.url] == [A, B]
 
 
