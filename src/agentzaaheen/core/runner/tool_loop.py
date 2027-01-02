@@ -1801,7 +1801,7 @@ class ToolLoopWork:
             back = self.handed.sent_back if self.handed else None
             said += market_report.asks(
                 "\n".join(f"{a.title}\n{a.body}" for a in step.findings),
-                task=self.task, brief=brief_parts(self.brief)[0], project=self.project,
+                task=self.task, brief=brief_parts(self.brief)[0],
                 points=back.points if back else (),
                 before=back.result if back else "",
             )  # fmt: skip

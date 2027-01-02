@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.policy.board import SYSTEM_SEAT
-from agentzaaheen.core.runner.market_report import asks, mixed, notes, own_price, unanswered, untold
+from agentzaaheen.core.runner.market_report import asks, mixed, no_own_price, notes, unanswered, untold
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.runner.tool_loop import Handed, SentBack, ToolLoopWork
 from tests.unit.test_source_prices import A, B, Door, Scripted, block
@@ -55,40 +55,28 @@ def test_only_a_market_task_has_parts() -> None:
 
 
 def test_the_own_price_is_asked_for_beside_others() -> None:
-    assert own_price(TASK, "Attic costs USD 7 [1].", BRIEF) == "Price: USD 5 a month for a family"
-    assert own_price(TASK, FULL, BRIEF) == ""
-    assert own_price(TASK, "Attic launched sharing [1].", BRIEF) == ""
-    assert own_price("Write a post.", "Attic costs USD 7 [1].", BRIEF) == ""
-    assert own_price(TASK, "Attic costs USD 7 [1].", "Teapot Vault keeps papers.") == ""
+    assert no_own_price(TASK, "Attic costs USD 7 [1].", BRIEF)
+    assert not no_own_price(TASK, FULL, BRIEF)
+    assert not no_own_price(TASK, "Attic launched sharing [1].", BRIEF)
+    assert not no_own_price("Write a post.", "Attic costs USD 7 [1].", BRIEF)
+    assert not no_own_price(TASK, "Attic costs USD 7 [1].", "Teapot Vault keeps papers.")
     for known in ("Ours is USD 5 a month.", "It costs USD 5, per the project brief."):
-        assert own_price(TASK, f"Attic costs USD 7 [1]. {known}", BRIEF) == ""
-    two = "Solo costs USD 3 a month. Family costs USD 5 a month."
-    assert own_price(TASK, "Attic costs USD 7 [1].", two) == ""
+        assert not no_own_price(TASK, f"Attic costs USD 7 [1]. {known}", BRIEF)
 
 
 @pytest.mark.parametrize(
     "brief",
-    [
-        "Our main competitor Attic costs USD 9 a month.",
-        "Our server costs USD 40 a month.",
-        "Goal: USD 10,000 per month by June.",
-        "We no longer charge; the old price was USD 5.",
-        "The price is USD 5, planned for next year.",
-        "Our main rival is Attic. It costs USD 9 a month.",
-        "The service costs USD 40 a month to host.",
-        "Teapot Vault costs USD 40 a month to run.",
-        "Our price is half of Attic's USD 9 a month.",
-        "Pricing: Attic asks USD 9 a month, we are free.",
-    ],
+    ["Our main rival is Attic. Price: USD 9 a month.", "Our server costs USD 40 a month.", BRIEF],
 )
-def test_an_amount_that_may_not_be_the_price_is_never_asked_for(brief: str) -> None:
-    assert own_price(TASK, "Attic costs USD 7 [1].", brief, "Teapot Vault") == ""
+def test_code_never_says_which_amount_is_the_own_price(brief: str) -> None:
+    told = " ".join(asks("Attic costs USD 7 [1].", task=TASK, brief=brief))
+    assert "If the project brief gives this project's own selling price" in told
+    assert not any(amount in told for amount in ("USD 9", "USD 40", "USD 5"))
 
 
-def test_the_price_may_be_told_by_the_products_name() -> None:
-    brief = "Teapot Vault costs USD 5 a month."
-    assert own_price(TASK, "Attic costs USD 7 [1].", brief, "Teapot Vault") == brief.rstrip(".")
-    assert own_price(TASK, "Attic costs USD 7 [1].", brief) == ""
+def test_a_report_on_what_rivals_publish_is_still_a_report() -> None:
+    task = "Write a report on competitors: website changes and social posts (launches, prices, trends)."
+    assert untold(task, "Attic costs USD 7 [1].") == ("launches", "trends")
 
 
 def test_a_text_for_readers_is_never_asked() -> None:
@@ -207,5 +195,5 @@ def test_a_report_sent_back_is_asked_once_for_all_of_it() -> None:
     told = model.told[-1]
     assert "A reviewer's note is not answered" in told
     assert "launches, complaints and trends" in told
-    assert '"Price: USD 5 a month for a family"' in told
+    assert "this project's own selling price" in told
     assert "the page does not say" in found.body

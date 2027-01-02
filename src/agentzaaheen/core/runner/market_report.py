@@ -5,7 +5,7 @@ ask for what was missing, in the one question on wording that a run gets (``tool
 
 - **A part of the task left out** (:func:`untold`): the task names launches, prices, complaints and trends,
   the answer tells of prices only and does not say so.
-- **No own price** (:func:`own_price`): competitors' prices with the project's own, which its brief gives,
+- **No own price** (:func:`no_own_price`): competitors' prices with the project's own, which its brief gives,
   nowhere beside them.
 - **Two places in one line** (:func:`mixed`): a number of the brief and one of a web page. Which place belongs
   to which number can not be told, and the reviewer took such a line for one without a source.
@@ -32,7 +32,8 @@ MAX_QUOTE = 140
 _MARKET = re.compile(r"\b(?:competitors?|the market|rivals?)\b", re.IGNORECASE)
 # Texts that go to readers under other names than those one_voice knows.
 _PUBLIC = re.compile(
-    r"\b(?:draft|write|create|compose|prepare|make)\b[^.?!\n]{0,80}"
+    r"\b(?:draft|write|create|compose|prepare|make)\b"
+    r"(?:(?!\b(?:report|summary|review|list|analysis|overview)\b)[^.?!\n]){0,80}"
     r"\b(?:updates?|copy|captions?|landing page|website|social|brochure|ads?)\b",
     re.IGNORECASE,
 )
@@ -52,12 +53,6 @@ _PARTS = {
     "complaints": _COMPLAINT, "trends": _TREND,
 }  # fmt: skip
 _BRIEF = re.compile(r"[\[(](?:from )?(?:the |our )?(?:project(?:'s)? )?brief[\])]", re.IGNORECASE)
-_NO_MORE = re.compile(
-    r"\b(?:no longer|not|old|used to|was|were|planned|plans? to|will|soon|from next|goal|target"
-    r"|to (?:run|host|operate|build|make|keep))\b"
-    r"|n['\u2019]t\b",
-    re.IGNORECASE,
-)
 _OLDER = re.compile(r"\[\s*(?:your |my )?earlier[ _]findings?\s*\]", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _FIGURE = re.compile(r"\d{4}-\d\d-\d\d|\d+(?:[.,]\d+)*")
@@ -100,26 +95,15 @@ def untold(task: str, text: str) -> tuple[str, ...]:
     return tuple(missing) if len(missing) < len(parts) else ()
 
 
-def own_price(task: str, text: str, brief: str, project: str = "") -> str:
-    """The brief's sentence with the project's own price, when ``text`` gives others' and not that; or ""."""
-    if not market(task) or not any(has_amount(x) and MARKER.search(x) for x in text.splitlines()):
-        return ""
-    who = rf"|{re.escape(project)} costs" if project else ""
-    ours = re.compile(  # the amount comes at once: "Our price is half of theirs" tells another one
-        rf"(?:(?:our |the |its )?(?:price|pricing)(?::| is){who})\s"
-        r"(?:only |just )?(?:[a-z]{2,3}|[$€£¥₹])?\s?\d",
-        re.IGNORECASE,
-    )
-    priced = [s.strip() for s in _SENTENCE.split(brief) if has_amount(s)]
-    own = [s for s in priced if ours.match(s) and not _NO_MORE.search(s)]
-    if (
-        len(own) != 1
-        or len(own[0]) > MAX_QUOTE
-        or _BRIEF.search(text)
-        or amounts_in(own[0]) & amounts_in(text)
-    ):
-        return ""  # several prices: which is meant is not for code to say
-    return own[0].rstrip(".")
+def no_own_price(task: str, text: str, brief: str) -> bool:
+    """Whether ``text`` gives others' prices and no amount of the brief, which does give some.
+
+    Whose amount the brief gives is not for code to say ("our rival costs USD 9"): the question names none.
+    """
+    theirs = any(has_amount(line) and MARKER.search(line) for line in text.splitlines())
+    if not market(task) or not theirs or _BRIEF.search(text):
+        return False
+    return has_amount(brief) and not amounts_in(brief) & amounts_in(text)
 
 
 def mixed(text: str) -> tuple[str, ...]:
@@ -168,8 +152,8 @@ def _quoted(line: str) -> str:
     return f'"{plain[:MAX_QUOTE]}{"..." if len(plain) > MAX_QUOTE else ""}"'
 
 
-def asks(  # noqa: PLR0913  # the answer, and what it was written for
-    text: str, *, task: str, brief: str, project: str = "", points: Sequence[str] = (), before: str = ""
+def asks(  # the answer, and what it was written for
+    text: str, *, task: str, brief: str, points: Sequence[str] = (), before: str = ""
 ) -> list[str]:
     """What the run is told about its report, each in a sentence or two; nothing for any other task."""
     if not market(task):
@@ -187,10 +171,10 @@ def asks(  # noqa: PLR0913  # the answer, and what it was written for
             f"The task also names {named}, and your answer does not seem to speak of that. Add one line: "
             "what a page you opened says, with its source number, or that it was not checked in this run."
         )
-    if price := own_price(task, text, brief, project):
+    if no_own_price(task, text, brief):
         said.append(
-            f"Add the project's own price on a line of its own, ending with (project brief): "
-            f"{_quoted(price)}."
+            "If the project brief gives this project's own selling price, add it on its own line, ending "
+            "with (project brief). If it gives none, leave it out: never a cost, a goal or a rival's price."
         )
     if lines := mixed(text):
         said.append(
@@ -211,4 +195,4 @@ def notes(text: str) -> tuple[str, ...]:
     return ("What it ties to [earlier_findings] is an older finding of its own, not read now.",)
 
 
-__all__ = ["asks", "market", "mixed", "notes", "own_price", "unanswered", "untold"]
+__all__ = ["asks", "market", "mixed", "no_own_price", "notes", "unanswered", "untold"]
