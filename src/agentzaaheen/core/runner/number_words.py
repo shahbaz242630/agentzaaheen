@@ -14,6 +14,9 @@ looks here and the run is asked once (:func:`asks`). The same for every agent th
 One thing is only tidied (:func:`named`): a place written as a tool's name, ``(supabase.read)``, becomes the
 service's own, ``(Supabase)``, when that tool answered and only one service can be meant.
 
+**No word of anybody else is repeated.** What the run is told holds our own names only (:data:`LABELS`, our
+services, the trend words here): it stands outside the fence around a tool's answer.
+
 These read words, not meaning. A line that names a place we do not know the days of is let be.
 """
 
@@ -47,25 +50,54 @@ _NO_FIGURE = re.compile(  # a list's own number, a time, a span, an issue's numb
     re.IGNORECASE,
 )
 _FIGURE = re.compile(r"\d[\d.,]*")
+# What an answer of ours counts, several words of which also name other things: see _LIMIT.
+_COUNTED = (
+    r"\b(?:revenue|mrr|sales|income|subscribers|subscriptions|customers|users|sign-?ups|usage|requests|traffic"
+    r"|disk|storage|bandwidth|delivery|open issues|(?:open )?pull requests|costs|spending|bills?)\b"
+    r"(?!(?:\s\w{1,12})?\s(?:limit|timeout|quota|gate|size|page|screen|form|text|chart|service)s?\b)"
+)
+_IS = (
+    r"(?::|\b(?:is|are|remains?|remained|stays?|stayed|keeps?|looks?|holds?|held|still|been|being)\b)"
+    r"\s(?:\w{2,12}ly\s|very\s|still\s|also\s|now\s|on the\s)?"
+)
+_MOVES = r"growing|rising|falling|climbing|declining|shrinking|increasing|decreasing"
+# What may follow such a word when it is the whole claim: "stable at 13", "rose to 40", "growing." An object
+# or a purpose after it is another sentence: "increasing the timeout", "falling back to", "stable version 4".
+_ENDS = (
+    r"\b(?=[\s*_]{0,4}(?:$|[.,;:!?()\[\]\u2013\u2014]|-\s)|\s(?:at|with|from|since|by|and|but|this|last|today"
+    r"|now|again|during|between|compared|overall|too|faster|fast|a lot|\w{2,12}ly|day by day|each|every"
+    r"|over (?:the|time)|in (?:the (?:last|past)|\d{4}|december|january))\b"
+    r"|\sfor \d|\sto (?:\w{4,6} |[A-Z]{3}\s?|[$\u20ac\u00a3])?\d)"
+)
 _TREND = re.compile(
-    r"\b(?:trend(?:s|ing)?|growth(?!\s(?:plan|tier|package))|growing|stable|steady|steadily|stabili[sz]\w+"
-    r"|rising|falling|climbing|declining|shrinking|increasing|decreasing|on the rise)\b",
+    rf"{_COUNTED}[^\n]{{0,60}}?{_IS}(?:stable|steady|trending|rise|{_MOVES}){_ENDS}"
+    rf"|^[\s*_#>-]{{0,12}}(?:trend|stable|steady|{_MOVES})[*_]{{0,2}}:"
+    r"|\b(?:steady|stable|rising|falling|clear|strong|growing|growth|upward|downward|positive|negative)\s"
+    rf"trend{_ENDS}|\btrend (?:in|of|for)\b"
+    rf"|\b(?:shows?|steady|strong|clear|continued|healthy|slow|rapid|usage|revenue)\sgrowth{_ENDS}"
+    rf"|\bsteadily{_ENDS}",
     re.IGNORECASE,
 )
+_ANY_COUNTED = re.compile(rf"{_COUNTED}|\b(?:database|backend|supabase)\b", re.IGNORECASE)
+_WORD = re.compile(rf"\b(?:trend(?:ing)?|growth|stable|steady|steadily|rise|{_MOVES})\b", re.IGNORECASE)
+_QUOTED = re.compile(r"\"[^\"\n]{1,200}\"|\u201c[^\u201d\n]{1,200}\u201d|`[^`\n]{1,200}`")  # a title, code
 _HEDGED = re.compile(  # denied, asked or supposed
-    r"\b(?:not|no|nothing|none|never|cannot|without|whether|if|unless|until|would|could|might|(?-i:may)"
+    r"\b(?:not|no|nothing|none|never|cannot|without|whether|if|unless|until|would|should|could|might|goals?|aims?|targets?|forecast|expect\w{0,3}|(?-i:may)"
     r"|unknown|unconfirmed)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
 _FEW = re.compile(  # it says itself that the readings are few
     r"\btoo (?:few|little|early|short)\b|\bnot enough\b"
     r"|\b(?:only|just|a single|single)\s(?:\w+\s){0,2}(?:readings?|days?|counts?|data points?)\b"
-    r"|\b(?:one|two|1|2)\s(?:\w+\s){0,2}(?:readings?|data points?)\b",
+    r"|\b(?:one|two|1|2)\s(?:\w+\s){0,2}(?:readings?|data points?)\b"
+    r"|\b\d{1,3}\s(?:daily |dated )?readings\b",  # or how many it has
     re.IGNORECASE,
 )
 _GREW = re.compile(
-    r"\b(?:grew|grown|rose|risen|increased|climbed|jumped|went up|gone up|growing|rising|climbing"
-    r"|increasing)\b",
+    rf"(?:{_COUNTED}|\b(?:database|backend|supabase)\b(?!\s(?:limit|timeout|quota|size)s?\b))[^\n]{{0,60}}?"
+    r"\b(?:grew|grown|rose|risen|climbed|jumped|went up|gone up|growing|rising|climbing"
+    r"|(?<!was )(?<!were )(?<!been )(?<!be )increased|(?:is|are|keeps?) increasing)"
+    rf"{_ENDS}",
     re.IGNORECASE,
 )
 _REASON = re.compile(
@@ -74,9 +106,26 @@ _REASON = re.compile(
     re.IGNORECASE,
 )
 _WHY = re.compile(r"\bwhy\b", re.IGNORECASE)
+# The names of the cards' numbers (core.api.code, backend, revenue). Only these are ever said to the run as
+# ours: a tool's answer also holds what people wrote, and no word of theirs may come back in our voice.
+LABELS = frozenset(
+    {
+        "Open issues", "Open pull requests", "Failing workflows", "Services healthy", "Disk used",
+        "API requests (24h)", "MRR", "Active subscribers", "Trials", "Failed payments", "Refunds",
+        "Revenue this month", "Revenue excl. tax", "Refunds this month", "Failed payments this month",
+    }
+)  # fmt: skip
+_LABEL = "|".join(re.escape(label) for label in sorted(LABELS, key=len, reverse=True))
 # What our own tools write of a number or a service they could not give (core.api.facts, connector_reads).
-_UNKNOWN = re.compile(r"^  - ([^:\n]{1,60}): unknown \((?!revenue\.not_given\))", re.MULTILINE)
-_GONE = re.compile(r"^([^\n.,:]{1,40}) is (?:not connected to this app for|connected, but)\b", re.MULTILINE)
+_UNKNOWN = re.compile(
+    rf"^  - ((?:{_LABEL})(?: \([A-Z]{{3}}\))?): unknown \((?!revenue\.not_given\))[a-z0-9_.]{{1,80}}\)",
+    re.MULTILINE,
+)
+_GONE = re.compile(
+    rf"^({'|'.join(_OURS)}) is (?:not connected to this app for|connected, but)\b", re.MULTILINE
+)
+# The head of a pull request or a file, which people wrote: such an answer is never searched.
+_WRITTEN = re.compile(r"^Project: [^\n]{1,300}?\), (?:pull request #\d|file )", re.MULTILINE)
 _NO_PAYMENTS = re.compile(r"^No payment service is connected to this app\b", re.MULTILINE)
 _SAYS_UNKNOWN = re.compile(
     r"\b(?:unknown|unavailable|unread|missing|cannot|could not|not (?:\w+ )?(?:known|available|connected|read"
@@ -102,11 +151,11 @@ def _figures(line: str) -> int:
 
 
 def _says(line: str, pattern: re.Pattern[str]) -> str:
-    """The word of ``pattern`` that a sentence of ``line`` states, not one it denies or supposes; or ""."""
-    for sentence in _SENTENCE.split(line):
+    """What a sentence of ``line`` states by ``pattern``, not one it denies, supposes or quotes; or ""."""
+    for sentence in _SENTENCE.split(_QUOTED.sub(" ", line)):
         found = pattern.search(sentence)
-        if found is not None and not _HEDGED.search(sentence):
-            return found[0].lower()
+        if found is not None and _ANY_COUNTED.search(sentence) and not _HEDGED.search(sentence):
+            return found[0]
     return ""
 
 
@@ -129,7 +178,7 @@ def thin_trend(body: str, read: Collection[str], covers: Iterable[DayCover]) -> 
     for line in body.splitlines():
         word = "" if MARKER.search(line) or not _figures(line) else _says(line, _TREND)
         if word and _readings(line, days, others=others) < ENOUGH:
-            return word
+            return str(_WORD.findall(word)[-1]).lower()
     return ""
 
 
@@ -146,7 +195,11 @@ def unsaid(bodies: Sequence[str], shown: Mapping[str, str]) -> tuple[str, ...]:
     found: dict[str, None] = {}
     for tool in (*SERVICES, REVENUE_READ):
         text = shown.get(tool, "")
-        found.update(dict.fromkeys([*_GONE.findall(text), *_UNKNOWN.findall(text)]))
+        if tool in SERVICES and _WRITTEN.search(text):  # all of it: what stands beside it costs one question
+            continue
+        mine = _PAYMENTS if tool == REVENUE_READ else (SERVICES[tool],)
+        gone = [name for name in _GONE.findall(text) if name in mine]
+        found.update(dict.fromkeys([*gone, *_UNKNOWN.findall(text)]))
         if _NO_PAYMENTS.search(text):
             found["revenue (no payment service is connected)"] = None
     return tuple(found)[:MAX_NAMED]
@@ -199,9 +252,11 @@ def notes(body: str, tools: Collection[str], read: Collection[str], covers: Sequ
 
 def named(text: str, shown: Mapping[str, str]) -> str:
     """``text`` with a place written as a tool's name given the service's own; no word of a claim changes."""
-    paid = {name for name in _ANSWERED.findall(shown.get(REVENUE_READ, "")) if name in _PAYMENTS}
+    revenue = shown.get(REVENUE_READ, "")
+    paid = {name for name in _ANSWERED.findall(revenue) if name in _PAYMENTS}
+    about = {name for name in _PAYMENTS if re.search(rf"\b{name}\b", f"{revenue}\n{text}", re.IGNORECASE)}
     names = {tool: name for tool, name in SERVICES.items() if tool in shown}
-    if len(paid) == 1:  # of two services, only the writer knows which one is meant
+    if len(paid) == 1 and about == paid:  # with another one in sight, only the writer knows which is meant
         names[REVENUE_READ] = next(iter(paid))
 
     def service(found: re.Match[str]) -> str:

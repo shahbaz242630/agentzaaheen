@@ -24,14 +24,22 @@ from agentzaaheen.core.runner.source_prices import MARKER, has_amount, marker_nu
 MAX_SITES = 4  # named when asked
 _MARKS = r"[\s*_#>\-\u2022]{0,12}"
 _RATED = r"(?P<word>verified|confirmed|strong)"
+_KIND = r"(?:\s(?:claims?|facts?|findings?|information|news|evidence|sources?))?"
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s|:[\s*_]{0,6}$|^\s{0,3}\*\*[^*\n]{1,80}\*\*\s{0,3}$")
-_LABEL = re.compile(  # "Verified: ...", "**Strong** ...", "... (confirmed)", "strong evidence"
-    rf"^{_MARKS}{_RATED}\b(?:\s\w{{1,20}}){{0,3}}[*_]{{0,2}}\s?[:\u2013\u2014-]"
-    rf"|[(\[]{_RATED.replace('word', 'word2')}[)\]]"
-    rf"|\b{_RATED.replace('word', 'word3')}\s(?:claim|evidence|by|on|against|with)\b",
+_LABEL = re.compile(  # the rating itself is the label: "Verified: ...", never "Verified badge: ..."
+    rf"^{_MARKS}{_RATED}{_KIND}[*_]{{0,2}}(?::|\s[\u2013\u2014-]\s)"
+    r"|\((?P<word2>verified|confirmed|strong)\)"
+    r"|\b(?P<word3>verified|confirmed)\s(?:by|against|with)\s"
+    r"(?:both|two|three|several|multiple|independent|different|\d)\s(?:\w{1,20}\s)?(?:sources|sites|pages)\b",
     re.IGNORECASE,
 )
-_IN_HEADING = re.compile(rf"\b{_RATED}\b", re.IGNORECASE)
+_IN_HEADING = re.compile(rf"^{_MARKS}{_RATED}{_KIND}[\s*_:]{{0,12}}$", re.IGNORECASE)
+# What a site itself verifies: its reviews, its users.
+_THEIRS = re.compile(
+    r"\b(?:reviews?|reviewers?|ratings?|users?|accounts?|buyers?|purchases?|customers?|badges?|profiles?"
+    r"|members?|sellers?|emails?)\b",
+    re.IGNORECASE,
+)
 _DENIED = re.compile(
     r"\b(?:not|never|cannot|no|nothing|none|un(?:confirmed|verified|checked|opened)|without|weak|yet|to be)\b"
     r"|n['\u2019]t\b",
@@ -41,12 +49,15 @@ _SOME = (
     r"(?<!no )\b(?:one|another|a second|a third|(?:the|an) other|some|several|multiple|various|other"
     r"|(?:two|three)(?: different)?)\s"
 )
-_NAMELESS = re.compile(  # "covers one website" is a plan, so a site has to say something
-    rf"{_SOME}(?:sources?(?!\s(?:of|code)\b)|outlets?|articles?|review sites?)\b"
-    rf"|{_SOME}(?:sites?|websites?|blogs?|pages?)\s"
-    r"(?:says?|said|reports?|claims?|states?|lists?|shows?|notes?|mentions?|puts?|gives?)\b",
+_SAY = r"says?|said|reports?|claims?|states?|mentions?|writes?|warns?|agrees?|confirms?|suggests?"
+_NAMELESS = re.compile(  # it has to say something: a plan may cover "one website" or "several articles"
+    rf"{_SOME}(?:(?:sources?|outlets?|articles?|review sites?)(?:,[^,\n]{{1,40}},)?\s"
+    r"(?:lists?|shows?|notes?|puts?|gives?|"
+    rf"{_SAY})|(?:sites?|websites?|blogs?|pages?)\s(?:{_SAY}))\b"
+    r"|\baccording to (?:one|another|some|several|other) (?:sources?|sites?|websites?|articles?|outlets?)\b",
     re.IGNORECASE,
 )
+_HOST = re.compile(r"[a-z0-9.-]{1,60}")
 _PLAIN = re.compile(r"[^a-z0-9]")
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
@@ -73,6 +84,8 @@ def unopened_label(body: str, sources: Sequence[str], is_open: Callable[[str], b
             under = found["word"].lower() if found and not _DENIED.search(line) else ""
             continue
         own = _LABEL.search(line)
+        if own and not own["word"] and _THEIRS.search(line):
+            own = None
         word = (own["word"] or own["word2"] or own["word3"]).lower() if own else under
         if not word or not behind or _DENIED.search(line) or any(is_open(link) for link in behind):
             continue
@@ -90,7 +103,7 @@ def unnamed_sites(body: str, sources: Sequence[str]) -> tuple[str, ...]:
         sites = [site(link) for link in _cited(line, sources)]
         said = _PLAIN.sub("", line.casefold())
         if not any(_PLAIN.sub("", part) in said for one in sites for part in _names(one)):
-            found.update(dict.fromkeys(sites))
+            found.update(dict.fromkeys(one for one in sites if _HOST.fullmatch(one)))
     return tuple(found)
 
 
