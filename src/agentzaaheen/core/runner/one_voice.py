@@ -5,7 +5,7 @@ The source number is right and the sentence is not: one guide said it. Code sees
 whose page each number is, so it asks once (:func:`ask`) for the site's or guide's name in the sentence, and
 notes it on the finding (:func:`notes`) when it stays. Two faults:
 
-- **Words for a crowd** ("experts suggest", "research shows", "many families", "it is recommended") in a
+- **Words for a crowd** ("experts suggest", "research shows"; in a text for readers also "many families") in a
   sentence whose source numbers are all pages of one website, which the sentence does not name. In any
   answer.
 - **Never named**: a text meant for readers (the task asks for a post, an article, an email) that takes all
@@ -30,29 +30,47 @@ from agentzaaheen.core.sdk.own_notes import split_claims
 MAX_NAMED = 2  # of the phrases quoted back to the run
 MAX_LIST = 12  # points read under the sentence that opens a list
 _SAYS = r"(?:recommend|suggest|advise|agree|say|warn|believe|stress|urge)\b"
+_WISE = r"(?:experts|specialists|professionals|advis[eo]rs)"
 _PEOPLE = (
     r"(?:people|families|users|parents|households|customers|owners|businesses|companies|founders|teams|adults"
-    r"|expats|homeowners|travell?ers|relatives|professionals|experts)"
+    r"|expats|homeowners|travell?ers|relatives)"
 )
+# Nobody's experts and nobody's research: asked about in any answer, and noted when it stays.
 _CROWD = re.compile(
-    rf"\b(?:experts|specialists|professionals|advis[eo]rs)\s+(?:\w+\s+){{0,2}}{_SAYS}"
-    r"|\b(?:recommended|advised|suggested) by (?:\w+\s+)?(?:experts|specialists|professionals)\b"
-    r"|\baccording to (?:\w+\s+)?(?:experts|specialists|professionals|research|studies)\b"
-    r"|(?<!our )(?<!my )(?<!this )(?<!that )(?<!their )(?<!its )"
-    r"\b(?:studies|research|surveys)\s+(?:\w+\s+)?"
-    r"(?:shows?|suggests?|finds?|found|says?|proves?|indicates?|confirms?)\b"
-    rf"|\b(?:many|most|countless|millions of|thousands of)\s+(?:\w+\s+){{0,2}}{_PEOPLE}\b"
-    r"|\beverybody (?:knows|agrees)\b|\beveryone (?:knows|agrees)\b"
-    r"|\bit(?: is|['\u2019]s) (?:\w+ly )?(?:recommended|advised|known that|accepted that)\b"
-    r"|\bwidely (?:recommended|advised|accepted)\b",
+    rf"\b{_WISE}\s+(?:in \w+\s+(?:\w+\s+)?)?(?:(?:\w+ly|also|often|all)\s+)?{_SAYS}"
+    r"|\b(?:recommended|advised|suggested) by (?!(?:our|their|its|the|two|three|his|her)\b)(?:\w+\s+)?"
+    rf"{_WISE}\b"
+    r"|\baccording to "
+    r"(?!(?:our|their|its|the|his|her)\b)(?:\w+\s+)?(?:experts|specialists|research|studies)\b"
+    r"|(?:(?<=\bthat )|(?<=\bas )|(?<=^as )|(?<=[.,;:] )|^\W*)(?P<work>(?:studies|research|surveys)\s+"
+    r"(?:(?:\w+ly|also|often)\s+)?(?:shows?|suggests?|finds?|found|says?|proves?|indicates?|confirms?))\b"
+    r"|\b(?:everybody|everyone) (?:knows|agrees)\b|\bwidely (?:recommended|advised)\b",
     re.IGNORECASE,
 )
-# Somebody is named: "According to the Care Board", "experts at Lantern", "the Lantern Family Guide suggests".
+# Also what a plain fact looks like ("Most users pay USD 5 a month"): asked about only in a text for readers,
+# only with no figure beside it, and never noted, as a note that is not true does more harm than none.
+_LOOSE = re.compile(
+    rf"\b(?:many|most|countless|millions of|thousands of)\s+(?:\w+\s+){{0,2}}{_PEOPLE}\b"
+    r"|\bit(?: is|['\u2019]s) (?:recommended|advised)(?= (?:to|that|not to)\b)",
+    re.IGNORECASE,
+)
+# Somebody's experts: "their legal experts", "the company's experts", "two experts".
+_OWNED = re.compile(
+    r"(?:\b(?:our|my|their|its|his|her|your|own|these|those|the|two|three|four|five|\d{1,4})"
+    r"|(?<!\bit)(?<!\bthat)(?<!\bthere)(?<!\bwhat)['\u2019]s|s['\u2019])"
+    r"\s+(?:\w{1,30}\s+){0,2}\Z",
+    re.IGNORECASE,
+)
+_TELLS = r"(?:suggests|recommends|advises|says|reports|found|warns|notes)\b"
+# Somebody is named: "According to the Care Board", "experts at Lantern", "the Lantern Family Guide suggests",
+# "the Care Board's checklist", "NHS advice". Its name need not be that of its address.
 _NAMED = re.compile(
     r"\b[Aa]ccording to (?:the |an? )?[A-Z]|\bby (?:the )?[A-Z]"
-    r"|\b(?:experts|specialists|professionals|advis[eo]rs) (?:at|from|of|with) (?:the )?[A-Z]"
-    r"|(?:\b[A-Z][\w&'\u2019-]{0,30} ){2,5}(?:\w+ )?"
-    r"(?:suggests|recommends|advises|says|reports|found|warns|notes)\b"
+    rf"|\b{_WISE} (?:at|from|of|with) (?:the )?[A-Z]"
+    rf"|(?:\b[A-Z][\w&'\u2019-]{{0,30}} ){{2,5}}(?:\w+ )?{_TELLS}"
+    r"|\b(?!(?:It|That|There|Here|What|Let)['\u2019])[A-Z][\w&-]{0,30}['\u2019]s? (?:\w{1,30} )?"
+    r"(?:guide|advice|guidance|website|page|report|checklist|blog|study|survey|research|tips)\b"
+    r"|\b[A-Z]{2,10} (?:advice|guidance)\b"
 )
 # "It also says", "the guide notes": points back at a site the text names.
 _BACK = re.compile(
@@ -68,7 +86,8 @@ _PLACES = frozenset(["www", "blog", "help", "docs", "support", "news", "shop", "
 _SHORT = 4  # letters: "who" and "nhs" are names only when written as one
 _ENOUGH = 0.6  # of a site's name, so "the Lantern Family page" names lanternfamilyguide.com
 _FOR_READERS = re.compile(
-    r"\b(?:draft|write|compose|prepare)\b[^.?!\n]{0,60}"
+    r"\b(?:draft|write|compose|prepare)\b"
+    r"(?:(?!\b(?:report|summary|review|list|analysis|overview|about|on|of|to)\b)[^.?!\n]){0,60}"
     r"\b(?:posts?|articles?|blogs?|emails?|newsletters?|announcements?|landing pages?|web pages?"
     r"|release notes)\b",
     re.IGNORECASE,
@@ -127,18 +146,29 @@ def _sentences(draft: str) -> Iterator[tuple[str, str]]:
             yield sentence, marked
 
 
-def _crowds(one: Written) -> dict[str, str]:
+def _phrase(sentence: str, loose: bool) -> str:
+    """The words in ``sentence`` that speak for a crowd; "" for none. ``loose``: the looser words too."""
+    if sentence.rstrip().endswith("?"):
+        return ""
+    for said in _CROWD.finditer(sentence):
+        if _OWNED.search(sentence[max(0, said.start() - 80) : said.start()]) is None:
+            return said["work"] or said[0]
+    found = _LOOSE.search(sentence) if loose and not re.search(r"\d", MARKER.sub("", sentence)) else None
+    return "" if found is None else found[0]
+
+
+def _crowds(one: Written, *, loose: bool = False) -> dict[str, str]:
     """Each phrase that speaks for a crowd, with the one website its sentence rests on."""
-    draft = split_claims(one.body)[0]
+    draft = split_claims(one.body, bare=True)[0]
     found: dict[str, str] = {}
     for sentence, marked in _sentences(draft):
-        said = _CROWD.search(sentence)
-        if said is None or _NAMED.search(sentence):
+        phrase = _phrase(sentence, loose)
+        if not phrase or _NAMED.search(sentence.replace("*", "")):
             continue
         site = _site(marked, one.sources)
         if not site or names(sentence, site) or (_BACK.search(sentence) and names(draft, site)):
             continue
-        found.setdefault(" ".join(said[0].lower().split()), site)
+        found.setdefault(" ".join(phrase.lower().split()), site)
     return found
 
 
@@ -146,14 +176,19 @@ def _unnamed(one: Written, task: str) -> str:
     """The one website a text for readers rests on and never names; ""."""
     if _FOR_READERS.search(task) is None:
         return ""
-    draft = split_claims(one.body)[0]
+    draft = split_claims(one.body, bare=True)[0]
+    if _NAMED.search(
+        draft.replace("*", "")
+    ):  # a name is there: perhaps the site's, which need not be its address
+        return ""
     site = _site(draft if MARKER.search(draft) else one.body, one.sources)
     return "" if not site or names(f"{one.title}\n{draft}", site) else site
 
 
 def ask(answers: Sequence[Written], task: str, *, brief: bool = False) -> str:
     """What the run is told, once; "" when nothing is wrong. ``brief``: its project has one."""
-    crowds = {phrase: site for one in answers for phrase, site in _crowds(one).items()}
+    loose = _FOR_READERS.search(task) is not None
+    crowds = {phrase: site for one in answers for phrase, site in _crowds(one, loose=loose).items()}
     if crowds:
         sites = list(dict.fromkeys(crowds.values()))
         quoted = " and ".join(f'"{phrase}"' for phrase in list(crowds)[:MAX_NAMED])
@@ -184,7 +219,7 @@ def notes(one: Written, task: str) -> tuple[str, ...]:
     """The plain note on a finding that still does it."""
     if crowds := _crowds(one):
         site = next(iter(crowds.values()))
-        return (f"It speaks for experts or many people where its only source is one website, {site}.",)
+        return (f"It speaks for experts or research where its only source is one website, {site}.",)
     if site := _unnamed(one, task):
         return (f"All it takes from outside comes from one website, {site}, and the text does not name it.",)
     return ()

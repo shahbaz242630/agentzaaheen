@@ -341,6 +341,18 @@ function FileCard({ file, busy, onPublish, onCancel }: { file: PublishFile; busy
           </ul>
         </div>
       )}
+      {file.still_in.length > 0 && (
+        <div className="flex flex-col gap-1 text-[13px]">
+          <p id={`${ids}-still`} className="font-medium text-ink">
+            Source numbers still in the file: check if they belong there
+          </p>
+          <ul aria-labelledby={`${ids}-still`} className="flex list-disc flex-col gap-0.5 pl-5 wrap-anywhere text-body">
+            {file.still_in.map((words) => (
+              <li key={words}>{words}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="flex flex-col gap-1">
         <p id={`${ids}-text`} className="text-[13px] font-medium text-ink">
           The whole file

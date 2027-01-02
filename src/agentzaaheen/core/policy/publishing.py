@@ -234,6 +234,7 @@ class Preview:
     outside_text: bool  # made from outside text, or not known: the page says so plainly
     protection: Protection
     left_out: tuple[str, ...] = ()  # what of the accepted result is not in the file, in plain words
+    still_in: tuple[str, ...] = ()  # source numbers still in the file, each with the words around it
 
 
 @dataclass(frozen=True)
@@ -277,6 +278,7 @@ class _Ready:
     facts: RepoFacts
     token: SecretStr = field(repr=False)
     left_out: tuple[str, ...]
+    still_in: tuple[str, ...] = field(repr=False)
 
 
 class Results(Protocol):
@@ -348,7 +350,14 @@ class Publishing:
             facts.repo, base=facts.base, public=facts.public, protection=protection, at=now
         )
         return Preview(
-            ready.plan, ready.title, ready.links, ready.names, ready.outside_text, protection, ready.left_out
+            ready.plan,
+            ready.title,
+            ready.links,
+            ready.names,
+            ready.outside_text,
+            protection,
+            ready.left_out,
+            ready.still_in,
         )
 
     # ---- approve and publish
@@ -462,7 +471,7 @@ class Publishing:
             return _not_now(PublishCode.CHANGED)
         return _Ready(
             plan, built.title, built.links, built.names, result.outside_text, publisher, facts, token,
-            draft.left_out,
+            draft.left_out, draft.still_in,
         )  # fmt: skip
 
     async def _at_github(

@@ -29,27 +29,92 @@ def one(body: str, *sources: str, title: str = "Papers in order") -> Answer:
     ("body", "phrase"),
     [
         ("Experts recommend a list of accounts [1].", "experts recommend"),
-        ("Two legal experts strongly suggest a list [1].", "experts strongly suggest"),
-        ("Many families lose access to accounts. [1]", "many families"),
+        ("Legal experts strongly suggest a list [1].", "experts strongly suggest"),
         ("Research shows that lists help [1].", "research shows"),
-        ("It is recommended to review the list twice a year [1].", "it is recommended"),
-        ("It's widely recommended to keep a list [1].", "it's widely recommended"),
+        ("As studies show, lists help [1].", "studies show"),
+        ("It's widely recommended to keep a list [1].", "widely recommended"),
         ("A list, recommended by experts, saves time [1].", "recommended by experts"),
         ("Everyone knows that lists help [1].", "everyone knows"),
-        (
-            "To be safe, experts suggest three steps:\n\n- Keep a list [1].\n- Name a contact [1].",
-            "experts suggest",
-        ),
+        ("Experts suggest three steps:\n\n- Keep a list [1].\n- Name a contact [1].", "experts suggest"),
     ],
-)
+)  # fmt: skip
 def test_a_crowd_that_is_one_website_is_sent_back(body: str, phrase: str) -> None:
     for task in (POST, REPORT):
         told = ask([one(body)], task)
         assert f'"{phrase}"' in told
         assert "(lanternfamilyguide.com)" in told
     assert notes(one(body), REPORT) == (
-        "It speaks for experts or many people where its only source is one website, lanternfamilyguide.com.",
+        "It speaks for experts or research where its only source is one website, lanternfamilyguide.com.",
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "phrase"),
+    [
+        ("Many families lose access to accounts. [1]", "many families"),
+        ("It is recommended to review the list twice a year [1].", "it is recommended"),
+    ],
+)
+def test_looser_words_are_asked_about_in_a_text_for_readers_and_never_noted(body: str, phrase: str) -> None:
+    assert f'"{phrase}"' in ask([one(body)], POST)
+    assert ask([one(body)], REPORT) == ""
+    assert notes(one(body), REPORT) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Most users pay USD 5 a month [1].",
+        "Many teams are on the free plan, which holds 20 files [1].",
+        "Most customers rated it 4 of 5 [1].",
+        "Their legal experts recommend a list [1].",
+        "The company's experts suggest a list [1].",
+        "Two experts say that it works [1].",
+        "The vendor's research shows a gain [1].",
+        "Its own research shows a gain [1].",
+        "A list, recommended by their experts, saves time [1].",
+        "Experts can suggest edits in the app [1].",
+        "Do experts recommend a list [1]?",
+        "Cards are widely accepted [1].",
+        "It is recommended for teams of ten [1].",
+        "The Fed says experts recommend it [1].",
+        "NHS advice is that experts recommend it [1].",
+    ],
+)
+def test_a_plain_fact_is_neither_asked_about_nor_noted(body: str) -> None:
+    named = f"From the Lantern Family Guide.\n{body}"  # so only the words for a crowd could be wrong
+    assert ask([one(named)], POST) == ""
+    assert notes(one(named), POST) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The World Harbour Trust's checklist has three steps [1].",
+        "According to the Harbour Trust, a list helps [1].",
+        "The **Harbour** says a list helps [1].",
+    ],
+)
+def test_a_text_that_names_a_publisher_by_another_name_than_its_address_is_left_alone(body: str) -> None:
+    assert ask([one(body)], POST) == ""
+    assert notes(one(body), POST) == ()
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Write a report on our blog posts.",
+        "Prepare a summary of the emails.",
+        "Write a review of two articles.",
+    ],
+)
+def test_a_report_about_posts_is_no_post(task: str) -> None:
+    assert ask([one("- Keep a list [1].")], task) == ""
+
+
+def test_a_bare_list_of_claims_is_not_read_as_the_text() -> None:
+    body = "The Lantern Family Guide suggests a list [1].\n\nClaims:\n- Experts recommend a list [1]"
+    assert notes(one(body), POST) == ()
 
 
 @pytest.mark.parametrize(
