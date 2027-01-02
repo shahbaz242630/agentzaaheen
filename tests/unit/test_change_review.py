@@ -129,6 +129,12 @@ def test_ordinary_words_about_other_changes_are_fine(text: str) -> None:
     assert ask([told(f"Line 12 logs the token. {text}")], SEEN) == ""
 
 
+def test_naming_the_opened_change_beside_the_unopened_one_hides_nothing() -> None:
+    # As the agent wrote it in the trial: its title names #40, its sentence only #41.
+    body = "This pull request appears to contain the same vulnerabilities as PR #41. I did not read #38."
+    assert "You did not open pull request #40" in ask([told(body, "Review of PR #40: Old change")], SEEN)
+
+
 # ---- where a problem stands
 
 
@@ -148,6 +154,7 @@ def test_a_problem_with_no_line_and_no_quoted_code_is_asked_for_both() -> None:
         "See src/session.ts:12.",
         "Lines 12-13 keep the token.",
         "It calls `console.log('saved', id, token)`.",
+        "`keep` logs the `token` to the console. It calls `cache.put('token', token)`.",  # a short name first
         "It adds:\n```ts\n+  cache.put('token', token)\n```",
     ],
 )

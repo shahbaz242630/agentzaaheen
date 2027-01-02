@@ -66,7 +66,8 @@ _NO_LINE = re.compile(  # problems that stand in no changed line
     re.IGNORECASE,
 )
 _TESTS = re.compile(r"\b(?:un)?test(?:s|ed|ing)?\b|\bcoverage\b", re.IGNORECASE)
-_QUOTED = re.compile(r"`([^`\n]{6,300})`")
+# Short names too, or the next pair would be read from the wrong mark.
+_QUOTED = re.compile(r"`([^`\n]{1,300})`")
 _FENCED = re.compile(r"```[\w+#-]{0,15}\n([^`]*)```")
 _CODE_SIGN = re.compile(r"[()=\[\]{};'\"<>]")
 
@@ -150,11 +151,14 @@ def judged(finding: Told, seen: Changes) -> tuple[int, ...]:
     """The pull requests ``finding`` passes a verdict on though the run did not open them."""
     if not seen.opened:
         return ()
-    about = _numbers(finding.title, seen.listed)
+    about = [n for n in _numbers(finding.title, seen.listed) if n not in seen.opened]
+    alone = bool(about) and not any(n in seen.opened for n in _numbers(finding.title, seen.listed))
     found: list[int] = []
     for sentence in (finding.title, *_SENTENCE.split(finding.body)):
         if _JUDGES.search(sentence) and not _NO_VERDICT.search(sentence):
-            found += [n for n in _numbers(sentence, seen.listed) or about if n not in seen.opened]
+            named = _numbers(sentence, seen.listed)
+            found += [n for n in named if n not in seen.opened]
+            found += about if alone or not named else []  # "this one has the same flaws as #41"
     return tuple(dict.fromkeys(found))
 
 
