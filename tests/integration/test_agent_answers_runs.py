@@ -62,7 +62,7 @@ def test_one_answer_keeps_several_findings_with_their_kind_and_severity(
     (outage, price) = rows
     assert price[:3] == ("Price cut", "risk", "P2")
     assert outage[:3] == ("Outage", "incident", "P2")  # P1 needs a cited link
-    assert "P1 needs at least one cited source link: it was kept as P2." in outage[3]
+    assert "Code keeps P1 only with a cited source link, so it stands as P2 here" in outage[3]
 
 
 def test_a_declined_task_ends_finished_as_declined_with_its_reason(
