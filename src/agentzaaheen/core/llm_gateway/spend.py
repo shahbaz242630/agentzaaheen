@@ -42,14 +42,14 @@ class Use(StrEnum):
     BOARD_REVIEW = "board-review"  # the Board reviewer's note on a chain run's result (ADR-049 slice d)
 
 
-# The Board reviewer's cap is small: one short call (output capped) per finished chain run, and the
+# The Board reviewer makes a few short calls (output capped) for each scheduled job, every night; the
 # USD 180 total still holds for every use together.
 CAPS_USD: dict[Use, int] = {
     Use.HEADS: 60,
     Use.CODE_REVIEW: 20,
     Use.COMPUTER_USE: 20,
     Use.BOARD_CHAT: 80,
-    Use.BOARD_REVIEW: 10,
+    Use.BOARD_REVIEW: 50,
 }
 TOTAL_STOP_USD = 180
 NOTICE_PERCENT = 80
