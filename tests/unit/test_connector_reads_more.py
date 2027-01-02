@@ -30,6 +30,7 @@ from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, So
 from agentzaaheen.core.sdk.code_review import (
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
+    MAX_PATCHES_CHARS,
     CheckResult,
     OpenPull,
     OpenPulls,
@@ -262,6 +263,45 @@ def test_a_pull_request_is_handed_over_with_each_files_change_and_what_was_left_
     assert "logo.png (added, +0 -0): no change shown" in text
     assert '{"path": "src/late.py", "ref": "feature/checkout"}' in text
     assert "Changed files: 4 (all listed)" in text
+
+
+def test_a_changed_line_has_its_number_and_the_tests_among_the_files_are_named() -> None:
+    patch = "@@ -10,2 +10,3 @@\n def pay():\n+    log(token)\n     send()"
+    files = (
+        ChangedFile(path="src/pay.py", change="modified", additions=1, deletions=0, patch=patch),
+        ChangedFile(
+            path="tests/test_pay.py", change="added", additions=1, deletions=0, patch="@@ -0,0 +1 @@\n+x"
+        ),
+    )
+    text = pull_request_text("Eva", _pr(files=files, changed_files=2))
+    assert "\n10  def pay():\n11 +    log(token)\n12      send()\n" in text
+    assert "Test files among the changed files: tests/test_pay.py\n" in text
+    assert "its line number in the new file" in text
+    assert "Test files among the changed files: none" in pull_request_text("Eva", _pr(files=files[:1]))
+
+
+def test_the_line_numbers_stay_inside_the_reading_limit() -> None:
+    patch = ("@@ -0,0 +1,2990 @@\n" + "+\n" * 2_990)[:MAX_PATCH_CHARS]
+    files = tuple(
+        ChangedFile(path=f"src/a{n}.py", change="added", additions=2_990, deletions=0, patch=patch)
+        for n in range(4)
+    )
+    text = pull_request_text("Eva", _pr(files=files))
+    assert len(text) < 4 * MAX_PATCH_CHARS + 2_000
+    assert text.count("[this change was cut") == 4
+
+
+def test_many_short_lines_in_many_files_stay_inside_the_whole_limit() -> None:
+    patch = "@@ -0,0 +1,1100 @@\n" + "+\n" * 1_100
+    files = tuple(
+        ChangedFile(path=f"src/a{n}.py", change="added", additions=1_100, deletions=0, patch=patch)
+        for n in range(10)
+    )
+    text = pull_request_text("Eva", _pr(files=files, changed_files=10))
+    assert len(text) < MAX_PATCHES_CHARS + 2_500
+    assert (
+        'src/a9.py (added, +1100 -0): not shown (the reading limit was reached); read it with {"path"' in text
+    )
 
 
 def test_a_cut_description_and_more_files_than_listed_are_said() -> None:

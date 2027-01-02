@@ -116,6 +116,12 @@ Rules held in code, not by asking nicely:
 - **Calls left are calls to use.** An answer that leaves work out, or says that its calls were used up when
   they were not, is asked once to go on (:mod:`~agentzaaheen.core.runner.left_out`). A limit that was not
   reached is noted on the finding.
+- **Judge only what was opened, and say where.** A review that judges a pull request the run did not open, or
+  tells a problem with no line of the change, is asked once to put it right; the line of quoted code and the
+  changes left unread are added by code (:mod:`~agentzaaheen.core.runner.change_review`).
+- **A slip of form loses nothing.** Quoted code inside an answer, findings in blocks of their own, a heading
+  with no text and a tool's name as the source are read as meant
+  (:mod:`~agentzaaheen.core.runner.answer_form`).
 - **What a tool gave is kept.** The answer's figures that stand in a tool's own answer go with the finding
   (:mod:`~agentzaaheen.core.policy.read_figures`), so the Board does not take a newer number
   for a made-up one.
@@ -187,7 +193,15 @@ from agentzaaheen.core.policy.read_figures import (
     team_marks,
     unseen_marks,
 )
-from agentzaaheen.core.runner import number_sources, number_words, one_voice, page_words, passed_on
+from agentzaaheen.core.runner import (
+    answer_form,
+    change_review,
+    number_sources,
+    number_words,
+    one_voice,
+    page_words,
+    passed_on,
+)
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
 from agentzaaheen.core.runner.left_out import BRIEF_ONLY, FROM_BRIEF, go_on, limit_note, not_found_on_web
@@ -268,7 +282,6 @@ def call_target(spec: ToolSpec, args: Mapping[str, object]) -> tuple[Target | No
     return Target(kind=kind, ref=ref), rest
 
 
-_BLOCK = re.compile(r"```[ \t]*(tool|answer)[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _URL = re.compile(r"https://[^\s<>\"'`)\]]+")
 _NAME = re.compile(r"^\s*name\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 _ARGS = re.compile(r"^\s*args\s*[:=]\s*(.*)\Z", re.IGNORECASE | re.MULTILINE | re.DOTALL)
@@ -327,7 +340,7 @@ NO_FAILURES: Mapping[str, str] = MappingProxyType({})
 WORDS = "words"  # sent back for how it words its numbers and sources
 # Reasons an answer is sent back for that find no fault in what it says: it is to add something
 # (or, for "passed_on", a fault that code notes on the finding when it stays).
-ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", "one_voice", WORDS})
+ONLY_ADDS = frozenset({"left_out", "numbers", "passed_on", "one_voice", "change", WORDS})
 CUSTOM_TOOLS = "mcp."  # how a custom server's tools are named: their answers are not our own words
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -762,8 +775,14 @@ class StepShape:
         prices: SourcePrices | None = None,
         price_asked: bool = False,
         cannot_run: Sequence[str] = (),
+        read: Sequence[str] = (),
     ) -> None:
-        """``cannot_run``: its card's tools with nothing behind them in this run; asked for, it is told so."""
+        """``cannot_run``: its card's tools with nothing behind them in this run; asked for, it is told so.
+
+        ``read``: the tools that answered so far; they have no link, so a sources line may just name them.
+        """
+        self._read = read
+        self._refused: list[str] = []  # this step's refused texts: the best of them, if the last try fails
         self._tools = tools
         self._cannot_run = frozenset(cannot_run)
         self._seen = seen
@@ -785,21 +804,37 @@ class StepShape:
         """The step, checked by code; a :class:`ShapeRefusal` says what was wrong.
 
         An answer sent back only for a price's source number is kept, with its note, when the last try
-        is refused too: that check never costs a run its answer.
+        is refused too: that check never costs a run its answer. Nor does any other slip of form that the
+        last try may have: an earlier answer that passes as the last one would is used (the newest first).
         """
         self._tries += 1
         try:
             return self._checked(answer)
         except ShapeRefusal:
-            if self._kept is None or self._tries <= MAX_RETRIES:
+            if self._tries <= MAX_RETRIES:
+                self._refused.append(answer)
                 raise
-            return self._kept
+            earlier = self._kept or self._earlier()
+            if earlier is None:
+                raise
+            return earlier
+
+    def _earlier(self) -> Answer | None:
+        """The newest refused answer of this step that passes by the rules of the last try, if any."""
+        for text in reversed(self._refused):
+            try:
+                found = self._checked(text)
+            except ShapeRefusal:
+                continue
+            if isinstance(found, Answer):
+                return found
+        return None
 
     def _checked(self, answer: str) -> Call | Answer:
-        blocks = _BLOCK.findall(answer)
-        if len(blocks) != 1:
+        step = answer_form.joined(answer_form.blocks(answer))
+        if step is None:
             raise ShapeRefusal("loop.one_block", "write exactly one ```tool block or one ```answer block.")
-        kind, body = blocks[0][0].lower(), blocks[0][1]
+        kind, body = step
         return self._call(body) if kind == "tool" else self._answer(body)
 
     def _call(self, body: str) -> Call:
@@ -848,7 +883,7 @@ class StepShape:
         if declined is not None and declined.group(1).strip().lower() not in _NOT_DECLINED:
             return self._declined(body, declined.group(1))
         self._page_opened_first()  # before the form: a try spent on a form it must rewrite anyway is lost
-        parts = answer_parts(body)
+        parts = answer_form.with_headings(answer_parts(body))
         if len(parts) > MAX_ANSWERS:
             raise ShapeRefusal(
                 "loop.many_findings",
@@ -892,7 +927,9 @@ class StepShape:
         listed = found.group(1) if found else ""
         links = [self._as_shown(u.rstrip(".,;:")) for u in _URL.findall(listed)]
         sources = tuple(dict.fromkeys(links))
-        if not sources and listed.strip().lower() not in {"none", ""}:
+        tools_named = not sources and answer_form.named_tools(listed, self._read, self._seen)
+        wordy = not sources and not tools_named and not answer_form.no_sources(listed)
+        if wordy and self._tries <= MAX_RETRIES:  # on the last try the line goes, not the whole answer
             raise ShapeRefusal(
                 "loop.bad_sources",
                 f"list sources as https links separated by commas, or 'none'.{self._links_shown()}",
@@ -915,7 +952,7 @@ class StepShape:
             text = text[:start] + text[end:]
         text, removed = unlinked(text)  # a link counts only on the sources line
         # An answer done again may copy our own notes from the last one: code writes them anew.
-        text = split_notes(text.strip())[0]
+        text, whole_code = answer_form.hold_code(answer_form.tidy(split_notes(text.strip())[0]))
         if not text:
             raise ShapeRefusal("loop.empty", "write the answer itself after the title and sources lines.")
         if len(sources) > MAX_SOURCES:
@@ -925,7 +962,7 @@ class StepShape:
         # 18 Dec: agents whose tools give numbers, not links, kept writing [1] after "sources: none").
         # When links were shown, a stray number is still sent back, so the model lists the real link.
         unlinked_marks = 0
-        if not sources and not _URL.search(self._seen):
+        if not sources and (tools_named or not _URL.search(self._seen)):
             text, unlinked_marks = _UNMARK.subn("", text)
         points_at = source_numbers(listed, links, text)
         text, astray = without_stray(text, points_at)
@@ -943,6 +980,7 @@ class StepShape:
             lambda m: f"[{', '.join(str(sources.index(points_at[n]) + 1) for n in marker_numbers(m))}]", text
         )
         body, kept, notes = cited(text[:MAX_BODY], sources)
+        body, notes = whole_code(body), (*notes, *((answer_form.SOURCES_WORDS,) if wordy else ()))
         if wrong:
             named = ", ".join(w.said for w in wrong)
             notes = (*notes, f"The source number may be wrong for {named}: another page opened shows it.")
@@ -1454,6 +1492,15 @@ def _named(answer: Answer, shown: Mapping[str, str]) -> Answer:
     return replace(first, more=tuple(more))
 
 
+def _told(answers: Sequence[Answer]) -> list[change_review.Told]:
+    """Each finding as the checks of a code review read it."""
+    grave = {FindingKind.RISK, FindingKind.INCIDENT}
+    return [
+        change_review.Told(a.title, a.body, serious=a.kind in grave or a.severity is not Severity.P3)
+        for a in answers
+    ]
+
+
 def _as_written(answer: Answer) -> str:
     """A checked answer back in the shape it was written in, for the talk."""
     parts = [
@@ -1559,6 +1606,7 @@ class ToolLoopWork:
                 prices=prices,
                 price_asked=price_asked,
                 cannot_run=ticket.door.cannot_run,
+                read=read,
             )
             try:
                 step = await _asked(ticket.model, talk, shape)
@@ -1679,6 +1727,7 @@ class ToolLoopWork:
             ("passed_on", passed_on.ask(passed)),
             ("numbers", number_sources.ask(numbers, read, facts=given_facts)),
             ("one_voice", one_voice.ask(web, self.task, brief=bool(brief_text(self.brief)))),
+            ("change", change_review.ask(_told(step.findings), self._changes(shown))),
         )
         for name, words in reasons:
             if words and name not in asked:
@@ -1723,6 +1772,11 @@ class ToolLoopWork:
             return ""
         asked.add(why)
         return words
+
+    def _changes(self, shown: Mapping[str, str]) -> change_review.Changes:
+        """The proposed changes it opened; none for a chain's step, which may pass on the step before it."""
+        passes_on = self.handed is not None and self.handed.step
+        return change_review.Changes() if passes_on else change_review.changes_in(shown)
 
     def _unable(self) -> bool:
         """Whether code knows that not one of its tools has anything to answer from in its project."""
@@ -1843,6 +1897,10 @@ class ToolLoopWork:
             )
             if WEB_READ in read:
                 answers = tuple(replace(a, notes=(*a.notes, *one_voice.notes(a, self.task))) for a in answers)
+            reviewed = change_review.notes(_told(answers), self._changes(shown or {}))
+            answers = tuple(
+                replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, reviewed, strict=True)
+            )
             missing = notes_for(covers, [f"{a.title}\n{a.body}" for a in answers])
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
