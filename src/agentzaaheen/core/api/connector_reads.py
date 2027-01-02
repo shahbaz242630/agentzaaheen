@@ -80,9 +80,11 @@ from agentzaaheen.core.sdk import (
     only_known,
     say,
 )
+from agentzaaheen.core.sdk.code_lines import NUMBERS_SAY, numbered, which_tests
 from agentzaaheen.core.sdk.code_review import (
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
+    MAX_PATCHES_CHARS,
     MAX_PR_NUMBER,
     CheckResult,
     OpenPulls,
@@ -337,21 +339,25 @@ def pull_request_text(project: str, pr: PullRequestRead) -> str:
         pr.body or "(none)",
         *checks_text(pr.checks),
         f"Changed files: {pr.changed_files} ({listed})",
+        *([which_tests([f.path for f in pr.files], pr.changed_files), NUMBERS_SAY] if pr.files else []),
     ]
+    room = MAX_PATCHES_CHARS  # the line numbers count too, so the whole never grows past the reading limit
     for f in pr.files:
         head = f"--- {f.path} ({f.change}, +{f.additions} -{f.deletions})"
         if f.why_no_patch == "secret":
             lines.append(f"{head}: a file that may hold secrets, so its change is never shown")
         elif f.why_no_patch == "binary_or_large":
             lines.append(f"{head}: no change shown (not text, or too large for GitHub to show)")
-        elif f.why_no_patch == "over_total":
+        elif f.why_no_patch == "over_total" or room <= 0:
             ref = f', "ref": "{pr.head}"' if is_plain_ref(pr.head) else ""
             lines.append(
                 f'{head}: not shown (the reading limit was reached); read it with {{"path": "{f.path}"{ref}}}'
             )
         else:
-            lines += [head, f.patch or ""]
-            if f.cut:
+            change, cut = numbered(f.patch or "", min(MAX_PATCH_CHARS, room))
+            room -= len(change)
+            lines += [head, change]
+            if f.cut or cut:
                 lines.append(f"[this change was cut at {MAX_PATCH_CHARS} characters]")
     return "\n".join(lines)
 
