@@ -24,12 +24,18 @@ import re
 from collections.abc import Sequence
 
 from agentzaaheen.core.runner.one_voice import for_readers
-from agentzaaheen.core.runner.source_prices import MARKER, amounts_in, has_amount
+from agentzaaheen.core.runner.source_prices import MARKER, amounts_in, count_amounts, has_amount
 from agentzaaheen.core.sdk.own_notes import split_notes
 
 MAX_LINES = 2  # of its own lines quoted back
 MAX_QUOTE = 140
 _MARKET = re.compile(r"\b(?:competitors?|the market|rivals?)\b", re.IGNORECASE)
+# Texts that go to readers under other names than those one_voice knows.
+_PUBLIC = re.compile(
+    r"\b(?:draft|write|create|compose|prepare|make)\b[^.?!\n]{0,80}"
+    r"\b(?:updates?|copy|captions?|landing page|website|social|brochure|ads?)\b",
+    re.IGNORECASE,
+)
 _LISTED = re.compile(r"\(([a-z]{4,20}(?:(?:, (?:and )?| and )[a-z]{4,20}){2,7})\)")
 _LEFT_OUT = re.compile(
     r"\b(?:leave out|without|not|never|except|skip|ignore|no)\b[^.;:]{0,60}\Z", re.IGNORECASE
@@ -47,7 +53,8 @@ _PARTS = {
 }  # fmt: skip
 _BRIEF = re.compile(r"[\[(](?:from )?(?:the |our )?(?:project(?:'s)? )?brief[\])]", re.IGNORECASE)
 _NO_MORE = re.compile(
-    r"\b(?:no longer|not|old|used to|was|were|planned|plans? to|will|soon|from next|goal|target)\b"
+    r"\b(?:no longer|not|old|used to|was|were|planned|plans? to|will|soon|from next|goal|target"
+    r"|to (?:run|host|operate|build|make|keep))\b"
     r"|n['\u2019]t\b",
     re.IGNORECASE,
 )
@@ -65,7 +72,8 @@ _NOT_SAID = re.compile(
 )
 # A note that is fine with its line, or asks for something beside it or for another source number.
 _BESIDE = re.compile(
-    r"\b(?:keep|is (?:right|correct|fine|good)|well[- ]sourced|beside|next to|add|source \d"
+    r"\b(?:keep|is (?:right|correct|fine|good|accurate|clear|strong)|lacks why"
+    r"|well[- ]sourced|beside|next to|add|source \d"
     r"|source numbers?|cites?)\b",
     re.IGNORECASE,
 )
@@ -74,7 +82,7 @@ _UNSAFE = re.compile(r"https?://\S*|[\"<>`\u201c\u201d\x00-\x1f]")
 
 def market(task: str) -> bool:
     """Whether ``task`` asks for a report on competitors or the market, not for a text for readers."""
-    return _MARKET.search(task) is not None and not for_readers(task)
+    return _MARKET.search(task) is not None and not (for_readers(task) or _PUBLIC.search(task))
 
 
 def untold(task: str, text: str) -> tuple[str, ...]:
@@ -96,12 +104,12 @@ def own_price(task: str, text: str, brief: str, project: str = "") -> str:
     """The brief's sentence with the project's own price, when ``text`` gives others' and not that; or ""."""
     if not market(task) or not any(has_amount(x) and MARKER.search(x) for x in text.splitlines()):
         return ""
-    who = (
-        rf"|(?:{re.escape(project)}|it|the (?:app|product|service)) (?:costs|is priced at)\b"
-        if project
-        else ""
+    who = rf"|{re.escape(project)} costs" if project else ""
+    ours = re.compile(  # the amount comes at once: "Our price is half of theirs" tells another one
+        rf"(?:(?:our |the |its )?(?:price|pricing)(?::| is){who})\s"
+        r"(?:only |just )?(?:[a-z]{2,3}|[$€£¥₹])?\s?\d",
+        re.IGNORECASE,
     )
-    ours = re.compile(rf"(?:(?:our |the |its )?(?:price|pricing)(?::| is\b){who})", re.IGNORECASE)
     priced = [s.strip() for s in _SENTENCE.split(brief) if has_amount(s)]
     own = [s for s in priced if ours.match(s) and not _NO_MORE.search(s)]
     if (
@@ -119,7 +127,7 @@ def mixed(text: str) -> tuple[str, ...]:
     return tuple(
         line.strip()
         for line in text.splitlines()
-        if _BRIEF.search(line) and MARKER.search(line) and "|" not in line and len(amounts_in(line)) > 1
+        if _BRIEF.search(line) and MARKER.search(line) and "|" not in line and count_amounts(line) > 1
     )
 
 

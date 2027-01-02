@@ -90,6 +90,11 @@ def _amounts(text: str) -> Iterable[tuple[str, frozenset[Amount]]]:
         yield " ".join(found[0].split()), frozenset((currency, value * by) for value in values)
 
 
+def count_amounts(text: str) -> int:
+    """How many amounts of money ``text`` writes."""
+    return sum(1 for _ in _AMOUNT.finditer(text))
+
+
 def has_amount(text: str) -> bool:
     """Whether ``text`` names an amount of money."""
     return _AMOUNT.search(text) is not None
