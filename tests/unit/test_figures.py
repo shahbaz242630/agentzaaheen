@@ -130,3 +130,8 @@ def test_many_blank_lines_are_read_fast() -> None:
     began = time.perf_counter()
     new_figures("\n" * 20_000 + "1", "1")
     assert time.perf_counter() - began < 1
+
+
+def test_capitals_in_parts_with_no_digit_are_no_figure() -> None:
+    assert new_figures("The key is READ-ONLY.", "") == NONE
+    assert new_figures("It is ISO-27001.", "It is READ-ONLY.") == NewFigures(identifiers=1)
