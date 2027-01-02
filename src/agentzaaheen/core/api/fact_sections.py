@@ -9,9 +9,9 @@ summaries keep each day's numbers. Rules:
 - The whole health is as old as the oldest reading it rests on. A source that cannot be read any more
   leaves an old reading: shown as one, with when it was, and never counted as how things are.
 - An old card gives no numbers. A number that is not known is never written as 0.
-- A number stands beside what it was on the newest earlier day it was kept. A total that starts again
-  each month belongs to the month it was read in, in UTC as the services count it, and is only compared
-  within that month.
+- A number stands beside its last reading of an earlier day, with the time of that reading
+  (:mod:`~agentzaaheen.core.api.fact_earlier`). A total that starts again each month belongs to the month it
+  was read in, in UTC as the services count it, and is only compared within that month.
 - Labels, titles and sources are our own words. A card's lines and details can hold a branch or an
   address someone chose, so they are quotes.
 """
@@ -19,10 +19,10 @@ summaries keep each day's numbers. Rules:
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from agentzaaheen.core.api.fact_checkpoint import many
+from agentzaaheen.core.api.fact_earlier import Reading, amount_of, earlier_of, number_id, readings, value_of
 from agentzaaheen.core.api.fact_standing import (
     OURS,
     Standing,
@@ -34,16 +34,13 @@ from agentzaaheen.core.api.fact_standing import (
     why_outdated,
     why_unread,
 )
-from agentzaaheen.core.api.facts import metric_text
 from agentzaaheen.core.api.running_totals import is_running_total, since_first
-from agentzaaheen.core.api.summary import read_summary
-from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown, Percent, Tone
+from agentzaaheen.core.api.views import Card, Metric, NotKnown, Tone
 from agentzaaheen.core.sdk import explain
 from agentzaaheen.core.sdk.code_review import OpenPulls
 from agentzaaheen.core.sdk.fact_sheet import (
-    MAX_VALUE,
-    Earlier,
     Fact,
+    FactSheet,
     FactState,
     Quote,
     QuoteKind,
@@ -171,12 +168,13 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
     day: date,
     now: datetime,
     holds_customer: HoldsCustomer,
+    before: Sequence[FactSheet] = (),
 ) -> tuple[Fact, ...]:
-    """Every number of every connected source, each beside what it was on the newest earlier day.
+    """Every number of every connected source, each beside its last reading of an earlier day.
 
-    ``earlier``: the daily summaries, newest first (``None``: they could not be read).
+    ``earlier``: the daily summaries (``None``: they could not be read). ``before``: the sheets made before.
     """
-    kept = [] if earlier is None else _kept(earlier, day)
+    kept = readings(earlier or (), before, day)
     facts: list[Fact] = []
     old = outdated(found)
     for card in real_cards(cards):
@@ -185,7 +183,7 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
             continue
         names: set[str] = set()
         for metric in card.metrics:
-            name = f"numbers.{slug(card.id)}.{slug(metric.label)}"
+            name = number_id(card.id, metric.label)
             if name not in names:  # a card says each number once; a second one is never guessed apart
                 names.add(name)
                 number = _number(name, card, metric, kept, now, holds_customer)
@@ -196,7 +194,7 @@ def number_facts(  # noqa: PLR0913, PLR0917  # the cards, how services stand, th
     for one in silent(found, cards):
         says = f"The numbers of {one.service.name} are not known: it could not be read. That is not zero."
         facts.append(_note(f"numbers.{slug(one.service.id)}", says, one.code or SheetReason.PARTLY_READ))
-    if earlier is None and any(fact.value is not None for fact in facts):
+    if earlier is None and any(f.value is not None and f.earlier is None for f in facts):
         says = "What the numbers were on earlier days could not be read."
         facts.append(_note("numbers.earlier", says, "store.failed"))
     return tuple(facts) or (_no_numbers(found),)
@@ -220,15 +218,11 @@ def _no_numbers(found: Sequence[Standing]) -> Fact:
                 source=OURS, weight=0)  # fmt: skip
 
 
-def _bare(metric: Metric) -> Metric:
-    return metric.model_copy(update={"detail": None})
-
-
 def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before, and when
     name: str,
     card: Card,
     metric: Metric,
-    kept: Sequence[_Day],
+    kept: Mapping[str, Sequence[Reading]],
     now: datetime,
     holds_customer: HoldsCustomer,
 ) -> Fact:
@@ -236,7 +230,7 @@ def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before,
     if isinstance(metric.value, NotKnown):
         return Fact(id=name, section=Section.NUMBERS, state=FactState.UNKNOWN, source=card.source,
                     says=f"{label}: not known. That is not zero.", reason=metric.value.reason)  # fmt: skip
-    amount, unit = _amount(metric)
+    amount, unit = amount_of(metric)
     read_at = card.last_success_at or now
     # "This month" is told in our words, from the first of the month it was read in; other details are quoted.
     said = since_first(metric, read_at.astimezone(UTC).date())
@@ -251,66 +245,12 @@ def _number(  # noqa: PLR0913, PLR0917  # the number, its card, the days before,
         says=f"{label}{said}",
         source=card.source,
         read_at=read_at,
-        value=metric_text(_bare(metric))[:MAX_VALUE],
+        value=value_of(metric),
         amount=amount,
         unit=unit,
-        earlier=_earlier(card.id, metric, unit, kept, read_at),
+        earlier=earlier_of(name, unit, read_at, kept, monthly=is_running_total(metric)),
         quotes=quotes,
     )
-
-
-def _amount(metric: Metric) -> tuple[int, str]:
-    value = metric.value
-    if isinstance(value, Money):
-        return value.minor, value.currency
-    if isinstance(value, Percent):
-        return value.basis_points, "bp"
-    if isinstance(value, Count):
-        return value.value, "count"
-    raise TypeError("a number that is not known has no amount")
-
-
-@dataclass(frozen=True)
-class _Day:
-    """One earlier day's known numbers, by card and label, and when its summary was made."""
-
-    day: date
-    made_at: datetime
-    numbers: Mapping[tuple[str, str], Metric]
-
-
-def _kept(rows: Sequence[SummaryRow], day: date) -> list[_Day]:
-    """The days before ``day`` that can still be read, newest first."""
-    days: list[_Day] = []
-    for row in sorted((r for r in rows if r.day < day), key=lambda r: r.day, reverse=True):
-        summary = read_summary(row.facts)
-        if summary is not None:
-            numbers = {(s.card, m.label): m for s in summary.sources for m in s.metrics}
-            known = {k: m for k, m in numbers.items() if not isinstance(m.value, NotKnown)}
-            days.append(_Day(row.day, row.made_at, known))
-    return days
-
-
-def _earlier(card: str, metric: Metric, unit: str, kept: Sequence[_Day], read_at: datetime) -> Earlier | None:
-    """The newest earlier day's value in the same unit; a month's running total within its month only."""
-    for before in kept:
-        old = before.numbers.get((card, metric.label))
-        if old is None:
-            continue
-        amount, old_unit = _amount(old)
-        if old_unit != unit or (is_running_total(metric) and not _same_month(before.made_at, read_at)):
-            return None
-        return Earlier(day=before.day, value=metric_text(_bare(old))[:MAX_VALUE], amount=amount)
-    return None
-
-
-def _same_month(made_at: datetime, read_at: datetime) -> bool:
-    """Whether a summary's numbers were surely read in the month of ``read_at``, in UTC.
-
-    One made on the 1st may hold numbers read just before midnight, so it is never taken for certain.
-    """
-    made, read = made_at.astimezone(UTC), read_at.astimezone(UTC)
-    return made.day > 1 and (made.year, made.month) == (read.year, read.month)
 
 
 # ---- open work

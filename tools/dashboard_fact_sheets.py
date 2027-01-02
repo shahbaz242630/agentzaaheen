@@ -67,7 +67,7 @@ from uuid import UUID
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.fact_builder import Gathered, make_sheet
 from agentzaaheen.core.api.fact_changes import KEPT, Checkpoint, read_checkpoint
-from agentzaaheen.core.api.fact_standing import Link, Service
+from agentzaaheen.core.api.fact_standing import Link, Service, Shared
 from agentzaaheen.core.llm_gateway.cloud_check import KnownNames, customer_details_in
 from agentzaaheen.core.llm_gateway.route import NameSource
 from agentzaaheen.core.policy.fact_sheets import GAP, FactSheetControl, Start, night_began, sheet_day
@@ -95,6 +95,7 @@ DAYS_BACK = 31  # daily summaries looked through for a number's earlier value
 
 Clock = Callable[[], datetime]
 Links = Callable[[WorkspaceRow], Awaitable[Mapping[str, Link]]]
+SharedOf = Callable[[WorkspaceRow], Awaitable[Mapping[str, Shared]]]
 Earlier = Callable[[WorkspaceRow, date, int], Awaitable[Sequence[SummaryRow]]]
 Documents = Callable[[WorkspaceRow], Awaitable[tuple[str, ...] | None]]
 Starts = Callable[[WorkspaceRow], Awaitable[Sequence[Start]]]
@@ -115,6 +116,8 @@ class SheetSources:
     documents: Documents | None = None
     # When its agents and chains start on their schedules (``None``: that cannot be told here).
     starts: Starts | None = None
+    # What accounts shared by the whole install give a project, by service (``None``: there are none).
+    shared: SharedOf | None = None
     waiting: Mapping[str, Counted] = field(default_factory=dict)  # by what waits, in our own words
 
 
@@ -428,6 +431,10 @@ class LaptopFactSheets:
             pulls=code.pulls,
             earlier=await self._read(workspace, self._from.earlier(workspace, day, DAYS_BACK)),
             waiting=waiting,
+            shared={}
+            if self._from.shared is None
+            else await self._read(workspace, self._from.shared(workspace)),
+            before=[one for row in (newest, told) if row and (one := read_sheet(row.sheet))],
             names_listed=listed,
         )
         sheet = await asyncio.to_thread(make_sheet, found, holds_customer)

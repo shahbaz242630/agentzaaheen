@@ -30,6 +30,7 @@ from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.api.agents import SwitchIn
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.board import PostIn
+from agentzaaheen.core.api.fact_standing import Shared
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError, Site
 from agentzaaheen.core.llm_gateway import prints_of
@@ -937,6 +938,10 @@ def test_the_chain_reviews_open_behind_the_workspaces_wall(laptop_url: SecretStr
     assert run(body()) == (0, 0)
 
 
+async def _nothing_shared(_workspace: WorkspaceRow) -> dict[str, Shared]:
+    return {}
+
+
 async def _no_documents(_workspace: WorkspaceRow) -> None:
     """Neither an approved setup nor a listed document."""
 
@@ -960,6 +965,7 @@ def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url
                 switches, SimpleNamespace(schedule=on_time), registry=dashboard.load_plugins([]),  # type: ignore[arg-type]  # only its schedule is asked
                 portfolio=SamplePortfolio(NOW), directory=LAPTOP, off=frozenset(), clock=lambda: NOW,
                 code=ProjectCode(GitHubKeys(), switches.repos_in_use), documents=_no_documents,
+                shared=_nothing_shared,
             )  # fmt: skip
             assert job is not None
             assert await job.tick() == len(LAPTOP.all())
@@ -989,5 +995,6 @@ def test_the_dashboards_fact_sheets_are_made_over_the_laptop_database(laptop_url
 def test_without_a_database_there_are_no_fact_sheets() -> None:
     assert dashboard._fact_sheets(
         None, None, registry=dashboard.load_plugins([]), portfolio=SamplePortfolio(NOW), directory=LAPTOP,
-        off=frozenset(), clock=lambda: NOW, code=ProjectCode(GitHubKeys(), dict), documents=_no_documents,  # type: ignore[arg-type]  # never asked
+        off=frozenset(), clock=lambda: NOW, shared=_nothing_shared,
+        code=ProjectCode(GitHubKeys(), dict), documents=_no_documents,  # type: ignore[arg-type]  # never asked
     ) is None  # fmt: skip

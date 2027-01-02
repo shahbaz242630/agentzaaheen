@@ -242,7 +242,8 @@ class World:
             health=Health.OK, unread=(), sample_left_out=(), changes=(),
             sources=(SourceFact(card="shop-pay", title="Revenue", metrics=(mrr,), flagged=()),),
         )  # fmt: skip
-        return [SummaryRow(day, START, kept.model_dump(mode="json"))][:days]
+        made_at = datetime.combine(day, time(1, 0), UTC)
+        return [SummaryRow(day, made_at, kept.model_dump(mode="json"))][:days]
 
     async def names(self) -> NameSource:
         if self.names_down:
