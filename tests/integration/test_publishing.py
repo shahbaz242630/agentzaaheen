@@ -467,12 +467,16 @@ def test_what_only_an_editor_needs_is_left_out_before_it_is_shown_and_signed(
     test_db: ScratchDb, tmp_path: Path
 ) -> None:
     async def use(w: World) -> None:
-        text = "Water early [1].\n\nClaims and sources:\n- Early water lasts [1]."
+        text = "Water early [1]. See [1] too.\n\nClaims and sources:\n- Early water lasts [1]."
         body = with_notes(text, ["A note."], 1_000)
         review = await w.result(ARTICLE.model_copy(update={"body": body}))
         shown = await w.shown(review)
-        assert shown.plan.text == '---\ntitle: "Garden tips"\ndate: 2026-12-23\n---\n\nWater early.\n'
+        assert (
+            shown.plan.text
+            == '---\ntitle: "Garden tips"\ndate: 2026-12-23\n---\n\nWater early. See [1] too.\n'
+        )
         assert shown.left_out == (MARKS_OUT, CLAIMS_OUT, NOTES_OUT)
+        assert shown.still_in == ("Water early. See [1] too.",)
         done = await w.publishing.publish(SHOP, review, shown.plan.digest, SIGNED, principal=ADMIN)
         assert done.code == "publish.opened"
         [row] = await Publications(w.db.scoped(TENANT, SHOP)).recent()

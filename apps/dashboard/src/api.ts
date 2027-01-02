@@ -584,6 +584,7 @@ export const PublishFile = z.strictObject({
   names: z.array(z.string()), // bare names some sites link by themselves: a help, not a complete list
   outside_text: z.boolean(),
   left_out: z.array(z.string()), // what of the accepted result is not in the file, in the server's own words
+  still_in: z.array(z.string()), // source numbers still in the file, with the words around each: a model's text
   digest: z.string(),
 });
 export type PublishFile = z.infer<typeof PublishFile>;
