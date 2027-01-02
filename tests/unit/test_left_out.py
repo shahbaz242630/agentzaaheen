@@ -84,6 +84,7 @@ def test_what_a_tool_gave_is_kept_with_the_finding(monkeypatch: pytest.MonkeyPat
     result, _ = run([CALL, said], scheduled=True)
     record = RunRecord.of(e.metric_id for e in result.findings[0].evidence)
     assert record.figures == {"github.read": ("91.25%",)}
+    assert record.unseen == ("64%",)
 
 
 @pytest.mark.parametrize(

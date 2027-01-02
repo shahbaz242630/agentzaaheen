@@ -166,7 +166,7 @@ from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.data_sources import NO_OUTAGE, OWN_TOOLS, SourceFacts, call_mark
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
-from agentzaaheen.core.policy.read_figures import calls_mark, figure_marks
+from agentzaaheen.core.policy.read_figures import calls_mark, figure_marks, team_marks, unseen_marks
 from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import ProjectBrief, brief_text, project_name
@@ -1737,15 +1737,31 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, *more)) for a, more in zip(answers, missing, strict=True)
             )
-        calls = (calls_mark(tries, MAX_CALLS),) if tools else ()
+        team = team_marks(role for _, role, _ in _TEAM_LINE.findall((shown or {}).get(FINDINGS_READ, "")))
+        calls = (*team, calls_mark(tries, MAX_CALLS)) if tools else ()
+        given, back = self._given(ticket, shown or {}), self.handed and self.handed.sent_back
+        last = "\n".join((back.result, *back.points)) if back else ""
         found = tuple(
             self._finding(
                 ticket, a, read, frozenset(opened), failed or {},
-                (*figure_marks(f"{a.title}\n{a.body}", shown or {}), *calls),
+                (*figure_marks(f"{a.title}\n{a.body}", shown or {}),
+                 *(unseen_marks(f"{a.title}\n{a.body}", given, last) if shown else ()), *calls),
             )
             for a in answers
         )  # fmt: skip
         return AgentResult(findings=found, messages=posts, declined=step.declined)
+
+    def _given(self, ticket: RunTicket, shown: Mapping[str, str]) -> tuple[str, ...]:
+        """Everything the run was shown that a figure may come from, but for its own version sent back."""
+        return (
+            *shown.values(),
+            facts_section(ticket.facts),
+            self.task,
+            brief_text(self.brief),
+            board_text(ticket.board),
+            *(f"{p.title}\n{p.text}" for p in ticket.past),
+            handed_text(self.handed),
+        )
 
     def _finding(  # noqa: PLR0913, PLR0917  # the answer, and what the run read, opened and noted
         self,

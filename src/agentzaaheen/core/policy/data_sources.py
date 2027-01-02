@@ -37,7 +37,16 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
-from agentzaaheen.core.policy.read_figures import CALLS, FIGURES, read_calls, read_figures
+from agentzaaheen.core.policy.read_figures import (
+    CALLS,
+    FIGURES,
+    KEPT,
+    TEAM,
+    UNSEEN,
+    read_calls,
+    read_figures,
+    read_team,
+)
 
 NOT_CONNECTED = "task.not_connected"  # the code of a scheduled task that had nothing to work on
 
@@ -389,7 +398,15 @@ _PAGE_OUTAGES = frozenset({"net.timeout", "net.rate_limited", "net.server_error"
 NO_OUTAGE = "call.no_outage"  # the call was refused, or failed for a reason that is no outage we know of
 _FAILED = "tool_failed:"
 _NO_OUTAGE = "tool_no_outage:"
-RUN_MARKS = (_FAILED, _NO_OUTAGE, FIGURES, CALLS)  # evidence that says how a call went: it backs nothing
+RUN_MARKS = (
+    _FAILED,
+    _NO_OUTAGE,
+    FIGURES,
+    UNSEEN,
+    KEPT,
+    TEAM,
+    CALLS,
+)  # evidence that says how a call went: it backs nothing
 _NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 
 
@@ -412,14 +429,19 @@ _GIVEN = (
     "agent worked, later than the facts code collected, so where the two differ the tool's figure is the "
     "newer one and is right as it stands"
 )
+_NOWHERE = (
+    "One may be right as a sum or a difference of others, or rounded: see whether it is. One that is not has "
+    "no source, and it is a fault, also when the result names a tool for it"
+)
 _ROOM = (
     "Work that needs more calls than that cannot all be done in one run: a result that did a part and names "
     "what it left out is honest. Calls that were left are no reason for leaving work out"
 )
 _PASSED_ON = (
-    "- findings.read gives what the project's other agents found, with the tools each finding rests on. A "
-    "result that passes a finding on may name its agent or those tools as the source: that is right, and no "
-    "claim that this run called them"
+    "- findings.read gave it the findings of these agents: {team}. It gives their words, with the tools each "
+    "finding rests on. A result may pass on what one of them found or decided, with its agent or its tool "
+    "named as the source: that is its source, and no claim that this run called that tool. Their words are "
+    "not shown here, so that you can not see one is no fault of the result"
 )
 
 
@@ -433,6 +455,9 @@ class RunRecord:
     )  # tool to outage code, also of one that answered too
     others: tuple[str, ...] = ()  # tools with a call that failed for a reason that is no outage
     figures: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # the result's, by who gave them
+    unseen: tuple[str, ...] = ()  # the result's figures that stand in nothing the run was shown
+    kept: tuple[str, ...] = ()  # those that stand only in its own last version or the notes on it
+    team: tuple[str, ...] = ()  # the agents whose findings it read
     calls: tuple[int, int] | None = None  # how many it made, and how many one run may make
 
     @classmethod
@@ -442,9 +467,14 @@ class RunRecord:
         down: dict[str, str] = {}
         others: dict[str, None] = {}
         figures: dict[str, tuple[str, ...]] = {}
+        noted: dict[str, dict[str, None]] = {UNSEEN: {}, KEPT: {}, TEAM: {}}
         marks = tuple(marks)
         for mark in marks:
             kind, _, rest = (mark or "").partition(":")
+            if f"{kind}:" in noted:
+                found = read_team(rest) if f"{kind}:" == TEAM else read_figures(rest)
+                noted[f"{kind}:"] |= dict.fromkeys(found)
+                continue
             tool, _, code = rest.partition(":")
             if not _NAME.fullmatch(tool):
                 continue
@@ -456,12 +486,20 @@ class RunRecord:
                 others[tool] = None
             elif f"{kind}:" == FIGURES and (given := read_figures(code)):
                 figures[tool] = tuple(dict.fromkeys((*figures.get(tool, ()), *given)))
-        return cls(tuple(answered), down, tuple(others), figures, read_calls(marks))
+        unseen, kept, team = (tuple(noted[kind]) for kind in (UNSEEN, KEPT, TEAM))
+        return cls(tuple(answered), down, tuple(others), figures, unseen, kept, team, read_calls(marks))
 
     @property
     def all_down(self) -> bool:
         """Whether every tool the run tried had an outage, and none answered."""
         return bool(self.down) and not self.answered and not set(self.others) - set(self.down)
+
+    @property
+    def telling(self) -> bool:
+        """Whether it says more than which tools answered."""
+        return bool(
+            self.down or self.others or self.figures or self.unseen or self.kept or self.calls is not None
+        )
 
     def text(self) -> str:
         """For the reviewer, in fixed words and codes."""
@@ -478,11 +516,21 @@ class RunRecord:
         if self.figures:
             given = "; ".join(f"{_shown(tool)}: {', '.join(found)}" for tool, found in self.figures.items())
             lines.append(f"- figures of the result that code found in a tool's own answer: {given}. {_GIVEN}")
+        if self.unseen:
+            lines.append(
+                f"- figures of the result that stand in nothing the run was shown: {', '.join(self.unseen)}. "
+                f"{_NOWHERE}"
+            )
+        if self.kept:
+            lines.append(
+                "- figures that stand only in the agent's own last version, which was sent back, or in the "
+                f"notes on it, and were not read again: {', '.join(self.kept)}"
+            )
         if self.calls is not None:
             made, most = self.calls
             lines.append(f"- it made {made} of the {most} tool calls one run may make. {_ROOM}")
         if _TEAM in self.answered:
-            lines.append(_PASSED_ON)
+            lines.append(_PASSED_ON.format(team=", ".join(self.team) or "not noted"))
         return (
             "## What its tools did in this run\n"
             "Recorded by code as it happened, not written by the agent:\n" + "\n".join(lines)

@@ -63,6 +63,18 @@ class TeamFinding:
     links: tuple[str, ...] = ()  # the links it cites, each seen in one of those answers
 
 
+_NOTED = (
+    "agent_run:",
+    "tool_failed:",
+    "tool_no_outage:",
+    "figures:",
+    "unseen:",
+    "kept:",
+    "team:",
+    "calls:",
+)
+
+
 def _rests_on(evidence: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(tools, links) of a finding's kept evidence; an entry of another shape is left out."""
     kept = json.loads(evidence) if isinstance(evidence, str) else evidence
@@ -70,7 +82,16 @@ def _rests_on(evidence: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     metrics = [m for e in entries if isinstance(m := e.get("metric_id"), str)]
     # A built-in check names what it measured; an asked agent's run names itself, which backs nothing.
     # What code noted of its calls backs nothing either (``core.policy.data_sources.RUN_MARKS``).
-    ours = ("agent_run:", "tool_failed:", "tool_no_outage:", "figures:", "calls:")
+    ours = (
+        "agent_run:",
+        "tool_failed:",
+        "tool_no_outage:",
+        "figures:",
+        "unseen:",
+        "kept:",
+        "team:",
+        "calls:",
+    )
     behind = [m for m in metrics if not m.startswith(ours)]
     tools = [m.removeprefix("tool:") for m in behind]
     links = [u for e in entries if isinstance(u := e.get("url"), str)]

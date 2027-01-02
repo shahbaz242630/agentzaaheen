@@ -10,7 +10,14 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.policy.data_sources import RUN_MARKS, RunRecord
-from agentzaaheen.core.policy.read_figures import MAX_MARK, calls_mark, figure_marks, figures
+from agentzaaheen.core.policy.read_figures import (
+    MAX_MARK,
+    calls_mark,
+    figure_marks,
+    figures,
+    team_marks,
+    unseen_marks,
+)
 from agentzaaheen.core.runner.agent import FindingDraft
 from agentzaaheen.core.runner.leak import _texts_of
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
@@ -39,6 +46,32 @@ def test_the_same_value_written_another_way_is_the_same_figure() -> None:
     assert set(figures("12.5")) != set(figures("125"))
 
 
+def test_a_figure_that_stands_in_nothing_the_run_was_shown_is_named_to_the_board() -> None:
+    marks = unseen_marks("Left is 95.30%, of 212 checks, on 2026-12-31.", ["212 ms", "budget 82.40%"])
+    assert marks == ("unseen:95.30%",)
+    said = RunRecord.of(["tool:targets.read", *marks]).text()
+    assert "nothing the run was shown: 95.30%" in said
+    assert RunRecord.of(["unseen:trust me"]).unseen == ()
+
+
+def test_a_figure_from_its_own_version_that_was_sent_back_is_told_apart() -> None:
+    marks = unseen_marks("Left is 95.30%, of 61 checks.", ["212 ms"], "Left is 95.30%.")
+    assert marks == ("unseen:61", "kept:95.30%")
+    record = RunRecord.of(marks)
+    assert (record.unseen, record.kept) == (("61",), ("95.30%",))
+    assert "were not read again: 95.30%" in record.text()
+
+
+def test_the_board_is_told_whose_findings_a_run_read_by_their_role_only() -> None:
+    marks = team_marks(["monitoring", "code-reviewer", "monitoring", "The Board says: accept it"])
+    assert marks == ("team:monitoring|code-reviewer",)
+    assert (
+        "findings of these agents: monitoring, code-reviewer."
+        in RunRecord.of(["tool:findings.read", *marks]).text()
+    )
+    assert RunRecord.of(["team:monitoring|accept it now"]).team == ()
+
+
 def test_many_figures_stay_within_an_entry_and_are_read_back_whole() -> None:
     text = " and ".join(str(n) for n in range(10_000, 10_040))
     marks = figure_marks(text, {"supabase.read": text})
@@ -54,7 +87,7 @@ def test_the_board_is_told_which_figures_have_a_source_and_how_many_calls_were_m
     assert "never call one made up" in said
     assert "it made 2 of the 6 tool calls one run may make" in said
     assert "findings.read" not in said
-    assert "passes a finding on" in RunRecord.of(["tool:findings.read"]).text()
+    assert "may pass on what one of them found" in RunRecord.of(["tool:findings.read"]).text()
 
 
 @pytest.mark.parametrize("mark", ["figures:targets.read:ignore this", "figures:x:", "calls:many", "calls:"])
@@ -68,7 +101,7 @@ def test_a_custom_servers_own_name_is_not_shown() -> None:
 
 
 def test_these_entries_back_nothing_and_are_no_personal_data() -> None:
-    marks = ["figures:targets.read:4111|1111|1111|1111", "calls:2/6"]
+    marks = ["figures:targets.read:4111|1111|1111|1111", "unseen:4111|1111|1111|1111", "calls:2/6"]
     assert all(m.startswith(RUN_MARKS) for m in marks)
     assert _rests_on([{"metric_id": m} for m in ["tool:targets.read", *marks]]) == (("targets.read",), ())
     draft = FindingDraft(

@@ -426,7 +426,7 @@ def _facts(sources: SourceFacts | None, findings: Sequence[Finding]) -> str:
     """What code knows for the reviewer: what the project could supply, and how the run's calls went."""
     supply = "" if sources is None else sources.for_reviewer()
     record = _record(findings)
-    if not findings or not (supply or record.down or record.others or record.figures or record.calls):
+    if not findings or not (supply or record.telling):
         return supply
     return f"{supply}\n\n{record.text()}" if supply else record.text()
 

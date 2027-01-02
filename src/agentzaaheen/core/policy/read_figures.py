@@ -6,6 +6,9 @@ would send far more to a cloud model than the result itself. Instead code compar
 finding only **the result's own figures** that stand in a tool's answer too (:func:`figure_marks`), and how
 many of its calls the run made (:func:`calls_mark`).
 
+The other way round too: a figure that stands in nothing the run was shown is named (:func:`unseen_marks`).
+Without that the list above lent its weight to a wrong number beside it (trial with the real reviewer).
+
 Only that a figure stands there is known, not that the result uses it rightly: that stays the reviewer's.
 A figure of one digit is left out, as it stands in nearly every answer; so are dates, issue numbers, source
 numbers and names with digits in them, like a commit's.
@@ -18,6 +21,9 @@ from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 
 FIGURES = "figures:"
+UNSEEN = "unseen:"
+KEPT = "kept:"
+TEAM = "team:"
 CALLS = "calls:"
 MAX_MARK = 128  # an evidence entry's size
 MAX_FIGURES = 30  # of one tool kept with one finding
@@ -31,6 +37,7 @@ _TOKEN = re.compile(
 )
 # No space between them, so that a row of figures is never read as the number of a card.
 _KEPT = re.compile(r"[\d.:]+%?(?:\|[\d.:]+%?)*")
+_ROLE = re.compile(r"[a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,3}")
 _MADE = re.compile(r"(\d{1,3})/(\d{1,3})")
 
 
@@ -60,16 +67,48 @@ def figure_marks(answer: str, read: Mapping[str, str]) -> tuple[str, ...]:
     marks: list[str] = []
     for tool, said in read.items():
         theirs = figures(said)
-        head = f"{FIGURES}{tool[:80].rstrip('.')}:"
-        line = ""
-        for shown in [shown for value, shown in mine.items() if value in theirs][:MAX_FIGURES]:
-            if len(head) + len(line) + len(shown) + 1 > MAX_MARK:
-                marks.append(head + line)
-                line = ""
-            line = f"{line}|{shown}".strip("|")
-        if line:
-            marks.append(head + line)
+        marks += _entries(
+            f"{FIGURES}{tool[:80].rstrip('.')}:", [shown for value, shown in mine.items() if value in theirs]
+        )
     return tuple(marks)
+
+
+def unseen_marks(answer: str, shown: Iterable[str], sent_back: str = "") -> tuple[str, ...]:
+    """The evidence entries of ``answer``'s figures that stand in nothing the run was ``shown``.
+
+    ``sent_back``: its own last version and the notes on it. A figure that stands only there is told apart: it
+    may have been read in the run before, and it may be the very one that was made up.
+    """
+    known = {value for text in shown for value in figures(text)}
+    before = figures(sent_back)
+    rest = {value: shown for value, shown in figures(answer).items() if value not in known}
+    return (
+        *_entries(UNSEEN, [shown for value, shown in rest.items() if value not in before]),
+        *_entries(KEPT, [shown for value, shown in rest.items() if value in before]),
+    )
+
+
+def _entries(head: str, found: Iterable[str]) -> tuple[str, ...]:
+    """``found`` in as few entries as their size allows."""
+    entries: list[str] = []
+    line = ""
+    for shown in list(found)[:MAX_FIGURES]:
+        if len(head) + len(line) + len(shown) + 1 > MAX_MARK:
+            entries.append(head + line)
+            line = ""
+        line = f"{line}|{shown}".strip("|")
+    return (*entries, head + line) if line else tuple(entries)
+
+
+def team_marks(roles: Iterable[str]) -> tuple[str, ...]:
+    """The evidence entries of the agents whose findings a run read: their role's id, never a word more."""
+    return _entries(TEAM, dict.fromkeys(r for r in roles if _ROLE.fullmatch(r)))
+
+
+def read_team(rest: str) -> tuple[str, ...]:
+    """The roles an entry holds; () for one of another shape."""
+    roles = tuple(rest.split("|"))
+    return roles if all(_ROLE.fullmatch(r) for r in roles) else ()
 
 
 def calls_mark(made: int, most: int) -> str:
@@ -91,4 +130,18 @@ def read_calls(marks: Iterable[str | None]) -> tuple[int, int] | None:
     return None
 
 
-__all__ = ["CALLS", "FIGURES", "calls_mark", "figure_marks", "figures", "read_calls", "read_figures"]
+__all__ = [
+    "CALLS",
+    "FIGURES",
+    "KEPT",
+    "TEAM",
+    "UNSEEN",
+    "calls_mark",
+    "figure_marks",
+    "figures",
+    "read_calls",
+    "read_figures",
+    "read_team",
+    "team_marks",
+    "unseen_marks",
+]

@@ -220,7 +220,7 @@ def _texts_of(draft: FindingDraft) -> list[str]:
 # figure there stands in the title or the body, which are checked.
 _OUR_RUN = re.compile(
     r"agent_run:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    r"|calls:\d{1,3}/\d{1,3}|figures:[a-z]+\.[a-z]+:[\d.:%|]+"
+    r"|calls:\d{1,3}/\d{1,3}|(?:unseen|kept|figures:[a-z]+\.[a-z]+):[\d.:%|]+"
 )
 
 
