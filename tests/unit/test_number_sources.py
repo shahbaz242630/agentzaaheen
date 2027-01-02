@@ -138,3 +138,9 @@ def test_every_agent_is_told_the_rule() -> None:
     system = messages_for({}, (), "x")[0]["content"]
     assert "a line with numbers that have no web link ends with the place they came from" in system
     assert "started from and the number it is now" in system
+
+
+def test_an_uptime_is_no_change() -> None:
+    assert number_sources.unstarted_changes("Up 99.91% over 28 days (targets).") == 0
+    assert number_sources.unstarted_changes("Visits are up 20% over 28 days.") == 1
+    assert number_sources.unstarted_changes("Sales are up 95% this week.") == 1

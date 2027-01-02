@@ -51,6 +51,7 @@ from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.lessons import Decided, LessonVerdict, RoleChoice
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import StoreError, WorkspaceRow
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT
 from agentzaaheen.core.store.lesson_work import WorkItem
 from agentzaaheen.core.store.lessons import EvidenceRow, Lesson
 
@@ -308,7 +309,7 @@ def _evidence_out(row: EvidenceRow | WorkItem) -> EvidenceItemOut:
             by=_plain(row.by, 200),
             before=_words(row.before),
             after=_words(row.after),
-            points=tuple(_plain(p, 200) for p in row.points),
+            points=tuple(_plain(p, KEPT_POINT) for p in row.points),
             verdict=None if row.verdict is None else _VERDICTS.get(row.verdict),
         )
         return EvidenceItemOut(

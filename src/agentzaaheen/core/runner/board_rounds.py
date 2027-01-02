@@ -49,7 +49,7 @@ FIRST_WORDS = (
     "If you send the result back, name every fault now: in a later round only a serious new one still counts."
 )
 # The tags of every block the reviewer reads, which no text inside a block may open or close.
-BLOCK_TAG = re.compile(r"</?\s*(?:chain_result|reviewer_notes|previous_result)", re.IGNORECASE)
+BLOCK_TAG = re.compile(r"</?\s*(?:chain_result|reviewer_notes|previous_result|team_findings)", re.IGNORECASE)
 _KEYS = frozenset({"earlier", "new", "verdict", "summary"})
 
 

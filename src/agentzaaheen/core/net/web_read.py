@@ -13,7 +13,9 @@ or ``application/xhtml+xml`` are read, at most :data:`MAX_BYTES`, within
 
 Nothing of ours goes with the request but a fixed user agent: no cookies, no
 key, no name. HTML becomes plain text in code (scripts, styles and hidden
-parts dropped). The text is someone else's words: the door shows it to the
+parts dropped). Prices that stand only in such hidden data are left out on
+purpose: they can be out of date (mem0.ai, 1 Jan 2027: two plans its page no
+longer sells). The text is someone else's words: the door shows it to the
 model wrapped as untrusted. Log lines name the host and a code only, never
 the path, the query or the page's text.
 """
@@ -261,7 +263,8 @@ async def _follow(address: str, resolver: Resolver, transport: httpx.AsyncBaseTr
             title, text = "", _clean(words)
         else:  # parsed off the event loop, and at most MAX_PARSED characters of it (hostile HTML can be slow)
             title, text = await asyncio.to_thread(page_text, words[:MAX_PARSED])
-        return Page(url=address, title=title, text=text[:MAX_TEXT], cut=len(text) > MAX_TEXT)
+        unread = kind != "text/plain" and len(words) > MAX_PARSED  # the page goes on past what was parsed
+        return Page(url=address, title=title, text=text[:MAX_TEXT], cut=unread or len(text) > MAX_TEXT)
     raise NetError(NetErrorCode.BLOCKED, "too many redirects")
 
 

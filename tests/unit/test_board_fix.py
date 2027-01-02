@@ -26,6 +26,8 @@ from agentzaaheen.core.runner.board_fix import (
 )
 from agentzaaheen.core.runner.tool_loop import MAX_BODY
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust, explain
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT, MAX_POINT, MAX_POINTS
+from tests.unit.test_log_door_lines import lines
 
 TASK = "Write a post about water in the garden."
 MODEL = "claude-sonnet-5-5"
@@ -130,6 +132,34 @@ def test_a_result_too_long_for_one_review_is_never_sent() -> None:
     writer = Writer(written())
     assert version(writer, found("x" * 12_000)).refused == FixCode.TOO_LONG
     assert writer.asked == []
+
+
+def test_long_notes_never_make_a_result_too_long() -> None:
+    """Only the result's own length counts, and each note as if it kept to what the reviewer is asked for."""
+    fits = found("x" * (12_000 - len("Garden post\n") - MAX_POINTS * MAX_POINT))
+    writer = Writer(written(body="Water early."))
+    assert version(writer, fits, points=["p" * KEPT_POINT] * MAX_POINTS).refused is None
+    assert writer.asked[0][1][-1].text.count("p" * KEPT_POINT) == MAX_POINTS  # each is sent whole
+
+
+def test_the_log_says_which_kind_of_figure_was_new_and_never_the_figure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    version(Writer(written(body="Use 9177 cans and 8 pots from 2031-05-06, see 4abc12d.")))
+    (line,) = lines(capsys, "board_fix_new_figures")
+    kinds = ("new_numbers", "new_dates", "new_times", "new_identifiers")
+    assert [line[k] for k in kinds] == [2, 1, 0, 1]
+    for word in ("9177", "2031", "4abc12d", "cans"):
+        assert word not in str(line)
+    version(Writer(written()))
+    assert lines(capsys, "board_fix_new_figures") == []
+
+
+def test_a_figure_may_come_from_codes_own_sections_but_not_from_the_reviewers_notes() -> None:
+    body = written(body="It made 7 calls.")
+    for facts, refused in (("github.read answered 7 times.", None), ("", FixCode.CHECKS)):
+        own = OwnVersion(Writer(body), TASK, (found(),), outside=False, max_chars=12_000, facts=facts)
+        assert asyncio.run(own.write(["Say that it made 7 calls."])).refused == refused
 
 
 def test_outside_text_refuses_nothing_but_the_boards_own_doubt_needs_a_person() -> None:

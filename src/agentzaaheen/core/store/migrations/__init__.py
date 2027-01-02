@@ -100,6 +100,7 @@ from agentzaaheen.core.store.migrations import (
     m0081_setup_lists,
     m0082_fact_sheets,
     m0083_task_sheets,
+    m0084_longer_points,
 )
 
 
@@ -202,6 +203,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(81, m0081_setup_lists.NAME, m0081_setup_lists.SQL),
     Migration(82, m0082_fact_sheets.NAME, m0082_fact_sheets.SQL),
     Migration(83, m0083_task_sheets.NAME, m0083_task_sheets.SQL),
+    Migration(84, m0084_longer_points.NAME, m0084_longer_points.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

@@ -98,6 +98,16 @@ afterEach(() => {
 });
 
 describe("the Chain results panel", () => {
+  it("shows a long point whole, also one with a very long word", async () => {
+    const long = `${"Say which week the count is from. ".repeat(13)}${"x".repeat(58)}`;
+    expect(long).toHaveLength(500);
+    serve(list({ ...RESULT, review: { ...RESULT.review, points: [long] } }));
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    const points = await screen.findByRole("list", { name: "The reviewer's points" });
+    expect(within(points).getByRole("listitem")).toHaveTextContent(long);
+    expect(points).toHaveClass("wrap-anywhere");
+  });
+
   it("shows each result with the reviewer's note: verdict, summary and points, all as plain text", async () => {
     serve(list(RESULT));
     const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);

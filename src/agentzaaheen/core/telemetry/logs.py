@@ -142,6 +142,11 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "points_open",
         "points_serious",
         "points_minor",
+        # 2 Jan 2027: how many figures of each kind the Board's own version held that it was not shown
+        "new_numbers",
+        "new_dates",
+        "new_times",
+        "new_identifiers",
     }
 )
 

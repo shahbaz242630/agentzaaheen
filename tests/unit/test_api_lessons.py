@@ -20,6 +20,7 @@ from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.lessons import Decided, LessonVerdict, RoleChoice
 from agentzaaheen.core.store import StoreError, StoreErrorCode
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT
 from agentzaaheen.core.store.lesson_work import WorkItem
 from agentzaaheen.core.store.lessons import EvidenceRow, Lesson
 from tests.fixtures.principals import as_owner
@@ -27,6 +28,7 @@ from tests.fixtures.principals import as_owner
 NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
 BASE = "/api/workspaces/eva/lessons"
+LONG_POINT = ("Say that the trend is not known. " * 20)[: KEPT_POINT - 1] + "."
 LESSON, EMAIL = UUID(int=41), UUID(int=42)
 KEPT = Lesson(
     id=LESSON, kind="email.not_important", group_hash="a" * 64, category="other", rule_ids=("low.bulk",),
@@ -82,7 +84,11 @@ class FakeLessons:
                 WorkItem("edit", NOW, "user:someone", before="Hi\u202e,\nold words", after="Hello,\nnew"),
                 WorkItem("reject", NOW, "unknown", before="Turned down."),
                 WorkItem(
-                    "review", NOW, "system:board_reviewer", points=("No sources.",), verdict="do_not_use"
+                    "review",
+                    NOW,
+                    "system:board_reviewer",
+                    points=("No sources.", LONG_POINT),
+                    verdict="do_not_use",
                 ),
                 WorkItem("review", NOW, "user:someone", verdict="ready"),
             ]
@@ -212,7 +218,10 @@ def test_work_evidence_fills_work_and_leaves_the_email_fields_empty() -> None:
         "Turned down.",
         None,
     )
-    assert (review["work"]["points"], review["work"]["verdict"]) == (["No sources."], "do_not_use")
+    assert (review["work"]["points"], review["work"]["verdict"]) == (
+        ["No sources.", LONG_POINT],
+        "do_not_use",
+    )
     assert (ready["work"]["points"], ready["work"]["verdict"]) == ([], None)  # only the three verdicts
 
 

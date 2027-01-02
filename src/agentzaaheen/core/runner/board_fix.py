@@ -13,11 +13,11 @@ not rewritten: a cut one would come back short.
 
 **What comes back** must pass :func:`version_fault`: a title and a text of the agents' own sizes; no link (the
 Board opened no page); source numbers only of links the agent cited, and not all of them dropped; every figure
-already in the agent's result or the owner's task; prices on the source the agent showed them with
-(:class:`~agentzaaheen.core.runner.source_prices.SourcePrices`); each number's place and each change's start
-(:mod:`~agentzaaheen.core.runner.number_sources`); no more claims rated strong than the agent had. The secret
-and customer-name check is the decider's, as for every result. The agent's own notes on what it did not check
-are put back by code, so the Board can never drop a caveat.
+already in what code or the agent told it (:mod:`~agentzaaheen.core.runner.figures`); prices on the source
+the agent showed them with (:class:`~agentzaaheen.core.runner.source_prices.SourcePrices`); each number's
+place and each change's start (:mod:`~agentzaaheen.core.runner.number_sources`); no more claims rated strong
+than the agent had. The secret and customer-name check is the decider's, as for every result. The agent's own
+notes on what it did not check are put back by code, so the Board can never drop a caveat.
 
 **Outside text** does not refuse a version (ADR-051, web taint): the final result is a label and nothing is
 published from it. Whether it was made from any is kept with it, and the result stays marked untrusted.
@@ -39,18 +39,18 @@ from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply
 from agentzaaheen.core.policy.board_list import VERSION_FAILED
 from agentzaaheen.core.runner import number_sources
+from agentzaaheen.core.runner.figures import NewFigures, new_figures
 from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, marker_numbers
 from agentzaaheen.core.runner.today_facts import BoardFacts
 from agentzaaheen.core.runner.tool_loop import MAX_BODY, unchecked_strong, unlinked
 from agentzaaheen.core.sdk import DataClass, Finding, FindingKind, Severity, get_logger, max_data_class, say
+from agentzaaheen.core.store.chain_reviews import MAX_POINT
 
 MAX_TITLE = 120
 _FENCED = re.compile(r"</?\s*(?:chain_result|reviewer_notes)", re.IGNORECASE)
 _WRAPPED = re.compile(r"\A```(?:json)?\s*(.*?)\s*```\Z", re.DOTALL | re.IGNORECASE)
 _KEYS = frozenset({"title", "body", "person"})
 _NOTE = re.compile(r"\A\(.+\)\Z")  # a line code added under an answer: "(This answer rests on ...)"
-_FIGURE = re.compile(r"\d+(?:[.,]\d+)*")
-_LIST_NUMBER = re.compile(r"^\s*\d{1,2}[.)]\s+", re.MULTILINE)
 # What a task is about, when it is one a person always decides on. Words of doing, not of a subject only.
 _PERSONS_WORDS = re.compile(
     r"\b(?:spend|buy|purchase|pay|refund|top[- ]?up)\b"
@@ -243,18 +243,22 @@ def parse_version(text: str) -> tuple[str, str, bool] | None:
     return " ".join(title.split()), body.strip(), person
 
 
-def _figures(text: str) -> set[str]:
-    """The numbers in ``text`` without source numbers, list numbers and thousands commas."""
-    plain = _LIST_NUMBER.sub("", MARKER.sub("", text))
-    return {re.sub(r",(?=\d{3}(?!\d))", "", n) for n in _FIGURE.findall(plain)}
+def not_shown(whole: str, made: Material, told: str, sheet: BoardFacts | None) -> NewFigures:
+    """The figures of the Board's version that stand in nothing it may take them from, counted by kind.
+
+    That is the agent's result, ``told`` (the owner's task and code's own sections), and the fact sheet's
+    :attr:`BoardFacts.ours`. Never the reviewer's notes: a model wrote them, so a number that stands only
+    there has no source.
+    """
+    return new_figures(whole, "\n".join([made.text, told, "" if sheet is None else sheet.ours]))
 
 
 def version_fault(  # noqa: PLR0911  # one per rule
-    title: str, body: str, made: Material, task: str, sheet: BoardFacts | None = None
+    title: str, body: str, made: Material, told: str, sheet: BoardFacts | None = None
 ) -> str | None:
     """Which check the Board's version fails (a code), or ``None`` when it passes them all.
 
-    A number may also come from ``sheet``, from code's own words on it only: never from a quote.
+    Where its figures may come from: :func:`not_shown`.
     """
     whole = f"{title}\n{body}"
     if not title or not body:
@@ -268,8 +272,7 @@ def version_fault(  # noqa: PLR0911  # one per rule
         return "source_number"
     if not cited and MARKER.search(made.text):
         return "sources_dropped"
-    known = "" if sheet is None else sheet.ours
-    if not _figures(whole) <= _figures(f"{made.text}\n{task}\n{known}"):
+    if not_shown(whole, made, told, sheet):
         return "new_number"
     if _moved_prices(body, made):
         return "price_source"
@@ -320,7 +323,8 @@ class OwnVersion:
 
     async def write(self, points: Sequence[str]) -> Version:
         """The Board's version with ``points`` fixed; its ``refused`` says when it may not be final."""
-        if len(self._made.text) + sum(len(p) for p in points) > self._max:
+        # A note counts for at most what the reviewer is asked for: a longer one never refuses the result.
+        if len(self._made.text) + sum(min(len(p), MAX_POINT) for p in points) > self._max:
             return Version(refused=FixCode.TOO_LONG)
         try:
             parts = fix_parts(self._task, self._made, points, self._class, self._facts, self._sheet)
@@ -336,7 +340,12 @@ class OwnVersion:
                 refused=FixCode.FAILED, model=reply.model, cost_micro=reply.cost_micro, fault="shape"
             )
         title, body, person = found
-        fault = version_fault(title, body, self._made, self._task, self._sheet)
+        told = f"{self._task}\n{self._facts}"
+        fault = version_fault(title, body, self._made, told, self._sheet)
+        if fault == "new_number":
+            new = not_shown(f"{title}\n{body}", self._made, told, self._sheet)
+            say(self._log, "board_fix_new_figures", new_numbers=new.numbers, new_dates=new.dates,
+                new_times=new.times, new_identifiers=new.identifiers)  # fmt: skip
         if fault in {"empty", "too_long"}:  # nothing that could be kept or shown
             return Version(
                 refused=FixCode.CHECKS, model=reply.model, cost_micro=reply.cost_micro, fault=fault
@@ -364,6 +373,7 @@ __all__ = [
     "Version",
     "fix_parts",
     "material",
+    "not_shown",
     "parse_version",
     "persons_matter",
     "read_outside",

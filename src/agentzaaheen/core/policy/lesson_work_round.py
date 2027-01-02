@@ -106,6 +106,16 @@ async def _count(work: LessonWork, ledger: Ledger, now: datetime, entry: Entry) 
     return helped, contradicted
 
 
+_MAX_TEXT = 300  # a lesson's own limit (``lessons.MAX_TEXT``; a test holds the two together)
+
+
+def _fitting(point: str) -> str:
+    """A point in a lesson's length: cut after a whole word, and marked so."""
+    if len(point) <= _MAX_TEXT:
+        return point
+    return f"{point[: _MAX_TEXT - 1].rpartition(' ')[0] or point[: _MAX_TEXT - 1]}…"
+
+
 async def wording(
     group: WorkGroup, names: dict[str, str], check: TextCheck
 ) -> tuple[str, Literal["trusted", "untrusted"]]:
@@ -113,7 +123,7 @@ async def wording(
     if group.key.kind != CHAIN_REVIEW:
         return draft_text(group), "trusted"
     for point in group.points():
-        cleaned = " ".join(point.split())
+        cleaned = _fitting(" ".join(point.split()))
         if await check(cleaned) is None:
             return cleaned, "untrusted"  # the reviewer's words: the owner decides, with a passkey
     name = names.get(group.key.target)

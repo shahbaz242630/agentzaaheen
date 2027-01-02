@@ -90,4 +90,12 @@ def board_reviewer(
     """
     model = LaptopReviewModel(switches, clock=clock, transport=transport)
     board = BoardDecider(LaptopBoardData(switches), clock=clock)
-    return BoardReviewer(switches, model, rules=reviewer_rules(), clock=clock, board=board, sheets=sheets)
+    return BoardReviewer(
+        switches,
+        model,
+        rules=reviewer_rules(),
+        clock=clock,
+        board=board,
+        sheets=sheets,
+        team=switches.team_found,
+    )

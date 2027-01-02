@@ -163,7 +163,8 @@ def test_our_words_and_peoples_words_are_apart() -> None:
 
 
 def test_states_values_and_times_are_said_in_front() -> None:
-    before = Earlier(day=date(2026, 12, 30), value="8", amount=8)
+    at = datetime(2026, 12, 30, 18, 43, tzinfo=UTC)
+    before = Earlier(day=date(2026, 12, 30), read_at=at, value="8", amount=8)
     old = NOW - timedelta(days=2)
     facts = (
         fact("numbers.a.b", "Trials", value="9", amount=9, unit="count", earlier=before),
@@ -174,7 +175,7 @@ def test_states_values_and_times_are_said_in_front() -> None:
         ),
     )
     ours = view(sheet(*facts), [NUMBERS], now=NOW).ours
-    assert "- Trials: 9 (was 8 on 2026-12-30) [Checks]" in ours
+    assert "- Trials: 9 (was 8 at 2026-12-30 18:43 UTC) [Checks]" in ours
     assert (
         f"Numbers, collected {sheet(*facts).day.isoformat()}:\n" in ours
     )  # never to be told under the earlier day

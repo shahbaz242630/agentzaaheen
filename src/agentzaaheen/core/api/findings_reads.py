@@ -32,6 +32,7 @@ from uuid import UUID
 
 from agentzaaheen.core.api.facts import time_text
 from agentzaaheen.core.policy import RunTools, Target
+from agentzaaheen.core.policy.data_sources import TeamRead
 from agentzaaheen.core.sdk import (
     DataClass,
     RequestRule,
@@ -189,7 +190,9 @@ class FindingsReads:
         found = await rows.since(since, role=role, limit=MAX_SHOWN + 1)
         held_back = await rows.held_back(since, role=role)
         say(self._log, "findings_tool_read", tool=FINDINGS_READ, project=workspace.slug, count=len(found))
-        return findings_text(found, since=since, days=days, role=role, held_back=held_back)
+        text = findings_text(found, since=since, days=days, role=role, held_back=held_back)
+        # The Board's reviewer is shown the same findings, by these ids (core.runner.team_shown).
+        return TeamRead(text, (f.finding_id for f in found[:MAX_SHOWN] if f.finding_id is not None))
 
     async def tools_for(self, workspace_id: UUID) -> RunTools:
         """How ``findings.read`` runs for this workspace (nothing if it is not active)."""

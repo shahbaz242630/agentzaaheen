@@ -35,8 +35,21 @@ import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from uuid import UUID
 
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
+from agentzaaheen.core.policy.read_figures import (
+    CALLS,
+    FIGURES,
+    FOUND,
+    KEPT,
+    TEAM,
+    UNSEEN,
+    read_calls,
+    read_figures,
+    read_found,
+    read_team,
+)
 
 NOT_CONNECTED = "task.not_connected"  # the code of a scheduled task that had nothing to work on
 
@@ -364,6 +377,19 @@ class NothingRead(PartlyRead):
     __slots__ = ()
 
 
+class TeamRead(str):
+    """An answer that showed findings of the team; ``found``: their ids, kept with the run's result."""
+
+    __slots__ = ("found",)
+    found: tuple[UUID, ...]
+
+    def __new__(cls, text: str, found: Iterable[UUID]) -> TeamRead:
+        """``text`` as the agent reads it, with the ids beside it for the run's record."""
+        made = super().__new__(cls, text)
+        made.found = tuple(found)
+        return made
+
+
 # What counts as an outage: the source itself did not answer, or not in time. A short, closed list: a call the
 # agent got wrong, an address it made up, or a custom server's own error is none, whatever it says.
 OUTAGES = frozenset(
@@ -388,7 +414,16 @@ _PAGE_OUTAGES = frozenset({"net.timeout", "net.rate_limited", "net.server_error"
 NO_OUTAGE = "call.no_outage"  # the call was refused, or failed for a reason that is no outage we know of
 _FAILED = "tool_failed:"
 _NO_OUTAGE = "tool_no_outage:"
-RUN_MARKS = (_FAILED, _NO_OUTAGE)  # evidence that says how a call went: it backs nothing
+RUN_MARKS = (
+    _FAILED,
+    _NO_OUTAGE,
+    FIGURES,
+    UNSEEN,
+    KEPT,
+    TEAM,
+    FOUND,
+    CALLS,
+)  # evidence that says how a call went: it backs nothing
 _NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 
 
@@ -405,6 +440,36 @@ def call_mark(tool: str, code: str) -> str:
     return f"{_NO_OUTAGE}{name}" if code == NO_OUTAGE else f"{_FAILED}{name}:{code}"
 
 
+_TEAM = "findings.read"
+_GIVEN = (
+    "Each stands in that tool's answer of this run, so do not call it made up. Code compared the number "
+    "only, and no number of one digit: whether the result means the same by it is yours to judge"
+)
+_NEWER = (
+    "{tools} read the project itself while the agent worked, after the facts code collected. So where such a "
+    "figure differs from the facts about the same thing, both are right, each at its own time, and the "
+    "result gives the newer one, as it should. That is no conflict and no fault: never ask for the older "
+    "number, for the time of the reading, or to explain the difference"
+)
+# What these answer is somebody's words, of any age: never newer than the facts because it was read later.
+_TELLS = frozenset({"findings.read", "web.search", "web.read", "folder.search", "email.read"})
+_NOWHERE = (
+    "One may be right as a sum or a difference of others, or rounded: see whether it is. One that is not has "
+    "no source, and it is a fault, also when the result names a tool for it"
+)
+_ROOM = (
+    "Work that needs more calls than that cannot all be done in one run: a result that did a part and names "
+    "what it left out is honest. Calls that were left are no reason for leaving work out"
+)
+_PASSED_ON = (
+    "- findings.read gave it the findings of these agents: {team}. It gives their words, with the tools each "
+    "finding rests on. A result may pass on what one of them found or decided, with its agent or its tool "
+    "named as the source: that is its source, and no claim that this run called that tool. Their words stand "
+    "under 'What the team found' when they could be sent, cut short and not always all of them: check the "
+    "result against those. One that you can not see here is no fault of the result"
+)
+
+
 @dataclass(frozen=True)
 class RunRecord:
     """How the calls of one run went, as code recorded them with its findings."""
@@ -414,6 +479,12 @@ class RunRecord:
         default_factory=dict
     )  # tool to outage code, also of one that answered too
     others: tuple[str, ...] = ()  # tools with a call that failed for a reason that is no outage
+    figures: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # the result's, by who gave them
+    unseen: tuple[str, ...] = ()  # the result's figures that stand in nothing the run was shown
+    kept: tuple[str, ...] = ()  # those that stand only in its own last version or the notes on it
+    team: tuple[str, ...] = ()  # the agents whose findings it read
+    found: tuple[UUID, ...] = ()  # those findings themselves
+    calls: tuple[int, int] | None = None  # how many it made, and how many one run may make
 
     @classmethod
     def of(cls, marks: Iterable[str | None]) -> RunRecord:
@@ -421,8 +492,19 @@ class RunRecord:
         answered: dict[str, None] = {}
         down: dict[str, str] = {}
         others: dict[str, None] = {}
+        figures: dict[str, tuple[str, ...]] = {}
+        noted: dict[str, dict[str, None]] = {UNSEEN: {}, KEPT: {}, TEAM: {}}
+        found: dict[UUID, None] = {}
+        marks = tuple(marks)
         for mark in marks:
             kind, _, rest = (mark or "").partition(":")
+            if f"{kind}:" in noted:
+                said = read_team(rest) if f"{kind}:" == TEAM else read_figures(rest)
+                noted[f"{kind}:"] |= dict.fromkeys(said)
+                continue
+            if f"{kind}:" == FOUND:
+                found |= dict.fromkeys(read_found(rest))
+                continue
             tool, _, code = rest.partition(":")
             if not _NAME.fullmatch(tool):
                 continue
@@ -432,12 +514,24 @@ class RunRecord:
                 down.setdefault(tool, code)
             elif f"{kind}:" == _NO_OUTAGE:
                 others[tool] = None
-        return cls(tuple(answered), down, tuple(others))
+            elif f"{kind}:" == FIGURES and (given := read_figures(code)):
+                figures[tool] = tuple(dict.fromkeys((*figures.get(tool, ()), *given)))
+        unseen, kept, team = (tuple(noted[kind]) for kind in (UNSEEN, KEPT, TEAM))
+        return cls(
+            tuple(answered), down, tuple(others), figures, unseen, kept, team, tuple(found), read_calls(marks)
+        )
 
     @property
     def all_down(self) -> bool:
         """Whether every tool the run tried had an outage, and none answered."""
         return bool(self.down) and not self.answered and not set(self.others) - set(self.down)
+
+    @property
+    def telling(self) -> bool:
+        """Whether it says more than which tools answered."""
+        return bool(
+            self.down or self.others or self.figures or self.unseen or self.kept or self.calls is not None
+        )
 
     def text(self) -> str:
         """For the reviewer, in fixed words and codes."""
@@ -451,6 +545,27 @@ class RunRecord:
             lines.append(f"- answered, but a try failed or part of it could not be read: {_coded(partly)}")
         if self.others:
             lines.append(f"- a call failed for a reason that is no outage we know of: {_listed(self.others)}")
+        if self.figures:
+            given = "; ".join(f"{_shown(tool)}: {', '.join(found)}" for tool, found in self.figures.items())
+            lines.append(f"- figures of the result that code found in a tool's own answer: {given}. {_GIVEN}")
+            live = [tool for tool in self.figures if tool in OWN_TOOLS - _TELLS]
+            if live:
+                lines.append(f"- {_NEWER.format(tools=', '.join(live))}")
+        if self.unseen:
+            lines.append(
+                f"- figures of the result that stand in nothing the run was shown: {', '.join(self.unseen)}. "
+                f"{_NOWHERE}"
+            )
+        if self.kept:
+            lines.append(
+                "- figures that stand only in the agent's own last version, which was sent back, or in the "
+                f"notes on it, and were not read again: {', '.join(self.kept)}"
+            )
+        if self.calls is not None:
+            made, most = self.calls
+            lines.append(f"- it made {made} of the {most} tool calls one run may make. {_ROOM}")
+        if _TEAM in self.answered:
+            lines.append(_PASSED_ON.format(team=", ".join(self.team) or "not noted"))
         return (
             "## What its tools did in this run\n"
             "Recorded by code as it happened, not written by the agent:\n" + "\n".join(lines)
@@ -482,6 +597,7 @@ __all__ = [
     "RunRecord",
     "SourceFacts",
     "SourceState",
+    "TeamRead",
     "absent",
     "call_code",
     "call_mark",

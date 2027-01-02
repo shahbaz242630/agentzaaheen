@@ -32,6 +32,7 @@ from agentzaaheen.core.store import (
     ReviewVerdict,
     TaskState,
 )
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_agent_chains import CAFE, NOW, SHOP, TENANT, _agents, _chain, _step
@@ -80,7 +81,7 @@ def test_one_review_per_run_decided_once_never_deleted(test_db: ScratchDb, tmp_p
             run_a, run_b = uuid4(), uuid4()
             first = ChainReview(
                 uuid4(), chain_id, run_a, task_id, NOW, ReviewVerdict.NEEDS_CHANGES, "No source.",
-                ("Cite the second page.", "Add a date."), model="claude-sonnet-5-5", cost_micro=1_234,
+                ("Cite the second page.", "x" * KEPT_POINT), model="claude-sonnet-5-5", cost_micro=1_234,
             )  # fmt: skip
             second = ChainReview(uuid4(), chain_id, run_b, task_id, NOW + timedelta(minutes=1),
                                  skipped="review.no_model")  # fmt: skip
@@ -119,12 +120,12 @@ def test_one_review_per_run_decided_once_never_deleted(test_db: ScratchDb, tmp_p
                 await conn.execute(
                     "UPDATE agentzaaheen.chain_reviews SET decision = 'set_aside' WHERE decision IS NOT NULL"
                 )
-            with pytest.raises(Exception, match="1 to 200 characters"):
+            with pytest.raises(Exception, match="1 to 500 characters"):
                 await conn.execute(
                     "INSERT INTO agentzaaheen.chain_reviews (tenant_id, project_id, review_id, chain_id,"
                     " chain_run, last_task, created_at, verdict, summary, points) VALUES ($1, $2, $3, $4, $5,"
                     " $6, now(), 'ready', 'ok', $7)",
-                    TENANT, SHOP, uuid4(), chain_id, uuid4(), task_id, ["x" * 201],
+                    TENANT, SHOP, uuid4(), chain_id, uuid4(), task_id, ["x" * 501],
                 )  # fmt: skip
             with pytest.raises(Exception, match="check constraint"):
                 await conn.execute(

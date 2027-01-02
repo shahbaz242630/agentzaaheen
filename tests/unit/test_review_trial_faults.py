@@ -25,7 +25,7 @@ from agentzaaheen.core.runner.chain_review import (
 from agentzaaheen.core.runner.tool_loop import PLACE_RULE, messages_for
 from agentzaaheen.core.sdk import DataClass
 from agentzaaheen.core.store import ChainReview, ReviewVerdict
-from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SUMMARY
+from agentzaaheen.core.store.chain_reviews import KEPT_POINT, MAX_POINT, MAX_POINTS, MAX_SUMMARY
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tests.unit.test_chain_review import CHAIN, GOOD, RUN, SPACE, TASK, Claude, Data, finding, reviewer
 from tests.unit.test_log_door_lines import lines
@@ -48,10 +48,26 @@ def test_only_too_long_is_shortened_and_the_verdict_never_changes(verdict: Revie
     assert found.verdict is verdict
     assert len(found.points) == MAX_POINTS
     assert [p[0] for p in found.points] == ["0", "1", "2", "3", "4"]  # the first ones matter most
-    for text, most in ((found.summary, MAX_SUMMARY), *((p, MAX_POINT) for p in found.points)):
+    for text, most in ((found.summary, MAX_SUMMARY), *((p, KEPT_POINT) for p in found.points)):
         assert most - 10 < len(text) <= most
         assert text.endswith("…")
         assert text[:-1].split()[-1].strip(".,") in LONG.replace(",", "").replace(".", "").split()
+
+
+def test_a_point_longer_than_asked_is_kept_whole_and_only_a_far_longer_one_is_cut_and_logged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert f"each at most {MAX_POINT} characters" in ANSWER_SHAPE  # what is asked for stays the same
+    whole = ("Say which week this count is from, and name its source. " * 9)[:KEPT_POINT].strip()
+    assert MAX_POINT < len(whole) <= KEPT_POINT
+    found = parse_review(said("needs_changes", points=[whole, "Short."]))
+    assert found is not None
+    assert found.points == (whole, "Short.")
+    assert lines(capsys, "board_points_cut") == []
+    parse_review(said("needs_changes", points=[LONG, whole, LONG]))
+    (line,) = lines(capsys, "board_points_cut")
+    assert (line["count"], line["limit"]) == (2, KEPT_POINT)
+    assert "Say where" not in str(line)
 
 
 def test_a_text_that_fits_exactly_is_left_alone_and_one_long_word_is_still_cut() -> None:
